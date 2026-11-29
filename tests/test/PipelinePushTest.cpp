@@ -248,4 +248,115 @@ TEST(PipelinePushTest, PooledPassiveSourceEdgeKeepsBlocking) {
     EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 }
 
+namespace {
+
+// Parks inside Process until the pipeline asks to stop, never consuming the buffered
+// backlog. The upstream edge therefore stays FULL deterministically, and Cancel can
+// still join this sink because it exits on the stop token (no gate release needed).
+class StopAwareSink : public Module {
+public:
+    explicit StopAwareSink(const std::string& name) : Module(name) {}
+
+    std::atomic<int> received{0};
+
+protected:
+    void Process(Message& inputMessage) override {
+        for (;;) {
+            const std::shared_ptr<PipelineContext> ctx = GetContext();
+            if (ctx != nullptr && ctx->StopRequested()) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+};
+
+// Waits until the gate sink has pulled the first message out of the edge (and parked
+// on the gate), so the next Push finds the edge empty and the one after finds it full.
+bool WaitForFirstPopped(Pipeline& pipeline, int timeoutMs) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto snap = pipeline.GetSnapshot();
+        if (!snap.edges.empty() && snap.edges[0].poppedTotal >= 1) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+
+}    // namespace
+
+// R3a admission gate: a Push that registered before Stop closed the entry must be
+// waited for and complete (kOk), not refused. Stop drains it by keeping the downstream
+// alive until the gate opens; the old path shut the source output first and lost it.
+TEST(PipelinePushTest, StopWaitsForAnInFlightPushAndDeliversIt) {
+    auto source = std::make_shared<PassiveSourceModule>("source");
+    auto sink = std::make_shared<GateSinkModule>("sink");
+    auto pipeline = BuildTwoStagePipeline(source, sink, 1);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    ASSERT_EQ(pipeline->Push("source", MakeMessage(1)), PushResult::kOk);
+    ASSERT_TRUE(WaitForFirstPopped(*pipeline, 2000));
+    ASSERT_EQ(pipeline->Push("source", MakeMessage(2)), PushResult::kOk);
+
+    // msg3 blocks on the full capacity-1 edge; it is registered in the admission gate.
+    std::atomic<bool> pusherStarted{false};
+    std::atomic<int> result3{static_cast<int>(PushResult::kNotRunning)};
+    std::thread pusher([&]() {
+        pusherStarted.store(true, std::memory_order_release);
+        result3.store(static_cast<int>(pipeline->Push("source", MakeMessage(3))), std::memory_order_release);
+    });
+    while (!pusherStarted.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));    // let it register and block
+
+    std::thread stopper([&pipeline]() { pipeline->Stop(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    sink->Release();    // the drain progresses only once the sink consumes
+    stopper.join();
+    pusher.join();
+
+    EXPECT_EQ(result3.load(std::memory_order_acquire), static_cast<int>(PushResult::kOk))
+        << "an in-flight Push admitted before Stop must complete, not be refused";
+    EXPECT_EQ(sink->received.load(std::memory_order_relaxed), 3);
+}
+
+// R3a admission gate: Cancel shuts the queues down to wake a blocked Push, then waits
+// for the registered count. Waiting before shutting down would deadlock on a Push that
+// can never get room; this must return promptly with the Push refused as kClosed.
+TEST(PipelinePushTest, CancelWakesABlockedPushWithoutDeadlock) {
+    auto source = std::make_shared<PassiveSourceModule>("source");
+    auto sink = std::make_shared<StopAwareSink>("sink");
+    auto pipeline = BuildTwoStagePipeline(source, sink, 1);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    ASSERT_EQ(pipeline->Push("source", MakeMessage(1)), PushResult::kOk);
+    ASSERT_TRUE(WaitForFirstPopped(*pipeline, 2000));
+    ASSERT_EQ(pipeline->Push("source", MakeMessage(2)), PushResult::kOk);
+
+    // msg3 blocks on the full edge (the sink never consumes); Cancel must wake it.
+    std::atomic<int> result3{static_cast<int>(PushResult::kNotRunning)};
+    std::thread pusher([&]() {
+        result3.store(static_cast<int>(pipeline->Push("source", MakeMessage(3))), std::memory_order_release);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));    // let it register and block
+
+    EXPECT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
+    pusher.join();    // returns only if Cancel woke the blocked Push (no deadlock)
+
+    // The blocked Push must reach a definite terminal result: refused (kClosed) if
+    // shutdown wins the race, or delivered (kOk) if the sink freed the edge first.
+    // Either way it completes -- the guarantee under test is that Cancel does not
+    // deadlock waiting for a Push that can never get room.
+    const int r3 = result3.load(std::memory_order_acquire);
+    EXPECT_TRUE(r3 == static_cast<int>(PushResult::kClosed) || r3 == static_cast<int>(PushResult::kOk))
+        << "Cancel must wake the blocked Push to a terminal result, not deadlock (got " << r3 << ")";
+}
+
 

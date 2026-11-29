@@ -12,8 +12,7 @@ Dispatcher::~Dispatcher() = default;
 
 void Dispatcher::Broadcast(const Message& message) {
     if (m_policy == QueueFullPolicy::kDrop && !OutputsHaveRoom()) {
-        m_policyDroppedCount.fetch_add(1, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
+        RecordPolicyDrop();
         return;
     }
     for (auto& pair : m_subscriberMap) {
@@ -29,8 +28,7 @@ void Dispatcher::Broadcast(const Message& message) {
 
 void Dispatcher::Broadcast(Message&& message) {
     if (m_policy == QueueFullPolicy::kDrop && !OutputsHaveRoom()) {
-        m_policyDroppedCount.fetch_add(1, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
+        RecordPolicyDrop();
         return;
     }
     auto first = m_subscriberMap.begin();
@@ -57,6 +55,13 @@ bool Dispatcher::SendTo(const std::string& outputName, const Message& msg) {
     auto it = m_subscriberMap.find(outputName);
     if (it == m_subscriberMap.end()) {
         LOG_WARN("SendTo failed: output queue {} does not exist", outputName);
+        return false;
+    }
+    // kDrop refuses a full single target instead of blocking, counted as a policy
+    // drop just like Broadcast's whole-message refusal. During a drain the push
+    // below fails fast on the closed queue instead.
+    if (m_policy == QueueFullPolicy::kDrop && !ShuttingDown() && QueueFull(it->second)) {
+        RecordPolicyDrop();
         return false;
     }
     if (!PushTo(it->second, msg)) {

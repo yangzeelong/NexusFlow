@@ -17,6 +17,8 @@
 
 namespace nexusflow {
 
+class Pipeline;  // lifecycle owner; resets the stop token when a new run starts
+
 /**
  * @class PipelineContext
  * @brief Services shared by all modules of one Pipeline.
@@ -179,6 +181,11 @@ public:
     QueueFullPolicy GetQueueFullPolicy() const;
 
 private:
+    friend class Pipeline;
+    /// Lifecycle-only reset of the stop token, called by Pipeline::Start() when a
+    /// genuinely new run begins. Private so a module cannot clear a pending cancel.
+    void ClearStopRequest();
+
     std::string m_name;
 
     mutable std::mutex m_sinkMutex;

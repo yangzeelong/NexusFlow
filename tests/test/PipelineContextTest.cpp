@@ -293,6 +293,103 @@ TEST(PipelineContextTest, StopRequestsTheStopToken) {
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
+namespace {
+
+// A sink that stops processing while the stop token is set, so a restart can be
+// observed behaviourally (it resumes counting) rather than only via the flag.
+class TokenGatedSink : public Module {
+public:
+    explicit TokenGatedSink(const std::string& name) : Module(name) {}
+
+    std::atomic<int> received{0};
+
+protected:
+    void Process(Message&) override {
+        const std::shared_ptr<PipelineContext> ctx = GetContext();
+        if (ctx != nullptr && ctx->StopRequested()) {
+            return;
+        }
+        received.fetch_add(1, std::memory_order_relaxed);
+    }
+};
+
+bool WaitReceivedAbove(const TokenGatedSink& sink, int baseline, int timeoutMs) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (sink.received.load(std::memory_order_relaxed) > baseline) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return sink.received.load(std::memory_order_relaxed) > baseline;
+}
+
+}    // namespace
+
+// The stop token describes one run: a genuinely new Start() clears it, while a
+// no-op Start on a running pipeline must not clear a pending request.
+TEST(PipelineContextTest, StartClearsTheStopTokenForANewRun) {
+    ScopedGlobalSink quiet(std::make_shared<NullSink>());
+    auto source = std::make_shared<ContextSourceModule>("reset-source");
+    auto sink = std::make_shared<ContextSinkModule>("reset-sink");
+    auto pipeline = BuildContextPipeline(source, sink);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    auto context = pipeline->GetContext();
+    ASSERT_NE(context, nullptr);
+
+    // Stop -> Start resumes.
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    EXPECT_TRUE(context->StopRequested());
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    EXPECT_FALSE(context->StopRequested()) << "a new run must clear the previous stop token";
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+
+    // Cancel -> Start resumes too.
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
+    EXPECT_TRUE(context->StopRequested());
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    EXPECT_FALSE(context->StopRequested());
+
+    // A no-op Start while running does not clear a pending request.
+    context->RequestStop();
+    EXPECT_TRUE(context->StopRequested());
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);    // already running: no-op
+    EXPECT_TRUE(context->StopRequested()) << "no-op Start must not clear a pending stop";
+
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
+// Behavioural consequence: a module that gates on StopRequested() resumes
+// processing after Stop() -> Start(), instead of staying stopped from the last run.
+TEST(PipelineContextTest, TokenGatedModuleResumesAfterRestart) {
+    ScopedGlobalSink quiet(std::make_shared<NullSink>());
+    auto source = std::make_shared<ContextSourceModule>("resume-source");
+    auto sink = std::make_shared<TokenGatedSink>("resume-sink");
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("resume-source", "resume-sink")
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    ASSERT_TRUE(WaitReceivedAbove(*sink, 0, 5000)) << "first run never processed";
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    const int afterFirst = sink->received.load(std::memory_order_relaxed);
+    ASSERT_GT(afterFirst, 0);
+
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    EXPECT_TRUE(WaitReceivedAbove(*sink, afterFirst, 5000))
+        << "module did not resume after the stop token was cleared on restart";
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
 TEST(PipelineContextTest, ContextCanBeDetachedWithoutBreakingTheModule) {
     auto source = std::make_shared<ContextSourceModule>("standalone-source");
     EXPECT_EQ(source->GetContext(), nullptr);

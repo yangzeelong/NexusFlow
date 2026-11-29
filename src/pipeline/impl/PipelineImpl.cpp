@@ -124,11 +124,6 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
     if (!started) {
         return PushResult::kNotRunning;
     }
-    // During Stop()/Cancel() the teardown already owns the edges: a push here
-    // could land in a queue whose consumer has left its loop.
-    if (drainInProgress.load(std::memory_order_relaxed)) {
-        return PushResult::kClosed;
-    }
 
     const auto actorIt = actorModuleMap.find(sourceName);
     if (actorIt == actorModuleMap.end() || !actorIt->second) {
@@ -141,6 +136,30 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
     if (!actor->GetModule() || !actor->GetModule()->IsPassiveSource()) {
         return PushResult::kNotPassiveSource;
     }
+
+    // Admission: check the entry is open and register this commit in the SAME
+    // critical section, so Stop()/Cancel() cannot close the entry between the check
+    // and the registration (a loose atomic flag + counter would leave that window).
+    {
+        std::lock_guard<std::mutex> lock(admissionMutex);
+        if (!entryOpen) {
+            return PushResult::kClosed;
+        }
+        ++inFlight;
+    }
+    // Every exit/exception path below decrements the count and wakes a stop waiter;
+    // the possibly-blocking send runs OUTSIDE the admission mutex so a full edge
+    // never holds the gate against Stop().
+    struct InFlightGuard {
+        Pipeline::Impl* self;
+        ~InFlightGuard() {
+            std::lock_guard<std::mutex> lock(self->admissionMutex);
+            --self->inFlight;
+            if (self->inFlight == 0) {
+                self->admissionCv.notify_all();
+            }
+        }
+    } guard{this};
 
     // Same edges Module::Broadcast() writes from inside Process(): the caller is
     // the only producer of a passive source, so the SPSC contract still holds.

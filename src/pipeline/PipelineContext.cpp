@@ -83,6 +83,8 @@ void PipelineContext::RequestStop() { m_stopRequested.store(true, std::memory_or
 
 bool PipelineContext::StopRequested() const { return m_stopRequested.load(std::memory_order_relaxed); }
 
+void PipelineContext::ClearStopRequest() { m_stopRequested.store(false, std::memory_order_relaxed); }
+
 PipelineContext& PipelineContext::EnableModuleTimings(bool enabled) {
     m_moduleTimingsEnabled.store(enabled, std::memory_order_relaxed);
     return *this;

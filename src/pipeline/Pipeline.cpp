@@ -57,9 +57,10 @@ void CollectDownstream(const std::string& name,
 
 namespace {
 
-// Reads one module's counters into a snapshot. The counters are plain numbers
-// written by the module's own worker thread, so the reader is handed a
-// consistent set rather than four separate loads.
+// Reads one module's counters into a snapshot. Each counter is a separate relaxed
+// atomic load (after an acquire fence), so this is NOT a mutually consistent set:
+// the loop may advance between loads. Only a quiesced (stopped) pipeline makes the
+// combination exact; see AGENTS.md §5.
 ModuleSnapshot TakeModuleSnapshot(const ModuleActor& actor) {
     ModuleSnapshot module;
     module.name = actor.GetModuleName();
@@ -247,6 +248,12 @@ ErrorCode Pipeline::Start() {
             return ErrorCode::FAILED_ALREADY_START;
         }
     }
+    // A genuinely new run begins here (a no-op Start on a running pipeline already
+    // returned above): clear the previous run's stop token so modules that observe
+    // it resume processing instead of staying stopped from the last Stop()/Cancel().
+    if (m_pImpl->context) {
+        m_pImpl->context->ClearStopRequest();
+    }
     // A pipeline may be started again after Stop(): the edges were closed at
     // teardown so that every worker was certain to exit, and they have to be
     // reopened before the workers look at them again.
@@ -311,6 +318,9 @@ ErrorCode Pipeline::Start() {
         m_pImpl->threadPool->Start();
     }
     m_pImpl->started = true;
+    // Accept external injection only once every worker is up. Stop()/Cancel() waited
+    // for the previous run's in-flight commits, so the gate starts clean.
+    m_pImpl->OpenEntry();
     LOG_DEBUG("Pipeline started successfully.");
     return ErrorCode::SUCCESS;
 }
@@ -359,6 +369,11 @@ ErrorCode Pipeline::Stop() {
     std::uint64_t drainInputsTotalMs = 0;
     std::uint64_t slowestDrainInputsMs = 0;
     std::string slowestDrainStage;
+    // Close the external entry and wait for in-flight Push()/TryPush() commits to
+    // finish BEFORE tearing anything down. Downstream keeps consuming and the output
+    // write ends stay open during this wait, so a blocked injection completes rather
+    // than being refused; only after it returns is the drain guaranteed lossless.
+    m_pImpl->CloseEntryAndWait();
     // From here on, pushes into an edge that the drain already closed count as
     // expected shutdown loss rather than a warning per message.
     m_pImpl->drainInProgress.store(true);
@@ -415,17 +430,17 @@ ErrorCode Pipeline::Stop() {
         if (actor->IsSource()) {
             // A source never idles on its own: it keeps filling its output until
             // someone stops it, so it has to be told.
-            //
-            // Closing its output edges is what releases it when it is parked in a
-            // blocking push: that push only returns once the queue is non-full or
-            // shut down, and a downstream stage is not obliged to consume anything
-            // (an idle sink leaves the edge full for good). shutdown() only rejects
-            // further pushes and still hands out what is already buffered, so the
-            // drain below loses nothing by it.
             actor->RequestStop();
-            actor->ShutdownOutputs();
             const auto joinStart = std::chrono::steady_clock::now();
+            // Join BEFORE closing the outputs: the source's current call must finish
+            // and dispatch its pending outputs to the still-open downstream edge.
+            // Closing first would refuse those outputs and lose them. During a normal
+            // drain the downstream is alive, so a source parked in a blocking push is
+            // released by the consumer taking an item, not by shutting the edge. (A
+            // downstream that never consumes hangs the join -- the accepted boundary
+            // of a lossless drain; Cancel() is the way out that does not wait.)
             actor->Stop();
+            actor->ShutdownOutputs();
             // A source has nothing to drain, so its drain weight is always zero.
             actor->RecordStopTiming(0, ElapsedMs(joinStart, std::chrono::steady_clock::now()));
             continue;
@@ -505,26 +520,33 @@ ErrorCode Pipeline::Cancel() {
     // Timed like Stop(): the per-stage weight is join only, because Cancel() never
     // drains (ModuleSnapshot::drainInputsMs stays zero).
     const auto cancelStart = std::chrono::steady_clock::now();
-    // Same as Stop(): pushes into an edge the cancel already closed are expected
-    // shutdown loss, not a warning per message.
+    // Close the entry first so no new injection registers, then shut the queues down
+    // to wake any blocked Push, then wait for the registered commits to exit. The
+    // order matters: waiting for the count BEFORE shutting down would block forever
+    // on a Push that can never get room (the opposite of Stop(), which waits while
+    // the downstream is still consuming).
+    m_pImpl->CloseEntry();
     m_pImpl->drainInProgress.store(true);
+    // Shut the queues down FIRST: this wakes a blocked external Push (refused as
+    // kClosed) and any worker parked in a pull, before the stop token lets a consuming
+    // module run on and free the edge. Waiting for the in-flight count after shutdown
+    // therefore cannot deadlock on a Push that can never get room.
+    for (auto& queue : m_pImpl->queues) {
+        queue->shutdown();
+    }
+    m_pImpl->WaitForInFlight();
     if (m_pImpl->context) {
         m_pImpl->context->RequestStop();
     }
 
-    // Cancel() has no order to respect, so every stage is told at once and every
-    // edge is closed before anything is joined. Closing is what releases a worker
-    // parked in a blocking push (shutdown() refuses new pushes but still hands out
-    // what is buffered, so a consumer parked in a pull is released too), which is
-    // what makes the joins below return instead of waiting for a backlog nobody
+    // Cancel() has no order to respect, so every stage is told at once and joined.
+    // The queues are already closed, which releases a worker parked in a blocking
+    // push or pull, so the joins below return instead of waiting for a backlog nobody
     // is going to take.
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
         if (actorNode && actorNode->IsStarted()) {
             actorNode->RequestStop();
         }
-    }
-    for (auto& queue : m_pImpl->queues) {
-        queue->shutdown();
     }
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
         if (actorNode && actorNode->IsStarted()) {

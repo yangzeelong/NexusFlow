@@ -10,8 +10,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -150,6 +152,110 @@ TEST(PipelineDrainTest, StopDrainsThroughAnIntermediateStage) {
         EXPECT_EQ(edge.size, std::size_t(0)) << edge.Name();
         EXPECT_EQ(edge.poppedTotal, edge.pushedTotal) << edge.Name();
     }
+}
+
+// F01 / R3a: a capacity-1 downstream edge with a slow sink stays full while the
+// intermediate stage drains its backlog. The drain must keep backpressure and
+// deliver everything; the old tryPush-on-drain refused the push and dropped it.
+TEST(PipelineDrainTest, StopDoesNotRefuseAFullDownstreamEdgeDuringDrain) {
+    auto source = std::make_shared<BurstSource>("full-source");
+    auto relay = std::make_shared<SlowRelay>("full-relay");
+    auto sink = std::make_shared<SlowSink>("full-sink", std::chrono::milliseconds(50));
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(relay)
+                        .AddModule(sink)
+                        .Connect("full-source", "full-relay")
+                        .Connect("full-relay", "full-sink")
+                        .Build(1);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    // Let the source emit everything first, so "no loss" is about accepted messages.
+    ASSERT_TRUE(WaitForSourceToFinish(*pipeline, std::chrono::milliseconds(5000)));
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+
+    EXPECT_EQ(relay->forwarded.load(std::memory_order_relaxed), kEmitCount);
+    EXPECT_EQ(sink->received.load(std::memory_order_relaxed), kEmitCount)
+        << "the drain refused a full downstream edge instead of delivering";
+    for (const EdgeSnapshot& edge : pipeline->GetSnapshot().edges) {
+        EXPECT_EQ(edge.size, std::size_t(0)) << edge.Name();
+        EXPECT_EQ(edge.poppedTotal, edge.pushedTotal) << edge.Name();
+    }
+}
+
+// Broadcasts one message and then parks INSIDE the same Process() call, so the output
+// is staged but not yet dispatched when Stop() arrives. Releasing the barrier lets the
+// call return; the source must dispatch that output to a still-open edge (join before
+// ShutdownOutputs), not lose it to an edge closed ahead of the join.
+class BarrierSource : public Module {
+public:
+    explicit BarrierSource(const std::string& name) : Module(name) {}
+
+    std::atomic<bool> emitted{false};
+
+    void Release() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_open = true;
+        m_cv.notify_all();
+    }
+
+protected:
+    void Process(Message&) override {
+        Broadcast(MakeMessage(1));
+        emitted.store(true, std::memory_order_release);
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_cv.wait(lock, [this] { return m_open; });
+    }
+
+private:
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    bool m_open = false;
+};
+
+class CountingSink : public Module {
+public:
+    explicit CountingSink(const std::string& name) : Module(name) {}
+    std::atomic<int> received{0};
+
+protected:
+    void Process(Message& inputMessage) override {
+        if (inputMessage.HasData()) {
+            received.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+};
+
+// R3a.2: a source's current call output must survive Stop(). The source is joined
+// before its outputs are closed, so the staged message is dispatched, not refused.
+TEST(PipelineDrainTest, StopDeliversTheOutputOfASourcesCurrentCall) {
+    auto source = std::make_shared<BarrierSource>("barrier-source");
+    auto sink = std::make_shared<CountingSink>("barrier-sink");
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("barrier-source", "barrier-sink")
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    // Wait until the source has staged its output and is parked inside Process().
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!source->emitted.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(source->emitted.load(std::memory_order_acquire));
+
+    std::thread stopper([&pipeline]() { pipeline->Stop(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    source->Release();    // let the current call return and dispatch its output
+    stopper.join();
+
+    EXPECT_EQ(sink->received.load(std::memory_order_relaxed), 1)
+        << "Stop closed the source output before its current call dispatched it";
 }
 
 }    // namespace

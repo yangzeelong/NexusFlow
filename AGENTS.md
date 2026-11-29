@@ -122,7 +122,7 @@ from 29 suites，PASSED 177**（MSVC 19.40）。
 ./build/tests/nexusflow_tests   # Unix（Makefiles 默认布局）；Windows 见上（build/tests/Release/）
 ```
 
-- 当前 177 个用例（29 个 suite）：消息 7、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 4、日志 8、Config 3、MessageMeta 3、SpscQueue 18、SpscMessageStress 1、Pipeline 生命周期 6、Pipeline 错误路径 14、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 8、Pipeline 上下文 9、Pipeline 排水 2、Pipeline 取消 7、Pipeline 停机计时 4、Worker 行为 7、Worker 启动 2、Worker 计时 2、Pipeline 注入 7、ThreadPool 4、QueueFullPolicy 3。
+- 当前 188 个用例（29 个 suite）：消息 7、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 4、日志 8、Config 3、MessageMeta 3、SpscQueue 18、SpscMessageStress 1、Pipeline 生命周期 6、Pipeline 错误路径 14、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 8、Pipeline 上下文 11、Pipeline 排水 4、Pipeline 取消 7、Pipeline 停机计时 4、Worker 行为 10、Worker 启动 2、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5。
 - 用例数随手改：`./build/tests/Release/nexusflow_tests.exe --gtest_list_tests` 数一遍，别照抄本节。
 - 改框架（Message/Module/Pipeline/Dispatcher/Graph/Timer）**必须**跑；不要为了
   让测试通过而改测试语义。
@@ -166,10 +166,13 @@ from 29 suites，PASSED 177**（MSVC 19.40）。
 
 - 计数器是 `std::atomic<uint64_t>`：写用 relaxed `fetch_add`，读用 relaxed `load`。之所以
   不是"普通 `uint64_t` + `++`"：两侧只有一对 fence、中间没有任何原子对象时，fence-to-fence
-  并不建立 happens-before，按标准就是 data race。relaxed 的 add 在 x86 上仍是一条普通
-  `add`，不额外付 `lock xadd`（热路径代价与原来相同）。
-- 写者每个循环迭代结束调一次 `PublishCounters()`（release fence）发布；读者先调
-  `ObserveCounters()`（acquire fence）再读。读者可能读到"从未同时出现"的组合
+  并不建立 happens-before，按标准就是 data race。注意 relaxed `fetch_add` 在 x86 上仍是
+  一条**带 lock 前缀的 `lock xadd`**（locked RMW），不是普通 `add`；relaxed 省的是环绕的
+  屏障，不是 lock 前缀本身。热路径成本以目标编译器生成的汇编与实测为准。
+- 写者每个循环迭代结束调一次 `PublishCounters()` 发布；读者先调
+  `ObserveCounters()`（acquire fence）再读。`Worker::PublishCounters()` 用的是
+  **seq_cst fence**（比 acquire 配对所需的 release 更强），`Dispatcher` 内部用 release
+  fence——两者并不统一，描述时按各自实现写。读者可能读到"从未同时出现"的组合
   （例如 pushed 已经 `+1` 而 popped 还没跟上），所以 `GetSnapshot()` **先填 modules 再填
   edges**：先读模块、后读它写出去的那条边，就不会看到凭空出现的消息。
 - 对外可写的入口（`Worker::RecordDropped` / `RecordFailed`）第一次被第二个线程调用时，
