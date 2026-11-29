@@ -83,7 +83,23 @@ void PipelineContext::RequestStop() { m_stopRequested.store(true, std::memory_or
 
 bool PipelineContext::StopRequested() const { return m_stopRequested.load(std::memory_order_relaxed); }
 
-void PipelineContext::ClearStopRequest() { m_stopRequested.store(false, std::memory_order_relaxed); }
+void PipelineContext::RequestInputStop() {
+    m_inputStopRequested.store(true, std::memory_order_relaxed);
+}
+
+bool PipelineContext::InputStopRequested() const {
+    return m_inputStopRequested.load(std::memory_order_relaxed);
+}
+
+void PipelineContext::RequestCancel() { m_cancelRequested.store(true, std::memory_order_relaxed); }
+
+bool PipelineContext::CancelRequested() const { return m_cancelRequested.load(std::memory_order_relaxed); }
+
+void PipelineContext::ClearStopRequest() {
+    m_stopRequested.store(false, std::memory_order_relaxed);
+    m_inputStopRequested.store(false, std::memory_order_relaxed);
+    m_cancelRequested.store(false, std::memory_order_relaxed);
+}
 
 PipelineContext& PipelineContext::EnableModuleTimings(bool enabled) {
     m_moduleTimingsEnabled.store(enabled, std::memory_order_relaxed);
@@ -92,6 +108,15 @@ PipelineContext& PipelineContext::EnableModuleTimings(bool enabled) {
 
 bool PipelineContext::ModuleTimingsEnabled() const {
     return m_moduleTimingsEnabled.load(std::memory_order_relaxed);
+}
+
+PipelineContext& PipelineContext::EnableStrictLifecycle(bool enabled) {
+    m_strictLifecycle.store(enabled, std::memory_order_relaxed);
+    return *this;
+}
+
+bool PipelineContext::StrictLifecycleEnabled() const {
+    return m_strictLifecycle.load(std::memory_order_relaxed);
 }
 
 PipelineContext& PipelineContext::WithThreadPoolSize(std::size_t threadCount) {

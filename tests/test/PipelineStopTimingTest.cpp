@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -86,6 +87,29 @@ protected:
 
 private:
     std::chrono::milliseconds m_delay;
+};
+
+/// Fails its first invocation, then behaves normally. Used to prove the stop
+/// report is scoped to one run instead of the lifetime counters.
+class ThrowOnceSink : public Module {
+public:
+    explicit ThrowOnceSink(const std::string& name) : Module(name) {}
+
+    std::atomic<int> received{0};
+
+protected:
+    void Process(Message& inputMessage) override {
+        if (inputMessage.HasData()) {
+            received.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (!m_threw) {
+            m_threw = true;
+            throw std::runtime_error("deliberate test failure");
+        }
+    }
+
+private:
+    bool m_threw = false;
 };
 
 /// Waits until the given edge has accepted `target` messages, so the test never
@@ -263,5 +287,107 @@ TEST(PipelineStopTimingTest, SnapshotReportsZeroTimingBeforeAnyStop) {
     }
 
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
+// The stop report distinguishes "a normal drain that delivered everything" from a
+// cancel and from a run that had processing errors. Before a stop it says nothing.
+TEST(PipelineStopReportTest, CleanStopReportsANormalDrain) {
+    auto source = std::make_shared<BurstSource>("report-source");
+    auto sink = std::make_shared<SlowSink>("report-sink", std::chrono::milliseconds(1));
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("report-source", "report-sink")
+                        .Build(16);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    const PipelineSnapshot during = pipeline->GetSnapshot();
+    EXPECT_EQ(during.reason, StopReason::kNone) << "a running pipeline has not stopped yet";
+    EXPECT_FALSE(during.drainComplete);
+    EXPECT_FALSE(during.executionSucceeded) << "nothing has been verified before the stop";
+
+    ASSERT_TRUE(WaitForEdgePushedTotal(*pipeline, 0, kEmitCount, std::chrono::milliseconds(5000)));
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+
+    const PipelineSnapshot after = pipeline->GetSnapshot();
+    EXPECT_TRUE(after.drainComplete) << "Stop() completed its drain";
+    EXPECT_TRUE(after.executionSucceeded);
+    EXPECT_EQ(after.reason, StopReason::kNormal);
+    EXPECT_TRUE(after.errorModule.empty());
+    EXPECT_EQ(after.errorCode, ErrorCode::SUCCESS);
+
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
+TEST(PipelineStopReportTest, CancelIsNotASuccessfulDrain) {
+    auto source = std::make_shared<BurstSource>("report-cancel-source");
+    auto sink = std::make_shared<SlowSink>("report-cancel-sink", std::chrono::milliseconds(20));
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("report-cancel-source", "report-cancel-sink")
+                        .Build(16);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    ASSERT_TRUE(WaitForEdgePushedTotal(*pipeline, 0, kEmitCount, std::chrono::milliseconds(5000)));
+
+    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
+
+    const PipelineSnapshot after = pipeline->GetSnapshot();
+    EXPECT_FALSE(after.drainComplete) << "Cancel() never drains";
+    EXPECT_FALSE(after.executionSucceeded);
+    EXPECT_EQ(after.reason, StopReason::kCancelled);
+
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
+// A module that threw is charged to the stop report, and a clean restart reports a
+// normal stop even though the lifetime failed counter stays above zero.
+TEST(PipelineStopReportTest, FailureIsScopedToTheRunThatFailed) {
+    auto source = std::make_shared<BurstSource>("report-fail-source");
+    auto sink = std::make_shared<ThrowOnceSink>("report-fail-sink");
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("report-fail-source", "report-fail-sink")
+                        .Build(16);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    ASSERT_TRUE(WaitForEdgePushedTotal(*pipeline, 0, kEmitCount, std::chrono::milliseconds(5000)));
+    // Give the sink time to hit its one failing invocation.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const PipelineSnapshot live = pipeline->GetSnapshot();
+        const ModuleSnapshot* module = FindModule(live, "report-fail-sink");
+        if (module != nullptr && module->failedTotal > 0) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    const PipelineSnapshot afterFail = pipeline->GetSnapshot();
+    EXPECT_TRUE(afterFail.drainComplete);
+    EXPECT_FALSE(afterFail.executionSucceeded) << "a throwing invocation makes this run a failure";
+    EXPECT_EQ(afterFail.reason, StopReason::kFailed);
+    EXPECT_EQ(afterFail.errorModule, "report-fail-sink");
+    EXPECT_EQ(afterFail.errorCode, ErrorCode::FAILURE);
+
+    // The lifetime counter is monotonic; the second run must not inherit the verdict.
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    const PipelineSnapshot afterRestart = pipeline->GetSnapshot();
+    const ModuleSnapshot* module = FindModule(afterRestart, "report-fail-sink");
+    ASSERT_NE(module, nullptr);
+    EXPECT_GT(module->failedTotal, 0u) << "the cumulative counter must keep the history";
+    EXPECT_EQ(afterRestart.reason, StopReason::kNormal) << "the second run had no failures of its own";
+    EXPECT_TRUE(afterRestart.executionSucceeded);
+    EXPECT_TRUE(afterRestart.errorModule.empty());
+
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }

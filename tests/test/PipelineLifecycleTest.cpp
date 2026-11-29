@@ -3,6 +3,7 @@
 #include <nexusflow/Module.hpp>
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
 
 #include <gtest/gtest.h>
 
@@ -170,4 +171,107 @@ TEST(PipelineLifecycleTest, DestroyAfterExplicitStopIsSafe) {
         ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
     }
     EXPECT_GT(source->processCalls.load(std::memory_order_relaxed), 0);
+}
+
+// --- Strict lifecycle gating -------------------------------------------------
+//
+// Strict mode is opt-in and certified only for one thread per module, a linear
+// graph with one output per stage, and the blocking queue policy. These tests pin
+// the refusal path: an uncertified run must fail at Start() instead of running
+// under a contract nobody verified. The paths that are refused keep their
+// historical tests; the refusal must not silently change their behaviour.
+
+namespace {
+
+std::unique_ptr<Pipeline> BuildFanOut(const std::shared_ptr<LifecycleSourceModule>& source,
+                                      const std::shared_ptr<LifecycleSinkModule>& first,
+                                      const std::shared_ptr<LifecycleSinkModule>& second) {
+    return PipelineBuilder()
+        .AddModule(source)
+        .AddModule(first)
+        .AddModule(second)
+        .Connect(source->GetModuleName(), first->GetModuleName())
+        .Connect(source->GetModuleName(), second->GetModuleName())
+        .Build(8);
+}
+
+std::unique_ptr<Pipeline> BuildJoin(const std::shared_ptr<LifecycleSourceModule>& left,
+                                    const std::shared_ptr<LifecycleSourceModule>& right,
+                                    const std::shared_ptr<LifecycleSinkModule>& sink) {
+    return PipelineBuilder()
+        .AddModule(left)
+        .AddModule(right)
+        .AddModule(sink)
+        .Connect(left->GetModuleName(), sink->GetModuleName())
+        .Connect(right->GetModuleName(), sink->GetModuleName())
+        .Build(8);
+}
+
+} // namespace
+
+TEST(PipelineStrictLifecycleTest, AcceptsALinearChain) {
+    auto source = std::make_shared<LifecycleSourceModule>("strict-source");
+    auto sink = std::make_shared<LifecycleSinkModule>("strict-sink");
+    auto pipeline = BuildLifecyclePipeline(source, sink);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->EnableStrictLifecycle();
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
+TEST(PipelineStrictLifecycleTest, RejectsTheThreadPool) {
+    auto source = std::make_shared<LifecycleSourceModule>("pool-source");
+    auto sink = std::make_shared<LifecycleSinkModule>("pool-sink");
+    auto pipeline = BuildLifecyclePipeline(source, sink);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->EnableStrictLifecycle();
+    pipeline->GetContext()->WithThreadPoolSize(2);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+
+    EXPECT_EQ(pipeline->Start(), ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED);
+    // A refused Start() must not start half the workers or leave the entry open.
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP);
+    EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
+TEST(PipelineStrictLifecycleTest, RejectsAJoin) {
+    auto left = std::make_shared<LifecycleSourceModule>("join-left");
+    auto right = std::make_shared<LifecycleSourceModule>("join-right");
+    auto sink = std::make_shared<LifecycleSinkModule>("join-sink");
+    auto pipeline = BuildJoin(left, right, sink);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->EnableStrictLifecycle();
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+
+    EXPECT_EQ(pipeline->Start(), ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED);
+    EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
+TEST(PipelineStrictLifecycleTest, RejectsAFanOut) {
+    auto source = std::make_shared<LifecycleSourceModule>("fan-source");
+    auto first = std::make_shared<LifecycleSinkModule>("fan-first");
+    auto second = std::make_shared<LifecycleSinkModule>("fan-second");
+    auto pipeline = BuildFanOut(source, first, second);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->EnableStrictLifecycle();
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+
+    EXPECT_EQ(pipeline->Start(), ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED);
+    EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
+TEST(PipelineStrictLifecycleTest, RejectsADroppingPolicy) {
+    auto source = std::make_shared<LifecycleSourceModule>("drop-source");
+    auto sink = std::make_shared<LifecycleSinkModule>("drop-sink");
+    auto pipeline = BuildLifecyclePipeline(source, sink);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->EnableStrictLifecycle();
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDrop);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+
+    EXPECT_EQ(pipeline->Start(), ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED);
+    EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }

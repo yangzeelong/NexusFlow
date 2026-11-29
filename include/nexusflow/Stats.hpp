@@ -1,6 +1,8 @@
 #ifndef NEXUSFLOW_STATS_HPP
 #define NEXUSFLOW_STATS_HPP
 
+#include <nexusflow/ErrorCode.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -120,6 +122,19 @@ struct ThreadPoolSnapshot {
     std::uint64_t idleRounds = 0;
 };
 
+/**
+ * @brief Why the most recent run ended.
+ *
+ * kNone before the first stop and after Start(): a snapshot of a running or
+ * never-started pipeline does not report how an earlier run ended.
+ */
+enum class StopReason {
+    kNone = 0,  ///< no stop has completed for the current run
+    kNormal,    ///< Stop() completed the specified drain without a processing error
+    kCancelled, ///< Cancel(): the queues were closed, nothing was drained
+    kFailed,    ///< Stop() returned, but this run had processing errors or unexpected loss
+};
+
 struct PipelineSnapshot {
     /// Graph name of the pipeline.
     std::string name;
@@ -134,6 +149,22 @@ struct PipelineSnapshot {
     /// the number to look at first when a stop felt slow, then the modules' drainInputsMs
     /// (who held the drain) and exitLoopMs (who was still inside Process()).
     std::uint64_t stopPipelineMs = 0;
+
+    /// Whether the most recent stop completed the drain this mode promises. True
+    /// only for a Stop() that returned; Cancel() and a failed stop report false.
+    bool drainComplete = false;
+    /// Whether this run had processing errors or unexpected loss. Computed from
+    /// the difference against the baseline saved by Start(), so a previous run's
+    /// failure cannot make a successful restart look failed. False while the run
+    /// is still going or before it ever started (nothing has been verified yet).
+    bool executionSucceeded = false;
+    /// Why the run ended; kNone while it runs.
+    StopReason reason = StopReason::kNone;
+    /// The first module to report an error this run, empty when none did.
+    std::string errorModule;
+    /// Error code for errorModule. A module invocation that threw is recorded as
+    /// FAILURE; the framework does not carry a more specific per-module code yet.
+    ErrorCode errorCode = ErrorCode::SUCCESS;
 
     /// One-line human readable form, for a log record or a CLI dump.
     std::string ToString() const;

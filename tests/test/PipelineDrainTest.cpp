@@ -3,11 +3,14 @@
 #include <nexusflow/Module.hpp>
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
+#include <nexusflow/Stats.hpp>
 
 #include "../../src/base/Define.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -16,6 +19,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -259,3 +263,107 @@ TEST(PipelineDrainTest, StopDeliversTheOutputOfASourcesCurrentCall) {
 }
 
 }    // namespace
+
+namespace {
+
+using namespace nexusflow;
+
+// Strict-mode positive acceptance (fix-plan R3b test list): a small-capacity,
+// multi-stage chain with a slow sink must deliver every pushed sequence number
+// exactly once. Counting alone would hide a duplicate that compensated a loss, so
+// the test compares the received multiset with what was pushed.
+
+/// A boundary source: Pipeline::Push() is its only input, and the histogram of
+/// the sequence is therefore known exactly.
+class OrderedPassiveSource : public Module {
+public:
+    explicit OrderedPassiveSource(const std::string& name) : Module(name) {}
+
+    bool IsPassiveSource() const override { return true; }
+
+protected:
+    void Process(Message& inputMessage) override { (void)inputMessage; }
+};
+
+/// Forwards a message's int payload, slowly, so a small edge keeps a backlog.
+class SlowValueRelay : public Module {
+public:
+    explicit SlowValueRelay(const std::string& name) : Module(name) {}
+
+protected:
+    void Process(Message& inputMessage) override {
+        const int* value = inputMessage.BorrowPtr<int>();
+        if (value == nullptr) {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Broadcast(MakeMessage(*value));
+    }
+};
+
+/// Records every payload exactly as it arrived, including duplicates.
+class SequenceCollector : public Module {
+public:
+    explicit SequenceCollector(const std::string& name) : Module(name) {}
+
+    std::vector<int> Received() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_received;
+    }
+
+protected:
+    void Process(Message& inputMessage) override {
+        const int* value = inputMessage.BorrowPtr<int>();
+        if (value != nullptr) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_received.push_back(*value);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+private:
+    mutable std::mutex m_mutex;
+    std::vector<int> m_received;
+};
+
+} // namespace
+
+TEST(PipelineDrainTest, StrictModeDeliversEverySequenceExactlyOnce) {
+    auto source = std::make_shared<OrderedPassiveSource>("seq-source");
+    auto relay = std::make_shared<SlowValueRelay>("seq-relay");
+    auto sink = std::make_shared<SequenceCollector>("seq-sink");
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(relay)
+                        .AddModule(sink)
+                        .Connect("seq-source", "seq-relay")
+                        .Connect("seq-relay", "seq-sink")
+                        .Build(2);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->EnableStrictLifecycle();
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    constexpr int kMessages = 40;
+    for (int i = 0; i < kMessages; ++i) {
+        ASSERT_EQ(pipeline->Push("seq-source", MakeMessage(i)), PushResult::kOk);
+    }
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+
+    // Sorted, the received multiset must be exactly 0..N-1: one gap means a loss,
+    // one repeat means a duplicate. This is stronger than a received count.
+    std::vector<int> received = sink->Received();
+    ASSERT_EQ(received.size(), static_cast<std::size_t>(kMessages));
+    std::sort(received.begin(), received.end());
+    for (int i = 0; i < kMessages; ++i) {
+        EXPECT_EQ(received[static_cast<std::size_t>(i)], i)
+            << "the strict drain lost or duplicated a sequence number";
+    }
+
+    const PipelineSnapshot after = pipeline->GetSnapshot();
+    EXPECT_TRUE(after.drainComplete) << "a strict Stop() must complete the specified drain";
+    EXPECT_TRUE(after.executionSucceeded);
+    EXPECT_EQ(after.reason, StopReason::kNormal);
+
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}

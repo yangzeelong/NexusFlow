@@ -48,6 +48,58 @@ public:
     // flag instead of warning again.
     std::atomic<bool> drainInProgress{false};
 
+    /// Internal lifecycle of one run. Not exposed as public API: it records which
+    /// phase a stop reached, so the stop report can tell a completed drain from a
+    /// cancel or a failed stop. Stored as int in an atomic, like the context enums.
+    enum class LifecycleState {
+        kStopped = 0, ///< no run in progress
+        kRunning,     ///< Start() completed; external injection is open
+        kQuiescing,   ///< Stop() closed the entry, waiting for in-flight commits
+        kDraining,    ///< producers joined, downstream still consuming
+        kCancelling   ///< Cancel(): queues closed, no drain
+    };
+    std::atomic<int> lifecycle{static_cast<int>(LifecycleState::kStopped)};
+
+    void SetLifecycle(LifecycleState state) {
+        lifecycle.store(static_cast<int>(state), std::memory_order_relaxed);
+    }
+
+    LifecycleState GetLifecycle() const {
+        return static_cast<LifecycleState>(lifecycle.load(std::memory_order_relaxed));
+    }
+
+    // --- Per-run stop report ------------------------------------------------
+    // The report describes THIS run: Start() records a baseline of the lifetime
+    // counters and resets the verdict, Stop()/Cancel() publish the result from the
+    // delta. A previous run's failure therefore cannot make a clean restart look
+    // failed, and the cumulative counters stay monotonic.
+    struct StopReport {
+        bool drainComplete = false;
+        bool executionSucceeded = false;
+        StopReason reason = StopReason::kNone;
+        std::string errorModule;
+        ErrorCode errorCode = ErrorCode::SUCCESS;
+    };
+
+    /// One module's lifetime counters at Start(), the baseline for this run.
+    struct ModuleBaseline {
+        std::string name;
+        std::uint64_t failedTotal = 0;
+        std::uint64_t droppedTotal = 0;
+    };
+
+    void CaptureRunBaseline();
+    /// Fills the report from the current counters against the baseline. `normalStop`
+    /// is false for Cancel(), which by definition does not drain.
+    void PublishStopReport(bool normalStop);
+    StopReport GetStopReport() const;
+
+    mutable std::mutex stopReportMutex;
+    StopReport stopReport;
+    std::vector<ModuleBaseline> runBaseline;
+    /// Sum of every edge's discardedTotal at Start().
+    std::uint64_t runBaselineDiscarded = 0;
+
     // Wall time of the most recent Stop()/Cancel() in milliseconds, published by
     // Pipeline::Stop()/Cancel() and cleared by Pipeline::Start() (see
     // PipelineSnapshot::stopPipelineMs).

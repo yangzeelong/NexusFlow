@@ -25,7 +25,26 @@ std::string PipelineSnapshot::ToString() const {
         out << module.name << " processed=" << module.processedTotal << " dropped=" << module.droppedTotal
             << " joinExpired=" << module.joinExpiredTotal << " failed=" << module.failedTotal;
     }
-    out << ']';
+    out << "] stop: reason=";
+    switch (reason) {
+    case StopReason::kNone:
+        out << "none";
+        break;
+    case StopReason::kNormal:
+        out << "normal";
+        break;
+    case StopReason::kCancelled:
+        out << "cancelled";
+        break;
+    case StopReason::kFailed:
+        out << "failed";
+        break;
+    }
+    out << " drainComplete=" << (drainComplete ? "true" : "false")
+        << " executionSucceeded=" << (executionSucceeded ? "true" : "false");
+    if (!errorModule.empty()) {
+        out << " error=" << errorModule << '(' << static_cast<int>(errorCode) << ')';
+    }
     return out.str();
 }
 
