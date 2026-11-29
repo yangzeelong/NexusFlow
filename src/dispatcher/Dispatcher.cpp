@@ -11,8 +11,8 @@ Dispatcher::Dispatcher(const ViewPtr<Config>& configView) { m_configView = confi
 Dispatcher::~Dispatcher() = default;
 
 void Dispatcher::Broadcast(const Message& message) {
-    if (m_policy == QueueFullPolicy::kDrop && !OutputsHaveRoom()) {
-        RecordPolicyDrop();
+    if (m_policy == QueueFullPolicy::kDropCurrent && !OutputsHaveRoom()) {
+        RecordPolicyDrop(m_subscriberMap.begin()->first);
         return;
     }
     for (auto& pair : m_subscriberMap) {
@@ -20,15 +20,15 @@ void Dispatcher::Broadcast(const Message& message) {
         // Apply backpressure instead of silently dropping frames when a
         // downstream inference module is slower than the source. A false return
         // value means the queue was shut down while we were broadcasting.
-        if (!PushTo(subscriber, message)) {
+        if (!PushTo(pair.first, subscriber, message)) {
             RecordDroppedPush(pair.first);
         }
     }
 }
 
 void Dispatcher::Broadcast(Message&& message) {
-    if (m_policy == QueueFullPolicy::kDrop && !OutputsHaveRoom()) {
-        RecordPolicyDrop();
+    if (m_policy == QueueFullPolicy::kDropCurrent && !OutputsHaveRoom()) {
+        RecordPolicyDrop(m_subscriberMap.begin()->first);
         return;
     }
     auto first = m_subscriberMap.begin();
@@ -42,11 +42,11 @@ void Dispatcher::Broadcast(Message&& message) {
     // iterator under libstdc++, which hung (or crashed) the first broadcast.
     auto it = first;
     for (++it; it != m_subscriberMap.end(); ++it) {
-        if (!PushTo(it->second, message)) {
+        if (!PushTo(it->first, it->second, message)) {
             RecordDroppedPush(it->first);
         }
     }
-    if (!PushTo(first->second, std::move(message))) {
+    if (!PushTo(first->first, first->second, std::move(message))) {
         RecordDroppedPush(first->first);
     }
 }
@@ -57,15 +57,15 @@ bool Dispatcher::SendTo(const std::string& outputName, const Message& msg) {
         LOG_WARN("SendTo failed: output queue {} does not exist", outputName);
         return false;
     }
-    // kDrop refuses a full single target instead of blocking, counted as a policy
+    // kDropCurrent refuses a full single target instead of blocking, counted as a policy
     // drop just like Broadcast's whole-message refusal. During a drain the push
     // below fails fast on the closed queue instead.
-    if (m_policy == QueueFullPolicy::kDrop && !ShuttingDown() && QueueFull(it->second)) {
-        RecordPolicyDrop();
+    if (m_policy == QueueFullPolicy::kDropCurrent && !ShuttingDown() && QueueFull(it->second)) {
+        RecordPolicyDrop(it->first);
         return false;
     }
-    if (!PushTo(it->second, msg)) {
-        RecordDroppedPush(outputName);
+    if (!PushTo(it->first, it->second, msg)) {
+        RecordDroppedPush(it->first);
         return false;
     }
     return true;

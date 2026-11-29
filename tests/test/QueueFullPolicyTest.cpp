@@ -89,7 +89,7 @@ TEST(QueueFullPolicyTest, DropNewestCountsDropsAndKeepsProducing) {
     std::shared_ptr<SlowSink> sink;
     auto pipeline = BuildSlowPair(&source, &sink);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
-    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDrop);
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
     std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
@@ -207,7 +207,7 @@ protected:
     }
 };
 
-// F07: SendTo under kDrop must refuse a full queue and keep producing, exactly like
+// F07: SendTo under kDropCurrent must refuse a full queue and keep producing, exactly like
 // Broadcast. It used to call the blocking push(), so a slow sink held the producer
 // in lock-step instead of letting it run ahead and drop.
 TEST(QueueFullPolicyTest, SendToDropDoesNotBlockOnFullQueue) {
@@ -219,7 +219,7 @@ TEST(QueueFullPolicyTest, SendToDropDoesNotBlockOnFullQueue) {
                         .Connect("sendto-source", "sendto-sink")
                         .Build(kCapacity);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
-    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDrop);
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
     std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
@@ -227,10 +227,10 @@ TEST(QueueFullPolicyTest, SendToDropDoesNotBlockOnFullQueue) {
     EXPECT_GT(DroppedTotal(*pipeline), 0u);
     EXPECT_GT(sink->received.load(), 0u);
     EXPECT_GT(source->emitted.load(), sink->received.load() * 10u)
-        << "SendTo under kDrop must refuse a full queue, not block the producer";
+        << "SendTo under kDropCurrent must refuse a full queue, not block the producer";
 }
 
-// F07: a pooled worker under kDrop must keep processing and let the dispatcher drop,
+// F07: a pooled worker under kDropCurrent must keep processing and let the dispatcher drop,
 // not throttle itself to the output edge depth (OutputRoom only exempted kDropOldest).
 // Pool size 1 puts source and sink on one slot, so this also covers a local edge.
 TEST(QueueFullPolicyTest, PoolDropKeepsProcessingInsteadOfThrottling) {
@@ -238,7 +238,7 @@ TEST(QueueFullPolicyTest, PoolDropKeepsProcessingInsteadOfThrottling) {
     std::shared_ptr<SlowSink> sink;
     auto pipeline = BuildSlowPair(&source, &sink);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
-    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDrop);
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
     pipeline->GetContext()->WithThreadPoolSize(1);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
     std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
@@ -247,7 +247,7 @@ TEST(QueueFullPolicyTest, PoolDropKeepsProcessingInsteadOfThrottling) {
     EXPECT_GT(DroppedTotal(*pipeline), 0u);
     EXPECT_GT(sink->received.load(), 0u);
     EXPECT_GT(source->emitted.load(), sink->received.load() * 10u)
-        << "a pooled worker under kDrop must keep processing, not throttle on output room";
+        << "a pooled worker under kDropCurrent must keep processing, not throttle on output room";
 }
 
 } // namespace

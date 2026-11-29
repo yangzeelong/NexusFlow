@@ -261,9 +261,20 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
 
     // Same edges Module::Broadcast() writes from inside Process(): the caller is
     // the only producer of a passive source, so the SPSC contract still holds.
+    // The pipeline-level queue policy decides how a full edge is handled, exactly
+    // as it does for a module's own sends: drop-oldest replaces, drop refuses,
+    // block waits for room.
+    const QueueFullPolicy policy = context ? context->GetQueueFullPolicy() : QueueFullPolicy::kBlock;
     const auto outputQueues = actor->GetOutputQueues();
     for (const auto& queue : outputQueues) {
-        const bool pushed = blocking ? queue->push(msg) : queue->tryPush(msg);
+        bool pushed = false;
+        if (policy == QueueFullPolicy::kDropOldest) {
+            pushed = queue->pushEvictOldest(msg);
+        } else if (policy == QueueFullPolicy::kDropCurrent) {
+            pushed = queue->tryPush(msg);
+        } else {
+            pushed = blocking ? queue->push(msg) : queue->tryPush(msg);
+        }
         if (!pushed) {
             return queue->isShutdown() ? PushResult::kClosed : PushResult::kQueueFull;
         }

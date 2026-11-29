@@ -63,6 +63,9 @@ Worker::Worker(const std::shared_ptr<Module>& modulePtr, const ViewPtr<Config>& 
         // Back channel for NoteBlockedWait(): the module cannot reach the worker
         // through the public API, and the worker already reaches into the module.
         m_modulePtr->m_worker = this;
+        // Resolve the opt-in once: the drop path then reads a bool instead of
+        // paying a virtual call per message.
+        m_modulePtr->m_dropEventsEnabled = m_modulePtr->HasDropEvents();
     }
     LoadConfig();
 }
@@ -81,7 +84,19 @@ Worker::~Worker() {
     }
 }
 
+ErrorCode Worker::ValidateStart() const {
+    if (!m_configError.empty()) {
+        LOG_ERROR("{}", m_configError);
+        return ErrorCode::FAILURE;
+    }
+    return ErrorCode::SUCCESS;
+}
+
 ErrorCode Worker::Start() {
+    const ErrorCode validation = ValidateStart();
+    if (validation != ErrorCode::SUCCESS) {
+        return validation;
+    }
     m_stopFlag.store(false);
     if (!m_modulePtr) {
         return ErrorCode::SUCCESS;
@@ -148,18 +163,16 @@ void Worker::LoadConfig() {
     }
     const std::string moduleName = m_modulePtr->GetModuleName();
 
-    // Batch size / timeout used when pulling from the input queues.
-    int maxBatchSize = m_configPtr->GetValueOrDefault<int>("maxBatchSize", static_cast<int>(m_maxBatchSize));
-    if (maxBatchSize < 1) {
-        maxBatchSize = 1; // 0 would make every pull block on an impossible batch size.
+    // The framework no longer collects batches: one message per Process call.
+    // The old batch knobs must not be silently ignored by a pipeline that still
+    // configures them, so Start() refuses the run with a migration hint.
+    const auto& configMap = m_configPtr->GetConfigMap();
+    if (configMap.find("maxBatchSize") != configMap.end() || configMap.find("batchTimeoutMs") != configMap.end()) {
+        m_configError = "Module '" + moduleName +
+                        "' still configures maxBatchSize/batchTimeoutMs, which this version no longer supports: "
+                        "one message is processed per Process() call. Express a business batch as a payload "
+                        "message instead.";
     }
-    m_maxBatchSize = static_cast<std::size_t>(maxBatchSize);
-
-    int batchTimeoutMs = m_configPtr->GetValueOrDefault<int>("batchTimeoutMs", static_cast<int>(m_batchTimeout.count()));
-    if (batchTimeoutMs < 0) {
-        batchTimeoutMs = 0;
-    }
-    m_batchTimeout = std::chrono::milliseconds(batchTimeoutMs);
 
     int joinTimeoutMs = m_configPtr->GetValueOrDefault<int>("joinTimeoutMs", -1);
     if (joinTimeoutMs < 0) {
@@ -249,9 +262,11 @@ void Worker::WorkLoop() {
                     } catch (const std::exception& e) {
                         LOG_ERROR("Module '{}' threw while processing: {}", moduleName, e.what());
                         AddFailed();
+                        m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
                     } catch (...) {
                         LOG_ERROR("Module '{}' threw an unknown exception while processing.", moduleName);
                         AddFailed();
+                        m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                     }
                     if (!produced) {
                         // An empty invocation either produced nothing to hand over
@@ -271,33 +286,34 @@ void Worker::WorkLoop() {
                         }
                     }
                 } else {
-                    // Sink or Filter/Transformer Module Loop
-                    std::vector<Message> batchMessage;
+                    // Sink or Filter/Transformer Module Loop: one input message,
+                    // one invocation. There is no framework batched call.
+                    Message inputMessage;
+                    bool hasMessage = false;
                     {
                         OptionalScopeTimer waitTimer(m_profileTimers, Profiler(), m_waitTimer, 5000,
                                                      __FILE__, __LINE__);
-                        batchMessage = PullBatchMessage(m_maxBatchSize, m_batchTimeout);
+                        hasMessage = PullMessage(inputMessage, m_inputWait);
                     }
-                    if (batchMessage.empty()) continue;
+                    if (!hasMessage) continue;
 
-                    // One item per message in the batch, so the reported cost is
-                    // per message rather than per dispatch.
                     if (m_profileTimers) {
                         Profiler().StartAverage(m_processTimer,
                                                 ::nexusflow::profiling::TimerPrintPolicy::EveryMs(5000),
                                                 __FILE__, __LINE__);
-                        Profiler().IncrementAverage(m_processTimer,
-                                                    static_cast<uint64_t>(batchMessage.size()));
+                        Profiler().IncrementAverage(m_processTimer, 1);
                     }
                     try {
-                        m_modulePtr->ProcessBatch(batchMessage);
-                        AddProcessed(batchMessage.size());
+                        m_modulePtr->ProcessTimed(inputMessage);
+                        AddProcessed(1);
                     } catch (const std::exception& e) {
-                        LOG_ERROR("Module '{}' threw while processing a batch: {}", moduleName, e.what());
+                        LOG_ERROR("Module '{}' threw while processing: {}", moduleName, e.what());
                         AddFailed();
+                        m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
                     } catch (...) {
-                        LOG_ERROR("Module '{}' threw an unknown exception while processing a batch.", moduleName);
+                        LOG_ERROR("Module '{}' threw an unknown exception while processing.", moduleName);
                         AddFailed();
+                        m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                     }
                     if (m_profileTimers) {
                         Profiler().EndAverage(m_processTimer);
@@ -311,6 +327,10 @@ void Worker::WorkLoop() {
         }
     }
 
+    // One final callback on the worker thread. Stop() joins before it closes the
+    // outputs, so a tail message staged by OnDrain() still reaches a live edge.
+    RunFinalCallback();
+
     ::nexusflow::log::detail::ResetThreadSink();
     // The loop is done writing, so a snapshot taken while we join still sees
     // every message this run recorded.
@@ -321,6 +341,40 @@ void Worker::WorkLoop() {
         m_loopExited = true;
     }
     LOG_DEBUG("Worker for module '{}' finished.", m_modulePtr->GetModuleName());
+}
+
+void Worker::RunFinalCallback() {
+    if (!m_modulePtr) {
+        return;
+    }
+    const StopMode mode = static_cast<StopMode>(m_stopMode.load(std::memory_order_relaxed));
+    if (mode == StopMode::kPlain) {
+        return;
+    }
+    try {
+        if (mode == StopMode::kDrain) {
+            // A module opts in by declaring it has tail work; without the
+            // declaration the framework does not call the (empty) hook.
+            if (!m_modulePtr->HasDrainWork()) {
+                return;
+            }
+            m_modulePtr->RunOnDrain();
+        } else {
+            // OnCancel is always delivered: cleanup does not depend on the
+            // module having declared drain work.
+            m_modulePtr->RunOnCancel();
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR("Module '{}' threw from its {} callback: {}", m_modulePtr->GetModuleName(),
+                  mode == StopMode::kDrain ? "OnDrain" : "OnCancel", e.what());
+        AddFailed();
+        m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+    } catch (...) {
+        LOG_ERROR("Module '{}' threw an unknown exception from its {} callback.",
+                  m_modulePtr->GetModuleName(), mode == StopMode::kDrain ? "OnDrain" : "OnCancel");
+        AddFailed();
+        m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
+    }
 }
 
 void Worker::RunJoin() {
@@ -343,16 +397,14 @@ void Worker::RunJoin() {
     messageCache.reserve(std::max<std::size_t>(expectedInputCount, 8));
     cacheArrivalMs.reserve(std::max<std::size_t>(expectedInputCount, 8));
 
-    // Reused across iterations: a fresh vector per joined message meant one heap
-    // allocation per joined batch.
-    std::vector<Message> joinedMessageVec;
-
     while (!m_stopFlag.load()) {
-        uint64_t currentTimeMs =
-            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        uint64_t currentTimeMs = static_cast<uint64_t>(
+            std::chrono::duration_cast<time::Ms>(time::Now().time_since_epoch()).count());
+        // A join pass can abandon several groups; OnDropped() is opt-in and the
+        // pass reports them as one notification instead of one call per group.
+        std::uint64_t joinDroppedThisPass = 0;
 
         // collect message from all inputs
-        std::vector<Message> batchMessage;
         for (auto& queuePair : m_inputQueueMap) {
             auto& queue = queuePair.second;
 
@@ -383,19 +435,21 @@ void Worker::RunJoin() {
             LOG_TRACE("Number of inputs received: {}, Expected inputs: {}, module name: {}", messageMap.size(), expectedInputCount,
                       m_modulePtr->GetModuleName());
             if (messageMap.size() == expectedInputCount) {
-                // Construct a joined message and concat to batchMessage.
-                joinedMessageVec.clear();
-                joinedMessageVec.push_back(MakeMessage(std::move(messageMap)));
+                // One joined group is one Message and one invocation.
+                Message joinedMessage = MakeMessage(std::move(messageMap));
                 try {
-                    m_modulePtr->ProcessBatch(joinedMessageVec); // process the joined message
-                    AddProcessed(joinedMessageVec.size());
+                    m_modulePtr->ProcessTimed(joinedMessage);
+                    AddProcessed(1);
                 } catch (const std::exception& e) {
-                    LOG_ERROR("Module '{}' threw while processing a joined batch: {}", m_modulePtr->GetModuleName(), e.what());
+                    LOG_ERROR("Module '{}' threw while processing a joined message: {}",
+                              m_modulePtr->GetModuleName(), e.what());
                     AddFailed();
+                    m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
                 } catch (...) {
-                    LOG_ERROR("Module '{}' threw an unknown exception while processing a joined batch.",
+                    LOG_ERROR("Module '{}' threw an unknown exception while processing a joined message.",
                               m_modulePtr->GetModuleName());
                     AddFailed();
+                    m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                 }
                 cacheArrivalMs.erase(messageId);
                 it = messageCache.erase(it); // remove the message from cache
@@ -422,27 +476,29 @@ void Worker::RunJoin() {
                     if (drainGaveUp && !joinTimedOut) {
                         LOG_DEBUG("Drain requested; forwarding incomplete message {} without waiting for the missing inputs",
                                   messageId);
-                        joinedMessageVec.clear();
                         // Count the members before the move: a moved-from map is
                         // empty, so reading its size afterwards would report every
                         // input as missing instead of only the absent ones.
                         const std::size_t present = messageMap.size();
-                        joinedMessageVec.push_back(MakeMessage(std::move(messageMap)));
+                        Message joinedMessage = MakeMessage(std::move(messageMap));
                         const std::size_t missing = expectedInputCount > present ? expectedInputCount - present : 0;
                         try {
-                            m_modulePtr->ProcessBatch(joinedMessageVec);
-                            AddProcessed(joinedMessageVec.size());
+                            m_modulePtr->ProcessTimed(joinedMessage);
+                            AddProcessed(1);
                         } catch (const std::exception& e) {
                             LOG_ERROR("Module '{}' threw while processing a partially joined batch: {}",
                                       m_modulePtr->GetModuleName(), e.what());
                             AddFailed();
+                            m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
                         } catch (...) {
                             LOG_ERROR("Module '{}' threw an unknown exception while processing a partially joined batch.",
                                       m_modulePtr->GetModuleName());
                             AddFailed();
+                            m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                         }
                         AddDropped(missing);
                         AddJoinExpired(missing);
+                        joinDroppedThisPass += missing;
                     } else {
                         // A timeout is a high-frequency event under overload: count
                         // it, do not log one WARN per message (a log flood would
@@ -451,6 +507,7 @@ void Worker::RunJoin() {
                         // counts as dropped output.
                         AddDropped(messageMap.size());
                         AddJoinExpired(messageMap.size());
+                        joinDroppedThisPass += messageMap.size();
                     }
                     cacheArrivalMs.erase(arrivalIt);
                     it = messageCache.erase(it);
@@ -458,6 +515,15 @@ void Worker::RunJoin() {
                     ++it;
                 }
             }
+        }
+
+        if (joinDroppedThisPass > 0 && m_modulePtr->m_dropEventsEnabled) {
+            DropInfo info;
+            info.from = m_modulePtr->GetModuleName();
+            // No single target edge: the group as a whole was abandoned.
+            info.reason = DropReason::kJoinTimeout;
+            info.count = joinDroppedThisPass;
+            m_modulePtr->NotifyDropped(info);
         }
 
 #if 0
@@ -480,11 +546,11 @@ void Worker::RunJoin() {
 
 std::size_t Worker::OutputRoom() const {
     // Neither drop policy blocks on a full edge: kDropOldest evicts the oldest
-    // message, kDrop refuses the new one at the dispatcher. There is no room to
+    // message, kDropCurrent refuses the new one at the dispatcher. There is no room to
     // wait for, so the pooled worker must not throttle itself to the edge depth.
     if (m_context) {
         const QueueFullPolicy policy = m_context->GetQueueFullPolicy();
-        if (policy == QueueFullPolicy::kDropOldest || policy == QueueFullPolicy::kDrop) {
+        if (policy == QueueFullPolicy::kDropOldest || policy == QueueFullPolicy::kDropCurrent) {
             return std::numeric_limits<std::size_t>::max();
         }
     }
@@ -512,7 +578,7 @@ std::size_t Worker::OutputRoom() const {
 bool Worker::OutputsHaveRoom() const {
     if (m_context) {
         const QueueFullPolicy policy = m_context->GetQueueFullPolicy();
-        if (policy == QueueFullPolicy::kDropOldest || policy == QueueFullPolicy::kDrop) {
+        if (policy == QueueFullPolicy::kDropOldest || policy == QueueFullPolicy::kDropCurrent) {
             return true;    // a full edge evicts or refuses instead of blocking, see OutputRoom()
         }
     }
@@ -541,17 +607,15 @@ bool Worker::StepOnce() {
     if (m_syncInputs) {
         return false;
     }
-    // One turn may move several messages: a shared slot pays for the scheduling
-    // round and the counter publication once, so moving just one message per
-    // turn costs more than it buys in fairness. The turn count is bounded so a
-    // busy module still hands its slot back promptly.
+    // A shared slot amortises the scheduling round over a few invocations; the
+    // turn count stays bounded so a busy module hands its slot back promptly.
+    // Each turn is exactly one message and one Process() call.
     bool didWork = false;
     // Room is measured once per call, not once per turn: OutputRoom() walks
     // every output edge and is the single most expensive line in the pooled
-    // hot path. Every edge has exactly one producer (this worker), so the room
-    // only shrinks by what this call itself pushes, and counting down a local
-    // budget is exact for modules that emit at most one message per input per
-    // edge -- which Broadcast() by definition does.
+    // hot path. Every edge has exactly one producer (this worker), and one
+    // Process() emits at most one logical output, so counting the room down by
+    // one per invocation is exact.
     std::size_t room = OutputRoom();
     for (int turn = 0; turn < kStepTurns && room > 0; ++turn) {
         if (m_inputQueueMap.empty()) {
@@ -565,10 +629,12 @@ bool Worker::StepOnce() {
             } catch (const std::exception& e) {
                 LOG_ERROR("Module '{}' threw while processing: {}", m_modulePtr->GetModuleName(), e.what());
                 AddFailed();
+                m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
                 break;
             } catch (...) {
                 LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_modulePtr->GetModuleName());
                 AddFailed();
+                m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                 break;
             }
             if (!produced) {
@@ -578,30 +644,25 @@ bool Worker::StepOnce() {
             didWork = true;
             continue;
         }
-        // Take no more than the tightest output edge can still accept: the
-        // room check above is exact because this worker is the only producer
-        // of every output edge, so a full batch can never overflow a queue and
-        // the pooled path never has to drop.
-        const std::size_t take = m_maxBatchSize < room ? m_maxBatchSize : room;
-        std::vector<Message>& batchMessage = m_batchScratch;
-        PullBatchNow(take, batchMessage);
-        if (batchMessage.empty()) {
+        Message inputMessage;
+        if (!TryPullMessage(inputMessage)) {
             break;
         }
-        const std::size_t produced = batchMessage.size();
         try {
-            m_modulePtr->ProcessBatch(batchMessage);
-            AddProcessed(batchMessage.size());
+            m_modulePtr->ProcessTimed(inputMessage);
+            AddProcessed(1);
         } catch (const std::exception& e) {
-            LOG_ERROR("Module '{}' threw while processing a batch: {}", m_modulePtr->GetModuleName(), e.what());
+            LOG_ERROR("Module '{}' threw while processing: {}", m_modulePtr->GetModuleName(), e.what());
             AddFailed();
+            m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
             break;
         } catch (...) {
-            LOG_ERROR("Module '{}' threw an unknown exception while processing a batch.", m_modulePtr->GetModuleName());
+            LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_modulePtr->GetModuleName());
             AddFailed();
+            m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
             break;
         }
-        room -= produced;
+        --room;
         didWork = true;
     }
     // Remembered for the pool loop: it used to re-scan every edge after the
@@ -619,113 +680,56 @@ void Worker::MarkExited() {
     m_loopExited = true;
 }
 
-void Worker::PullBatchNow(std::size_t maxBatchSize, std::vector<Message>& batchMessage) {
-    batchMessage.clear();
-    if (batchMessage.capacity() < maxBatchSize) {
-        batchMessage.reserve(maxBatchSize);
-    }
+bool Worker::TryPullMessage(Message& out) {
     // Start at the rotating cursor and wrap, so successive pulls serve different
     // inputs instead of always draining the first one before touching the rest.
     const std::size_t n = m_inputQueuesFlat.size();
-    for (std::size_t i = 0; i < n && batchMessage.size() < maxBatchSize; ++i) {
-        auto& queue = m_inputQueuesFlat[(m_pullCursor + i) % n];
-        while (batchMessage.size() < maxBatchSize) {
-            Message message;
-            if (queue->tryPop(message)) {
-                batchMessage.push_back(std::move(message));
-            } else {
-                break;
-            }
+    if (n == 0) {
+        return false;
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t index = (m_pullCursor + i) % n;
+        if (m_inputQueuesFlat[index]->tryPop(out)) {
+            m_pullCursor = (index + 1) % n;
+            return true;
         }
     }
-    if (n > 0) {
-        m_pullCursor = (m_pullCursor + 1) % n;
-    }
+    m_pullCursor = (m_pullCursor + 1) % n;
+    return false;
 }
 
-std::vector<Message> Worker::PullBatchMessage(size_t maxBatchSize, std::chrono::milliseconds batchTimeout) {
-    // Initialize the batch vector.
-    std::vector<Message> batchMessage;
-
-    // Ensure the output vector is clean and has pre-allocated memory.
-    batchMessage.clear();
-    batchMessage.reserve(maxBatchSize);
-
-    auto startTime = std::chrono::steady_clock::now();
-
-    // --- Phase 1: Greedy non-blocking pull ---
-    // Quickly drain any messages that are already waiting in the queues. Start at
-    // the rotating cursor (shared with PullBatchNow) so a hot first input does not
-    // starve the others, then advance it for the next pull.
+bool Worker::PullMessage(Message& out, std::chrono::milliseconds timeout) {
+    if (TryPullMessage(out)) {
+        return true;
+    }
     const std::size_t n = m_inputQueuesFlat.size();
-    for (std::size_t i = 0; i < n && batchMessage.size() < maxBatchSize; ++i) {
-        auto& queue = m_inputQueuesFlat[(m_pullCursor + i) % n];
-        while (batchMessage.size() < maxBatchSize) {
-            Message message;
-            if (queue->tryPop(message)) {
-                batchMessage.push_back(std::move(message));
-            } else {
-                // This queue is empty, so move on to the next one.
-                break;
-            }
-        }
+    if (n == 0) {
+        return false;
     }
-    if (n > 0) {
-        m_pullCursor = (m_pullCursor + 1) % n;
-    }
-    if (batchMessage.size() >= maxBatchSize) {
-        return batchMessage; // Batch is full, no need to wait.
-    }
-
-    // --- Phase 2: Short-blocking polling loop ---
-    // If the batch is not yet full, enter a polling loop that waits efficiently.
+    const auto startTime = time::Now();
     while (!m_stopFlag.load()) {
-        // Check exit condition: batch is full.
-        if (batchMessage.size() >= maxBatchSize) {
-            break;
-        }
-
-        // Check exit condition: every input edge is closed, so nothing can arrive
-        // again. Without this the stage sat out the whole batch timeout after its
-        // producers had gone -- dead time on the Stop() path, and a stage whose
-        // upstream had already finished looked busy instead of finished.
+        // Every input edge is closed, so nothing can arrive again: a stage with
+        // nothing left to receive returns immediately instead of idling out the
+        // whole wait.
         if (AllInputsShutdown()) {
-            break;
+            return false;
         }
-
-        // Check exit condition: total time has elapsed.
-        auto now = std::chrono::steady_clock::now();
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime);
-        if (elapsed >= batchTimeout) {
-            break;
+        if (time::Now() - startTime >= timeout) {
+            return false;
         }
-
-        // Iterate through all input queues and perform a short wait on each.
-        for (auto& queue : m_inputQueuesFlat) {
-            Message msg;
-            // Wait for a very short period (e.g., 1ms). This is the key to avoiding
-            // busy-waiting while remaining responsive to multiple inputs.
-            if (queue->waitAndPopFor(msg, std::chrono::milliseconds(1))) {
-                batchMessage.push_back(std::move(msg));
-                // Optimization: If a message was found, this queue might have more.
-                // Try to pop more in a non-blocking way to fill the batch faster.
-                while (batchMessage.size() < maxBatchSize) {
-                    Message message;
-                    if (queue->tryPop(message)) {
-                        batchMessage.push_back(std::move(message));
-                    } else {
-                        break; // The queue is now empty.
-                    }
-                }
-            }
-            // Check if the batch became full during the inner loop.
-            if (batchMessage.size() >= maxBatchSize) {
-                break;
+        // A short wait per input keeps the thread off the CPU while staying
+        // responsive to whichever edge produces next.
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t index = (m_pullCursor + i) % n;
+            Message message;
+            if (m_inputQueuesFlat[index]->waitAndPopFor(message, std::chrono::milliseconds(1))) {
+                out = std::move(message);
+                m_pullCursor = (index + 1) % n;
+                return true;
             }
         }
     }
-
-    return batchMessage;
+    return false;
 }
 
 }} // namespace nexusflow::core

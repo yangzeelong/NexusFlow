@@ -63,6 +63,9 @@ public:
      */
     ErrorCode Start();
 
+    /// Checks immutable worker configuration without changing the run state.
+    ErrorCode ValidateStart() const;
+
     // Setter and getter for the input queue map.
     void AddQueue(const std::string& name, ViewPtr<MessageQueue> queue) {
         if (m_inputQueueMap.find(name) != m_inputQueueMap.end()) {
@@ -286,6 +289,7 @@ public:
      * restart possible at all.
      */
     void PrepareForStart() {
+        m_stopMode.store(static_cast<int>(StopMode::kPlain), std::memory_order_relaxed);
         m_stopFlag.store(false);
         {
             std::lock_guard<std::mutex> lock(m_loopMutex);
@@ -293,7 +297,27 @@ public:
         }
     }
 
+    /// Why the loop is being asked to return; decides the one final callback.
+    enum class StopMode {
+        kPlain = 0, ///< No final callback (teardown, failed start).
+        kDrain,     ///< Normal Stop: run OnDrain() before the loop returns.
+        kCancel     ///< Cancel: run OnCancel() before the loop returns.
+    };
+
     void RequestStop() { m_stopFlag.store(true); }
+
+    /// Normal Stop. The mode is published before the flag so the loop never
+    /// sees "stop requested" without knowing which callback to run.
+    void RequestStopWithDrain() {
+        m_stopMode.store(static_cast<int>(StopMode::kDrain), std::memory_order_relaxed);
+        m_stopFlag.store(true);
+    }
+
+    /// Cancel. See RequestStopWithDrain() for the ordering.
+    void RequestStopWithCancel() {
+        m_stopMode.store(static_cast<int>(StopMode::kCancel), std::memory_order_relaxed);
+        m_stopFlag.store(true);
+    }
 
 
     /** @brief Whether a stop has already been requested for this worker. */
@@ -314,35 +338,21 @@ private:
 
     void RunJoin();
 
+    /// Runs the one stop callback selected by m_stopMode, if any. Called on the
+    /// worker thread after the loop has returned and before the outputs close.
+    void RunFinalCallback();
+
     /**
-     * @brief Efficiently pulls a batch of messages from the input queue.
-     * @details This function implements an efficient, two-phase strategy to gather messages
-     * without causing busy-waiting on the CPU.
-     *
-     * 1.  **Greedy Phase:** It first performs a quick, non-blocking poll (`tryPop`) across all
-     *     input queues to immediately collect any readily available messages.
-     * 2.  **Blocking Poll Phase:** If the batch is not yet full, it enters a loop that
-     *     iterates through the input queues. For each queue, it performs a short-duration
-     *     blocking wait (`waitAndPopFor`). This allows the thread to sleep efficiently
-     *     if no messages are available, yielding the CPU, yet remaining highly responsive.
-     *     The loop continues until the batch is full or the timeout is reached.
-     *
-     * @param maxBatchSize The maximum number of messages to pull.
-     * @param batchTimeout The maximum time to wait for messages to become available.
-     *
-     * Gives up early once every input queue has been closed by its producer: a
-     * stage with nothing left to receive returns immediately instead of idling
-     * out the whole timeout.
+     * @brief Waits for one message from any input edge, round-robin.
+     * @details Phase 1 polls every input from the rotating cursor without
+     * blocking; phase 2 waits briefly (1 ms per poll) until the timeout expires
+     * or every input edge has been closed. One message per call is the execution
+     * contract: there is no framework-level batching.
      */
-    std::vector<Message> PullBatchMessage(std::size_t maxBatchSize, std::chrono::milliseconds batchTimeout);
+    bool PullMessage(Message& out, std::chrono::milliseconds timeout);
 
-    /// Greedy, non-blocking form of PullBatchMessage(): only what is queued
-    /// right now, never a wait.
-    void PullBatchNow(std::size_t maxBatchSize, std::vector<Message>& out);
-
-    /// Reused across turns so a pooled step does not allocate a batch vector
-    /// every time it runs: the allocator showed up as 6% of the pooled profile.
-    std::vector<Message> m_batchScratch;
+    /// Non-blocking form of PullMessage(): only what is already queued.
+    bool TryPullMessage(Message& out);
 
 private:
     std::shared_ptr<Module> m_modulePtr = nullptr;
@@ -363,6 +373,8 @@ private:
     std::size_t m_pullCursor = 0;
 
     std::atomic<bool> m_stopFlag{false};
+    /// StopMode as an int: written before m_stopFlag, read after the loop ends.
+    std::atomic<int> m_stopMode{static_cast<int>(StopMode::kPlain)};
     /// Join only: set by the shutdown drain, see RequestDrain().
     std::atomic<bool> m_drainRequested{false};
 
@@ -424,12 +436,15 @@ private:
     bool m_loopExited = true;
 
     // Per-module tuning, resolved once in LoadConfig().
-    std::size_t m_maxBatchSize = 4;
-    /// Multi-input switch: when inputs are not joined, a batch is collected from
-    /// every input queue until it is full or this timeout elapses.
-    std::chrono::milliseconds m_batchTimeout{100};
+    /// How long an empty input poll waits before the loop re-checks stop/closed
+    /// state. One message per pull, so this is not a batch-collection window.
+    std::chrono::milliseconds m_inputWait{100};
     std::chrono::milliseconds m_joinTimeout{60000};
     int m_sourceIdleMs = 1;
+    /// Non-empty when the module config uses a key this version no longer accepts
+    /// (e.g. the removed framework batch knobs); Start() fails instead of running
+    /// with a silently ignored setting.
+    std::string m_configError;
     /// Set by a source module for the invocation that has just returned, see
     /// NoteBlockedWait().
     bool m_sourceBlocked = false;

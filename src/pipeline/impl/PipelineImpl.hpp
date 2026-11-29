@@ -118,6 +118,13 @@ public:
     // read of "is the pipeline running".
     std::atomic<bool> started{false};
 
+    // Serialises the public control plane (Start/Stop/Cancel/DeInit). Without it
+    // two callers could each observe "started" and both join the same worker
+    // thread, or Cancel could overwrite the stop mode of a Stop whose OnDrain is
+    // already running. Recursive because DeInit() and ~Pipeline() request a stop
+    // from inside a call path that may already hold it.
+    std::recursive_mutex controlMutex;
+
     // External-injection admission gate, serving ONLY Pipeline::Push()/TryPush().
     // Internal module sends go through the Dispatcher and never touch this gate.
     // entryOpen is true only while a run accepts injection; inFlight counts commits

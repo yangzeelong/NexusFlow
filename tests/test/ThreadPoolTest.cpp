@@ -65,8 +65,8 @@ protected:
     }
 };
 
-// Joined sink: RunJoin() hands it a single batch element whose payload is the
-// map of input edge -> Message for one joined group.
+// Joined sink: RunJoin() hands it one Message whose payload is the map of
+// input edge -> Message for one joined group.
 class PoolJoinedSinkModule : public Module {
 public:
     explicit PoolJoinedSinkModule(const std::string& name) : Module(name) {}
@@ -74,13 +74,7 @@ public:
     std::atomic<std::uint64_t> joinedBatches{0};
 
 protected:
-    void Process(Message&) override {}
-
-    void ProcessBatch(std::vector<Message>& inputBatchMessages) override {
-        if (inputBatchMessages.size() == 1) {
-            joinedBatches.fetch_add(1, std::memory_order_relaxed);
-        }
-    }
+    void Process(Message&) override { joinedBatches.fetch_add(1, std::memory_order_relaxed); }
 };
 
 std::unique_ptr<Pipeline> BuildLinearChain(const std::shared_ptr<PoolSourceModule>& source,

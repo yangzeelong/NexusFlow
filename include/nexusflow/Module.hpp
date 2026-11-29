@@ -4,7 +4,9 @@
 #include <nexusflow/Config.hpp>
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Message.hpp>
+#include <nexusflow/ModuleTypes.hpp>
 #include <nexusflow/TypeTraits.hpp>
+#include <nexusflow/common/Timer.hpp>
 
 #include <memory>
 #include <map>
@@ -97,28 +99,12 @@ public:
     /**
      * @brief The core processing logic for a single message.
      * @note Derived classes MUST implement this method.
+     * @details One invocation may emit zero or one logical output. Calling
+     * Broadcast()/SendTo() twice in one call marks the invocation invalid and
+     * throws a contract error; the staged output is never committed.
      * @param inputMessage The message to be processed, passed in by the framework.
      */
     virtual void Process(Message& inputMessage) = 0;
-
-    /**
-     * @brief The core processing logic for a batch of messages.
-     * The framework calls this method by default. The base implementation
-     * simply iterates through the batch and calls `process()` for each message.
-     * Override this for more efficient batch-oriented processing.
-     * @param inputBatchMessages A batch of messages to be processed.
-     */
-    virtual void ProcessBatch(std::vector<Message>& inputBatchMessages);
-
-    /**
-     * @brief Framework entry point that measures one module invocation.
-     *
-     * Workers must call this method instead of Process() directly. Outputs
-     * emitted during the invocation are held until Process() returns, then
-     * receive this module's elapsed time in MessageMeta::GetModuleTimings().
-     * @return true if the invocation emitted at least one output message.
-     */
-    bool ProcessTimed(Message& inputMessage);
 
     // --- Getter and Setter ---
 
@@ -194,6 +180,51 @@ protected:
      */
     bool SendTo(const std::string& outputName, const Message& msg);
 
+    // --- Lifecycle hooks -----------------------------------------------------
+
+    /**
+     * @brief Normal Stop: flush buffered business work before the outputs close.
+     * @details Called once per run on this module's worker thread, after every
+     * upstream write end is closed, this module's inputs are drained and the
+     * current Process() has returned. Outputs are still open; a tail message is
+     * allowed but still obeys the single-output contract (at most one logical
+     * output, and a second send invalidates the call).
+     */
+    virtual void OnDrain() {}
+
+    /**
+     * @brief Cancel: release buffered business work without sending anything.
+     * @details Called once per Cancel on this module's worker thread. Sending
+     * from this hook is a contract violation and throws. It is called even when
+     * OnDrain already completed, so the implementation must be idempotent.
+     */
+    virtual void OnCancel() {}
+
+    /**
+     * @brief Called immediately after Process()/OnDrain()/OnCancel() throws.
+     * @details Same worker thread, once per failed invocation. Sending from this
+     * hook is a contract violation and throws; an exception thrown by the hook
+     * itself is logged and does not recurse.
+     */
+    virtual void OnError(const ModuleError& error) { (void)error; }
+
+    /**
+     * @brief Opt-in notification for messages that were dropped.
+     * @details Default off. When off the hot drop path does no virtual call and
+     * no string construction. When on, the framework batches: a queue refusal is
+     * reported once per invocation, a join pass once per iteration with count > 1.
+     * Sending from this hook is a contract violation and throws.
+     */
+    virtual void OnDropped(const DropInfo& info) { (void)info; }
+
+    /// Whether this module overrides OnDrain/OnCancel. The first version supports
+    /// tail callbacks on the one-thread-per-module path only; a pooled start with
+    /// this returning true is rejected.
+    virtual bool HasDrainWork() const { return false; }
+
+    /// Whether this module wants OnDropped notifications (default off).
+    virtual bool HasDropEvents() const { return false; }
+
     /**
      * @brief Marks this invocation as "I waited, and nothing came out".
      * @details A source module that owns its own wait — a decoder blocking on the
@@ -212,6 +243,33 @@ private:
     friend class ModuleActor;
     friend class core::Worker;
 
+    /**
+     * @brief Framework-internal entry that measures one module invocation.
+     *
+     * Only the Worker calls this: it resets the single output slot, runs
+     * Process(), stamps the elapsed time, rejects an invalid invocation and
+     * commits the staged output. Keeping it private is what stops a module from
+     * bypassing the single-output contract by calling Process() directly.
+     * @return true if the invocation emitted an output message.
+     */
+    bool ProcessTimed(Message& inputMessage);
+
+    /// Runs OnDrain() under the same single-output machinery; returns true when
+    /// it staged an output (already committed when this returns).
+    bool RunOnDrain();
+
+    /// Runs OnCancel() with sending forbidden. Throws only if the hook throws.
+    void RunOnCancel();
+
+    /// Invokes OnError(), swallowing an exception thrown by the hook itself.
+    void NotifyError(ErrorCode code, const std::string& message);
+
+    /// Invokes OnDropped() with sending forbidden; no-op unless HasDropEvents().
+    void NotifyDropped(const DropInfo& info);
+
+    /// Flushes a drop recorded by the dispatcher during the last invocation.
+    void FlushDroppedEvents();
+
     struct PendingOutput {
         bool named = false;
         std::string outputName;
@@ -219,6 +277,13 @@ private:
     };
 
     void DispatchOutput(const PendingOutput& output, double elapsedMs);
+
+    /// Stages this invocation's single output. A second call marks the invocation
+    /// invalid (so a business catch cannot commit the first output) and throws.
+    void StageOutput(PendingOutput&& output);
+
+    /// Drops the staged output and the per-invocation bookkeeping.
+    void ClearPendingOutput();
 
     // A private setter for the internal handle, callable only by the Pipeline.
     void SetDispatcher(const std::shared_ptr<dispatcher::Dispatcher>& dispatcher);
@@ -239,8 +304,20 @@ private:
 
     bool m_processing = false;
     bool m_moduleTimingsEnabled = false;  ///< Off by default: see SetModuleTimingsEnabled().
+    /// The invocation's one output slot; see StageOutput().
+    bool m_hasPendingOutput = false;
+    PendingOutput m_pendingOutput;
+    /// Set when a second Broadcast/SendTo happens in one invocation. Even if the
+    /// module catches the contract error, ProcessTimed refuses to commit.
+    bool m_invocationInvalid = false;
+    /// True inside OnCancel/OnError/OnDropped: sending is a contract violation.
+    bool m_callbackForbidsSend = false;
+    /// Cached HasDropEvents(): the drop path must not pay a virtual call per
+    /// message when the module never asked for drop notices. Set by the Worker.
+    bool m_dropEventsEnabled = false;
+    /// Start of the current invocation, for the per-message elapsed time.
+    time::TimePoint m_activeStart;
     std::map<std::string, double> m_activeInputTimingMs;
-    std::vector<PendingOutput> m_pendingOutputs;
 };
 
 } // namespace nexusflow

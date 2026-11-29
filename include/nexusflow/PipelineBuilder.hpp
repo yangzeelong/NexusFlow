@@ -51,8 +51,8 @@ public:
     /**
      * @brief Supplies the per-module config of an already added module.
      * @details A module instance passed to AddModule() has no config of its own,
-     * so a worker knob that lives in config (maxBatchSize, batchTimeoutMs,
-     * sourceIdleMs, syncInputs, profileTimers…) could not be set from code.
+     * so a worker knob that lives in config (joinTimeoutMs, sourceIdleMs,
+     * syncInputs, profileTimers…) could not be set from code.
      * YAML nodes carry their config; this is the same thing for a builder.
      * @param moduleName The module's name, as returned by GetModuleName().
      * @param config The config the module's worker reads when it starts.

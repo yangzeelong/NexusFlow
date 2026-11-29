@@ -192,7 +192,9 @@ public:
     /// See WithThreadPoolMapping().
     ThreadPoolMapping GetThreadPoolMapping() const;
 
-    /** Selects what modules do when an output queue is full (default kBlock). */
+    /** Selects what modules do when an output queue is full (default kBlock).
+     *  Set it before Start(): the dispatcher and each edge freeze the policy when
+     *  the run starts, so changing it while running is not supported. */
     PipelineContext& WithQueueFullPolicy(QueueFullPolicy policy);
     QueueFullPolicy GetQueueFullPolicy() const;
 

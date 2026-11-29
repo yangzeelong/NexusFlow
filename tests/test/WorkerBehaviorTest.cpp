@@ -44,20 +44,6 @@ private:
 
 // Emits one message only when told to, so ProcessTimed can be checked for both
 // outcomes without a pipeline.
-class ToggleOutputModule : public Module {
-public:
-    explicit ToggleOutputModule(const std::string& name) : Module(name) {}
-
-    bool emit = true;
-
-protected:
-    void Process(Message&) override {
-        if (emit) {
-            Broadcast(MakeMessage(1));
-        }
-    }
-};
-
 // Throws on its first invocation and then behaves like a normal idle source.
 class ThrowingSourceModule : public Module {
 public:
@@ -143,17 +129,6 @@ long long RunBlockingSource(int callLimit, bool reportWait) {
 
 } // namespace
 
-TEST(WorkerBehaviorTest, ProcessTimedReportsWhetherItProducedOutput) {
-    ToggleOutputModule module("toggle");
-    Message message;
-
-    module.emit = true;
-    EXPECT_TRUE(module.ProcessTimed(message));
-
-    module.emit = false;
-    EXPECT_FALSE(module.ProcessTimed(message));
-}
-
 TEST(WorkerBehaviorTest, ThrowingModuleDoesNotKillTheWorker) {
     // The module failure below is expected, so keep the error-level log out of
     // the test output.
@@ -206,64 +181,39 @@ TEST(WorkerBehaviorTest, IdleSourceBacksOffInsteadOfSpinning) {
 
 namespace {
 
-// Records the size of every batch the worker hands to it, so a test can check
-// that the per-module maxBatchSize knob is actually honoured.
-class BatchRecordingModule : public Module {
+// Counts invocations, so a test can check how many single messages a turn moved.
+class ProcessCountingModule : public Module {
 public:
-    explicit BatchRecordingModule(const std::string& name) : Module(name) {}
+    explicit ProcessCountingModule(const std::string& name) : Module(name) {}
 
-    std::mutex mutex;
-    std::vector<std::size_t> batchSizes;
+    std::atomic<int> processed{0};
 
 protected:
-    void Process(Message& inputMessage) override { (void)inputMessage; }
-
-    void ProcessBatch(std::vector<Message>& inputBatchMessages) override {
-        std::lock_guard<std::mutex> guard(mutex);
-        batchSizes.push_back(inputBatchMessages.size());
+    void Process(Message& inputMessage) override {
+        (void)inputMessage;
+        processed.fetch_add(1, std::memory_order_relaxed);
     }
 };
 
 } // namespace
 
-TEST(WorkerBehaviorTest, ConfiguredBatchSizeIsRespected) {
-    auto module = std::make_shared<BatchRecordingModule>("batch_recorder");
+// The framework no longer collects batches. A pipeline that still configures the
+// removed knobs must fail to start instead of silently ignoring them.
+TEST(WorkerBehaviorTest, RemovedBatchConfigurationIsRejected) {
+    auto module = std::make_shared<ProcessCountingModule>("batch_recorder");
     Config config;
     config.Add<int>("maxBatchSize", 2);
-    config.Add<int>("batchTimeoutMs", 5);
     ViewPtr<Config> configView(&config);
 
-    MessageQueue queue(16);
     core::Worker worker(module, configView);
-    worker.AddQueue("input", makeViewPtr(&queue));
-
-    // Fill the queue before starting the worker, so the very first pull already
-    // has more messages available than the configured batch size.
-    for (int i = 0; i < 10; ++i) {
-        queue.push(MakeMessage(i));
-    }
-
-    std::thread workerThread([&worker]() { worker.WorkLoop(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    EXPECT_NE(worker.Start(), ErrorCode::SUCCESS)
+        << "maxBatchSize is no longer a framework option and must not be ignored";
     worker.Stop();
-    queue.shutdown();
-    workerThread.join();
-
-    std::lock_guard<std::mutex> guard(module->mutex);
-    ASSERT_FALSE(module->batchSizes.empty());
-    EXPECT_EQ(module->batchSizes.front(), 2u);
-    for (std::size_t size : module->batchSizes) {
-        EXPECT_LE(size, 2u);
-    }
 }
 
-// F03: the pull paths used to start at the first input every time, so a
-// continuously hot input starved the others. With a rotating start, two batch=1
-// pulls must reach both a hot and a cold input.
 TEST(WorkerBehaviorTest, PullRotatesAcrossInputsSoAColdInputIsNotStarved) {
-    auto module = std::make_shared<BatchRecordingModule>("rotation_recorder");
+    auto module = std::make_shared<ProcessCountingModule>("rotation_recorder");
     Config config;
-    config.Add<int>("maxBatchSize", 1);
     ViewPtr<Config> configView(&config);
 
     MessageQueue hot(128);
@@ -273,9 +223,9 @@ TEST(WorkerBehaviorTest, PullRotatesAcrossInputsSoAColdInputIsNotStarved) {
     worker.AddQueue("cold", makeViewPtr(&cold));
     worker.PrepareForStart();
 
-    // One StepOnce runs up to kStepTurns (16) batch=1 turns. The hot input holds far
-    // more than that budget, so a fixed start at hot would never reach cold within a
-    // single step; the rotating cursor must serve cold among those turns.
+    // One StepOnce runs up to kStepTurns (16) single-message turns. The hot input
+    // holds far more than that budget, so a fixed start at hot would never reach
+    // cold within a single step; the rotating cursor must serve cold.
     for (int i = 0; i < 100; ++i) {
         hot.push(MakeMessage(i));
     }
@@ -373,7 +323,8 @@ protected:
     void Process(Message&) override {}
 };
 
-// Join sink that records each incomplete group the drain hands it.
+// Join sink that records each group the drain hands it. One group is one Message,
+// so every Process() call is one group.
 class JoinDrainSink : public Module {
 public:
     explicit JoinDrainSink(const std::string& name) : Module(name) {}
@@ -381,12 +332,7 @@ public:
     std::atomic<int> incompleteGroups{0};
 
 protected:
-    void Process(Message&) override {}
-    void ProcessBatch(std::vector<Message>& batch) override {
-        if (batch.size() == 1) {
-            incompleteGroups.fetch_add(1, std::memory_order_relaxed);
-        }
-    }
+    void Process(Message&) override { incompleteGroups.fetch_add(1, std::memory_order_relaxed); }
 };
 
 }    // namespace
