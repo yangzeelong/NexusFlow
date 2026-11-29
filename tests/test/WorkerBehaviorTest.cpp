@@ -257,6 +257,38 @@ TEST(WorkerBehaviorTest, ConfiguredBatchSizeIsRespected) {
     }
 }
 
+// F03: the pull paths used to start at the first input every time, so a
+// continuously hot input starved the others. With a rotating start, two batch=1
+// pulls must reach both a hot and a cold input.
+TEST(WorkerBehaviorTest, PullRotatesAcrossInputsSoAColdInputIsNotStarved) {
+    auto module = std::make_shared<BatchRecordingModule>("rotation_recorder");
+    Config config;
+    config.Add<int>("maxBatchSize", 1);
+    ViewPtr<Config> configView(&config);
+
+    MessageQueue hot(128);
+    MessageQueue cold(16);
+    core::Worker worker(module, configView);
+    worker.AddQueue("hot", makeViewPtr(&hot));
+    worker.AddQueue("cold", makeViewPtr(&cold));
+    worker.PrepareForStart();
+
+    // One StepOnce runs up to kStepTurns (16) batch=1 turns. The hot input holds far
+    // more than that budget, so a fixed start at hot would never reach cold within a
+    // single step; the rotating cursor must serve cold among those turns.
+    for (int i = 0; i < 100; ++i) {
+        hot.push(MakeMessage(i));
+    }
+    cold.push(MakeMessage(99));
+
+    EXPECT_TRUE(worker.StepOnce());
+
+    EXPECT_EQ(cold.getSize(), std::size_t(0)) << "rotation must reach the cold input within one step";
+    EXPECT_LT(hot.getSize(), std::size_t(100)) << "the hot input was consumed too";
+
+    worker.Stop();
+}
+
 TEST(WorkerBehaviorTest, SourceThatBlocksDoesNotGetASecondWait) {
     // Both runs make the same number of calls; the only difference is whether
     // the module reports that it already waited for its own work. The run that
@@ -331,5 +363,160 @@ TEST(WorkerBehaviorTest, ConcurrentFailureReportsAreCountedAndTheSecondWriterIsD
     EXPECT_FALSE(worker.CountersAreSingleWriter());
 }
 
+// Passive source for the join-drain test: Pipeline::Push() is its only input.
+class JoinDrainPassiveSource : public Module {
+public:
+    explicit JoinDrainPassiveSource(const std::string& name) : Module(name) {}
+    bool IsPassiveSource() const override { return true; }
+
+protected:
+    void Process(Message&) override {}
+};
+
+// Join sink that records each incomplete group the drain hands it.
+class JoinDrainSink : public Module {
+public:
+    explicit JoinDrainSink(const std::string& name) : Module(name) {}
+
+    std::atomic<int> incompleteGroups{0};
+
+protected:
+    void Process(Message&) override {}
+    void ProcessBatch(std::vector<Message>& batch) override {
+        if (batch.size() == 1) {
+            incompleteGroups.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+};
+
 }    // namespace
+
+// F06: a two-input join that received only one input must report exactly one
+// missing member when the drain flushes the incomplete group. The bug computed
+// the missing count from the map *after* it was moved into the joined message,
+// so the moved-from (empty) map made missing equal the full input count (2).
+TEST(WorkerBehaviorTest, JoinDrainCountsOnlyTheMissingInput) {
+    auto srcA = std::make_shared<JoinDrainPassiveSource>("join_src_a");
+    auto srcB = std::make_shared<JoinDrainPassiveSource>("join_src_b");
+    auto sink = std::make_shared<JoinDrainSink>("join_sink");
+
+    Config sinkConfig;
+    sinkConfig.Add<bool>("syncInputs", true);
+    // Long timeout so the incomplete group is flushed by the drain, not a timeout.
+    sinkConfig.Add<int>("joinTimeoutMs", 60000);
+
+    auto pipeline = PipelineBuilder()
+                        .AddModule(srcA)
+                        .AddModule(srcB)
+                        .AddModule(sink)
+                        .Connect("join_src_a", "join_sink")
+                        .Connect("join_src_b", "join_sink")
+                        .SetModuleConfig("join_sink", sinkConfig)
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    Message msg = MakeMessage(1);
+    msg.MetaData().messageId = 42;
+    ASSERT_EQ(pipeline->Push("join_src_a", msg), PushResult::kOk);
+
+    // Wait until the join has popped the message into its cache, so the drain
+    // flushes a cached incomplete group rather than an empty cache.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool cached = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto snap = pipeline->GetSnapshot();
+        for (const auto& edge : snap.edges) {
+            if (edge.from == "join_src_a" && edge.to == "join_sink" && edge.poppedTotal >= 1) {
+                cached = true;
+                break;
+            }
+        }
+        if (cached) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(cached) << "join never cached the single input message";
+
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+
+    const auto snap = pipeline->GetSnapshot();
+    const ModuleSnapshot* joinSnap = nullptr;
+    for (const auto& m : snap.modules) {
+        if (m.name == "join_sink") {
+            joinSnap = &m;
+            break;
+        }
+    }
+    ASSERT_NE(joinSnap, nullptr);
+    ASSERT_EQ(sink->incompleteGroups.load(std::memory_order_relaxed), 1)
+        << "the drain must flush the incomplete group exactly once";
+    EXPECT_EQ(joinSnap->joinExpiredTotal, std::uint64_t(1));
+    EXPECT_EQ(joinSnap->droppedTotal, std::uint64_t(1));
+
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
+// F09: removing the per-timeout WARN must not change the accounting. A join group
+// that times out while running is still counted once as dropped and join-expired.
+TEST(WorkerBehaviorTest, JoinTimeoutStillCountsThePartialGroup) {
+    auto srcA = std::make_shared<JoinDrainPassiveSource>("join_to_a");
+    auto srcB = std::make_shared<JoinDrainPassiveSource>("join_to_b");
+    auto sink = std::make_shared<JoinDrainSink>("join_to_sink");
+
+    Config sinkConfig;
+    sinkConfig.Add<bool>("syncInputs", true);
+    sinkConfig.Add<int>("joinTimeoutMs", 50);
+
+    auto pipeline = PipelineBuilder()
+                        .AddModule(srcA)
+                        .AddModule(srcB)
+                        .AddModule(sink)
+                        .Connect("join_to_a", "join_to_sink")
+                        .Connect("join_to_b", "join_to_sink")
+                        .SetModuleConfig("join_to_sink", sinkConfig)
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    Message msg = MakeMessage(1);
+    msg.MetaData().messageId = 43;
+    ASSERT_EQ(pipeline->Push("join_to_a", msg), PushResult::kOk);
+
+    // The single input never gets its partner, so the group times out while running.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool expired = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto snap = pipeline->GetSnapshot();
+        for (const auto& m : snap.modules) {
+            if (m.name == "join_to_sink" && m.joinExpiredTotal >= 1) {
+                expired = true;
+                break;
+            }
+        }
+        if (expired) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(expired) << "the incomplete group never timed out";
+
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    const auto snap = pipeline->GetSnapshot();
+    const ModuleSnapshot* joinSnap = nullptr;
+    for (const auto& m : snap.modules) {
+        if (m.name == "join_to_sink") {
+            joinSnap = &m;
+            break;
+        }
+    }
+    ASSERT_NE(joinSnap, nullptr);
+    EXPECT_EQ(joinSnap->joinExpiredTotal, std::uint64_t(1));
+    EXPECT_EQ(joinSnap->droppedTotal, std::uint64_t(1));
+
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
 

@@ -227,7 +227,8 @@ public:
     /**
      * @brief Messages this worker dropped: outputs a module could not hand to a
      *        downstream queue, plus partial joined messages that hit the join
-     *        timeout. processed + dropped accounts for everything the module saw.
+     *        timeout. Messages in a batch that threw are counted under failedTotal
+     *        (per invocation), not here.
      */
     std::uint64_t DroppedCount() const {
         ObserveCounters();
@@ -259,10 +260,12 @@ public:
     }
 
     /**
-     * @brief Invocations that threw. processed + dropped + failed accounts for
-     *        everything the module saw: a throwing batch is neither processed
-     *        nor handed downstream, so without this the two counters would add
-     *        up to less than the module's input.
+     * @brief Invocations that threw, counted per call, NOT per message. A batch of
+     *        N messages that throws adds 1 here, not N, and it may have delivered
+     *        some messages before throwing. So processed + dropped + failed is NOT
+     *        a per-message conservation identity (processed/dropped count messages,
+     *        failed counts calls); use it to detect that a failure happened, not to
+     *        balance a message ledger.
      */
     std::uint64_t FailedCount() const {
         ObserveCounters();
@@ -354,24 +357,27 @@ private:
     /// the pull paths already relied on.
     std::vector<ViewPtr<MessageQueue>> m_inputQueuesFlat;
 
+    /// Round-robin start index shared by the pull paths: each pull begins here and
+    /// the cursor advances afterwards, so a continuously hot input cannot starve
+    /// the others. A single-input worker keeps it at 0 and adds no extra scan.
+    std::size_t m_pullCursor = 0;
+
     std::atomic<bool> m_stopFlag{false};
     /// Join only: set by the shutdown drain, see RequestDrain().
     std::atomic<bool> m_drainRequested{false};
 
     /*
-     * Counters. Every one of them is written from this worker's own loop, which
-     * is the only thread that runs modules of this worker, so a plain increment
-     * is enough and costs ~0.3 ns instead of the ~3.4 ns a locked read-modify-
-     * write costs (measured on this machine, see docs/telemetry.md). Readers
-     * take snapshots from another thread, so the loop publishes the numbers with
-     * PublishCounters() and every reader calls ObserveCounters(), which is the
-     * matching acquire fence, first.
+     * Counters. Each is a std::atomic updated with a relaxed fetch_add. The loop
+     * thread is the usual writer, but RecordDropped()/RecordFailed() are public so
+     * a second thread can report too; the atomic read-modify-write is what makes
+     * that legal. A fence-to-fence pair with no atomic object in between
+     * establishes no happens-before, so plain counters read while a second thread
+     * wrote them would be a data race by the letter of the standard.
      *
-     * RecordDropped()/RecordFailed() are public, so a caller can bump them from a
-     * second thread. Keeping the counters atomic is what makes that legal at
-     * all: a fence-to-fence pair with no atomic object in between establishes no
-     * happens-before, so plain counters read while a second thread wrote them were
-     * a data race by the letter of the standard, not just in theory.
+     * A relaxed fetch_add is still a locked RMW on x86 (lock xadd), not a plain
+     * add: relaxed ordering drops the surrounding barriers, not the lock prefix.
+     * Readers take snapshots from another thread, so the loop publishes with
+     * PublishCounters() and every reader calls ObserveCounters() (acquire) first.
      */
     std::atomic<std::uint64_t> m_processedCount{0};
     std::atomic<std::uint64_t> m_droppedCount{0};
@@ -403,8 +409,10 @@ private:
     /// being reordered before the writes the loop published.
     void ObserveCounters() const { std::atomic_thread_fence(std::memory_order_acquire); }
 
-    /// Publishers everything this worker recorded. Called by the loop thread
-    /// once per iteration; also the release-side bookend for readers.
+    /// Publishes everything this worker recorded; called by the loop thread once
+    /// per iteration. A seq_cst fence (stronger than the release the acquire-side
+    /// ObserveCounters() strictly needs); it orders the counter writes before a
+    /// reader's loads. The Dispatcher publishes with a release fence instead.
     void PublishCounters() const { std::atomic_thread_fence(std::memory_order_seq_cst); }
 
     // Guards m_loopExited: IsRunning() reads it from another thread while the

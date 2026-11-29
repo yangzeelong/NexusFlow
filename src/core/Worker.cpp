@@ -423,9 +423,12 @@ void Worker::RunJoin() {
                         LOG_DEBUG("Drain requested; forwarding incomplete message {} without waiting for the missing inputs",
                                   messageId);
                         joinedMessageVec.clear();
+                        // Count the members before the move: a moved-from map is
+                        // empty, so reading its size afterwards would report every
+                        // input as missing instead of only the absent ones.
+                        const std::size_t present = messageMap.size();
                         joinedMessageVec.push_back(MakeMessage(std::move(messageMap)));
-                        const std::size_t missing =
-                            expectedInputCount > messageMap.size() ? expectedInputCount - messageMap.size() : 0;
+                        const std::size_t missing = expectedInputCount > present ? expectedInputCount - present : 0;
                         try {
                             m_modulePtr->ProcessBatch(joinedMessageVec);
                             AddProcessed(joinedMessageVec.size());
@@ -441,9 +444,11 @@ void Worker::RunJoin() {
                         AddDropped(missing);
                         AddJoinExpired(missing);
                     } else {
-                        LOG_WARN("Timeout for message with ID: {}, will be removed from cache", messageId);
-                        // Every partial in the cache is one joined message that will
-                        // never reach the module, so it counts as dropped output.
+                        // A timeout is a high-frequency event under overload: count
+                        // it, do not log one WARN per message (a log flood would
+                        // itself throttle the loop). Every partial in the cache is
+                        // one joined message that never reaches the module, so it
+                        // counts as dropped output.
                         AddDropped(messageMap.size());
                         AddJoinExpired(messageMap.size());
                     }
@@ -613,7 +618,11 @@ void Worker::PullBatchNow(std::size_t maxBatchSize, std::vector<Message>& batchM
     if (batchMessage.capacity() < maxBatchSize) {
         batchMessage.reserve(maxBatchSize);
     }
-    for (auto& queue : m_inputQueuesFlat) {
+    // Start at the rotating cursor and wrap, so successive pulls serve different
+    // inputs instead of always draining the first one before touching the rest.
+    const std::size_t n = m_inputQueuesFlat.size();
+    for (std::size_t i = 0; i < n && batchMessage.size() < maxBatchSize; ++i) {
+        auto& queue = m_inputQueuesFlat[(m_pullCursor + i) % n];
         while (batchMessage.size() < maxBatchSize) {
             Message message;
             if (queue->tryPop(message)) {
@@ -622,9 +631,9 @@ void Worker::PullBatchNow(std::size_t maxBatchSize, std::vector<Message>& batchM
                 break;
             }
         }
-        if (batchMessage.size() >= maxBatchSize) {
-            break;
-        }
+    }
+    if (n > 0) {
+        m_pullCursor = (m_pullCursor + 1) % n;
     }
 }
 
@@ -639,8 +648,12 @@ std::vector<Message> Worker::PullBatchMessage(size_t maxBatchSize, std::chrono::
     auto startTime = std::chrono::steady_clock::now();
 
     // --- Phase 1: Greedy non-blocking pull ---
-    // Quickly drain any messages that are already waiting in the queues.
-    for (auto& queue : m_inputQueuesFlat) {
+    // Quickly drain any messages that are already waiting in the queues. Start at
+    // the rotating cursor (shared with PullBatchNow) so a hot first input does not
+    // starve the others, then advance it for the next pull.
+    const std::size_t n = m_inputQueuesFlat.size();
+    for (std::size_t i = 0; i < n && batchMessage.size() < maxBatchSize; ++i) {
+        auto& queue = m_inputQueuesFlat[(m_pullCursor + i) % n];
         while (batchMessage.size() < maxBatchSize) {
             Message message;
             if (queue->tryPop(message)) {
@@ -650,9 +663,12 @@ std::vector<Message> Worker::PullBatchMessage(size_t maxBatchSize, std::chrono::
                 break;
             }
         }
-        if (batchMessage.size() >= maxBatchSize) {
-            return batchMessage; // Batch is full, no need to wait.
-        }
+    }
+    if (n > 0) {
+        m_pullCursor = (m_pullCursor + 1) % n;
+    }
+    if (batchMessage.size() >= maxBatchSize) {
+        return batchMessage; // Batch is full, no need to wait.
     }
 
     // --- Phase 2: Short-blocking polling loop ---

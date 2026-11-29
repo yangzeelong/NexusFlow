@@ -57,9 +57,10 @@ void CollectDownstream(const std::string& name,
 
 namespace {
 
-// Reads one module's counters into a snapshot. The counters are plain numbers
-// written by the module's own worker thread, so the reader is handed a
-// consistent set rather than four separate loads.
+// Reads one module's counters into a snapshot. Each counter is a separate relaxed
+// atomic load (after an acquire fence), so this is NOT a mutually consistent set:
+// the loop may advance between loads. Only a quiesced (stopped) pipeline makes the
+// combination exact; see AGENTS.md §5.
 ModuleSnapshot TakeModuleSnapshot(const ModuleActor& actor) {
     ModuleSnapshot module;
     module.name = actor.GetModuleName();
@@ -246,6 +247,12 @@ ErrorCode Pipeline::Start() {
                       actorNode->GetModuleName());
             return ErrorCode::FAILED_ALREADY_START;
         }
+    }
+    // A genuinely new run begins here (a no-op Start on a running pipeline already
+    // returned above): clear the previous run's stop token so modules that observe
+    // it resume processing instead of staying stopped from the last Stop()/Cancel().
+    if (m_pImpl->context) {
+        m_pImpl->context->ClearStopRequest();
     }
     // A pipeline may be started again after Stop(): the edges were closed at
     // teardown so that every worker was certain to exit, and they have to be
