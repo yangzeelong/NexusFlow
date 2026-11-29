@@ -54,12 +54,12 @@ ErrorCode ModuleActor::ValidateStart(bool pooled) const {
         return ErrorCode::FAILED_ALREADY_START;
     }
     // The stop callbacks run at the end of a worker's own loop, which a pooled
-    // worker does not own. Refuse the run instead of silently skipping OnDrain
+    // worker does not own. Refuse the run instead of silently skipping OnStop
     // for a module that declared it. Join workers keep a private thread, so they
     // are still eligible.
-    if (pooled && m_module && m_worker && m_module->HasDrainWork() && !m_worker->HasJoinInputs()) {
-        LOG_ERROR("Module '{}' declares drain work, but the pipeline hosts it on a shared thread pool; "
-                  "OnDrain/OnCancel need one thread per module.",
+    if (pooled && m_module && m_worker && m_module->HasStopWork() && !m_worker->HasJoinInputs()) {
+        LOG_ERROR("Module '{}' declares stop work, but the pipeline hosts it on a shared thread pool; "
+                  "OnStop needs one thread per module.",
                   GetModuleName());
         return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
     }

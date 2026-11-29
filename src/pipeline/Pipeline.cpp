@@ -557,7 +557,7 @@ ErrorCode Pipeline::Stop() {
         if (actor->IsSource()) {
             // A source never idles on its own: it keeps filling its output until
             // someone stops it, so it has to be told. Drain mode: the worker runs
-            // OnDrain() on its own thread before the loop returns.
+            // OnStop(kNormal) on its own thread before the loop returns.
             actor->RequestStopWithDrain();
             const auto joinStart = time::Now();
             // Join BEFORE closing the outputs: the source's current call must finish
@@ -582,8 +582,8 @@ ErrorCode Pipeline::Stop() {
         const auto drainStart = time::Now();
         actor->WaitForInputsDrained();
         const auto drainEnd = time::Now();
-        // Inputs are empty and the outputs are still open, so OnDrain() can emit
-        // its tail message to a live edge.
+        // Inputs are empty and the outputs are still open, so OnStop(kNormal)
+        // can emit its tail message to a live edge.
         actor->RequestStopWithDrain();
         actor->Stop();
         const auto joinEnd = time::Now();
@@ -649,7 +649,7 @@ ErrorCode Pipeline::Cancel() {
     if (!m_pImpl) {
         return ErrorCode::SUCCESS; // Nothing to cancel.
     }
-    // Waits for a Stop() already draining (its OnDrain may be running on a
+    // Waits for a Stop() already draining (its OnStop may be running on a
     // worker thread); by the time this gets the lock the run is finished and
     // the check below reports it. See Pipeline::Impl::controlMutex.
     std::lock_guard<std::recursive_mutex> controlLock(m_pImpl->controlMutex);
@@ -688,7 +688,7 @@ ErrorCode Pipeline::Cancel() {
     // Cancel() has no order to respect, so every stage is told at once and joined.
     // The queues are already closed, which releases a worker parked in a blocking
     // push or pull, so the joins below return instead of waiting for a backlog nobody
-    // is going to take. Cancel mode: each worker runs OnCancel() before it returns.
+    // is going to take. Cancel mode: each worker runs OnStop(kCancelled) before it returns.
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
         if (actorNode && actorNode->IsStarted()) {
             actorNode->RequestStopWithCancel();

@@ -183,25 +183,22 @@ protected:
     // --- Lifecycle hooks -----------------------------------------------------
 
     /**
-     * @brief Normal Stop: flush buffered business work before the outputs close.
-     * @details Called once per run on this module's worker thread, after every
-     * upstream write end is closed, this module's inputs are drained and the
-     * current Process() has returned. Outputs are still open; a tail message is
-     * allowed but still obeys the single-output contract (at most one logical
-     * output, and a second send invalidates the call).
+     * @brief Final callback of a run: flush (kNormal) or discard (kCancelled).
+     * @details Called at most once per run on this module's worker thread, after
+     * the loop stopped and before the outputs close, and only when
+     * HasStopWork() returns true.
+     *
+     * Under kNormal every upstream write end is closed, this module's inputs are
+     * drained and the current Process() has returned; outputs are still open, so
+     * one tail message may be sent under the same single-output contract as
+     * Process(). Under kCancelled the queues are already closed: sending is a
+     * contract violation and throws. A module that buffers business work should
+     * flush on kNormal and release it on kCancelled.
      */
-    virtual void OnDrain() {}
+    virtual void OnStop(ModuleStopKind kind) { (void)kind; }
 
     /**
-     * @brief Cancel: release buffered business work without sending anything.
-     * @details Called once per Cancel on this module's worker thread. Sending
-     * from this hook is a contract violation and throws. It is called even when
-     * OnDrain already completed, so the implementation must be idempotent.
-     */
-    virtual void OnCancel() {}
-
-    /**
-     * @brief Called immediately after Process()/OnDrain()/OnCancel() throws.
+     * @brief Called immediately after Process()/OnStop() throws.
      * @details Same worker thread, once per failed invocation. Sending from this
      * hook is a contract violation and throws; an exception thrown by the hook
      * itself is logged and does not recurse.
@@ -217,10 +214,10 @@ protected:
      */
     virtual void OnDropped(const DropInfo& info) { (void)info; }
 
-    /// Whether this module overrides OnDrain/OnCancel. The first version supports
-    /// tail callbacks on the one-thread-per-module path only; a pooled start with
-    /// this returning true is rejected.
-    virtual bool HasDrainWork() const { return false; }
+    /// Whether this module wants OnStop() at all (default off). A pooled start
+    /// with this returning true is rejected: a shared-thread worker has no
+    /// per-run exit point to deliver the callback.
+    virtual bool HasStopWork() const { return false; }
 
     /// Whether this module wants OnDropped notifications (default off).
     virtual bool HasDropEvents() const { return false; }
@@ -254,12 +251,10 @@ private:
      */
     bool ProcessTimed(Message& inputMessage);
 
-    /// Runs OnDrain() under the same single-output machinery; returns true when
-    /// it staged an output (already committed when this returns).
-    bool RunOnDrain();
-
-    /// Runs OnCancel() with sending forbidden. Throws only if the hook throws.
-    void RunOnCancel();
+    /// Runs OnStop(kind) under the same single-output machinery. kNormal may
+    /// stage one tail output (committed when this returns); kCancelled forbids
+    /// sending and discards anything staged. Throws only if the hook throws.
+    void RunOnStop(ModuleStopKind kind);
 
     /// Invokes OnError(), swallowing an exception thrown by the hook itself.
     void NotifyError(ErrorCode code, const std::string& message);
@@ -310,7 +305,7 @@ private:
     /// Set when a second Broadcast/SendTo happens in one invocation. Even if the
     /// module catches the contract error, ProcessTimed refuses to commit.
     bool m_invocationInvalid = false;
-    /// True inside OnCancel/OnError/OnDropped: sending is a contract violation.
+    /// True inside OnStop(kCancelled)/OnError/OnDropped: sending is a contract violation.
     bool m_callbackForbidsSend = false;
     /// Cached HasDropEvents(): the drop path must not pay a virtual call per
     /// message when the module never asked for drop notices. Set by the Worker.

@@ -8,6 +8,12 @@
 
 namespace nexusflow {
 
+/// Why a module receives Module::OnStop().
+enum class ModuleStopKind {
+    kNormal = 0, ///< Stop(): inputs are drained; the callback may send one tail message.
+    kCancelled   ///< Cancel(): buffered work is discarded; sending throws.
+};
+
 /// Context of one failed invocation, passed to Module::OnError().
 struct ModuleError {
     ErrorCode code = ErrorCode::FAILURE;

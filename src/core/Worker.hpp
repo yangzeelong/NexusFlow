@@ -300,8 +300,8 @@ public:
     /// Why the loop is being asked to return; decides the one final callback.
     enum class StopMode {
         kPlain = 0, ///< No final callback (teardown, failed start).
-        kDrain,     ///< Normal Stop: run OnDrain() before the loop returns.
-        kCancel     ///< Cancel: run OnCancel() before the loop returns.
+        kDrain,     ///< Normal Stop: run OnStop(kNormal) before the loop returns.
+        kCancel     ///< Cancel: run OnStop(kCancelled) before the loop returns.
     };
 
     void RequestStop() { m_stopFlag.store(true); }

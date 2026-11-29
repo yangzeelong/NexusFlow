@@ -20,13 +20,14 @@
 
 ### Added
 
-- 新增模块生命周期钩子（目标 2.0.0，见 ADR 0006）：
-  `Module::OnDrain()`（正常 Stop 时在模块工作线程、输出关闭前冲刷尾批，仍受单输出契约约束）、
-  `OnCancel()`（Cancel 时清理缓存、禁止发送、总是调用且需幂等）、
-  `OnError(const ModuleError&)`（每次 `Process`/`OnDrain`/`OnCancel` 失败后立即调用、禁止发送）与
+- 新增模块生命周期钩子（见 ADR 0006）：
+  `Module::OnStop(ModuleStopKind)`（每次运行至多一次：`kNormal` 在正常 Stop 时于模块工作线程、
+  输出关闭前冲刷尾批，仍受单输出契约约束；`kCancelled` 在 Cancel 时清理缓存、禁止发送。
+  两种 kind 互斥，实现无需幂等）、
+  `OnError(const ModuleError&)`（每次 `Process`/`OnStop` 失败后立即调用、禁止发送）与
   opt-in 的 `OnDropped(const DropInfo&)`（`HasDropEvents()` 默认关闭；覆盖
   `kQueueFull`/`kQueueClosed`/`kJoinTimeout`/`kEvicted`，按每轮汇总、Join 一轮可 `count > 1`）。
-  `HasDrainWork()==true` 的模块在共享线程池下启动会被明确拒绝，不再静默漏回调。
+  `HasStopWork()==true` 的模块在共享线程池下启动会被明确拒绝，不再静默漏回调。
 - 新增可选的队列满策略 `QueueFullPolicy::kDrop`（`PipelineContext::WithQueueFullPolicy`，2.0 起更名为 `kDropCurrent`）：
   输出队列满时丢弃整条消息而不是阻塞（拒收发生在模块发送路径，队列里的旧消息不会被驱逐），丢弃数计入 `ModuleSnapshot::droppedTotal`；默认仍是 `kBlock`。
   基准侧新增 `--queue-full block|drop`，`cov,` 行在 drop 下把策略丢弃记为预期结果。

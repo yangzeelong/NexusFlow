@@ -69,7 +69,9 @@ bool Module::ProcessTimed(Message& inputMessage) {
         m_activeInputTimingMs.clear();
     }
     m_processing = true;
-    m_activeStart = time::Now();
+    if (captureTiming) {
+        m_activeStart = time::Now();
+    }
 
     try {
         Process(inputMessage);
@@ -224,55 +226,49 @@ void Module::ClearPendingOutput() {
     m_pendingOutput = PendingOutput();
 }
 
-bool Module::RunOnDrain() {
+void Module::RunOnStop(ModuleStopKind kind) {
     ClearPendingOutput();
-    const bool captureTiming = CapturesModuleTimings();
+    const bool allowSend = kind == ModuleStopKind::kNormal;
+    const bool captureTiming = allowSend && CapturesModuleTimings();
     m_activeInputTimingMs.clear();
-    m_processing = true;
-    m_callbackForbidsSend = false;
-    m_activeStart = time::Now();
+    m_processing = allowSend;
+    m_callbackForbidsSend = !allowSend;
+    if (captureTiming) {
+        m_activeStart = time::Now();
+    }
 
     try {
-        OnDrain();
+        OnStop(kind);
     } catch (...) {
         m_processing = false;
+        m_callbackForbidsSend = false;
         ClearPendingOutput();
         throw;
+    }
+
+    m_processing = false;
+    m_callbackForbidsSend = false;
+    if (!allowSend) {
+        // The queues are already closed on cancel; nothing staged now could be
+        // delivered, so drop it instead of dispatching into a shut-down edge.
+        ClearPendingOutput();
+        return;
     }
 
     const double elapsedMs = captureTiming
                                  ? std::chrono::duration<double, std::milli>(time::Now() - m_activeStart).count()
                                  : 0.0;
-    m_processing = false;
     if (m_invocationInvalid) {
         ClearPendingOutput();
         throw std::logic_error("Module '" + m_moduleName +
-                               "' emitted more than one output in OnDrain(); one tail flush yields at most one output.");
+                               "' emitted more than one output in OnStop(kNormal); one tail flush yields at most one output.");
     }
-
-    const bool produced = m_hasPendingOutput;
-    if (produced) {
+    if (m_hasPendingOutput) {
         DispatchOutput(m_pendingOutput, elapsedMs);
         m_hasPendingOutput = false;
         m_pendingOutput = PendingOutput();
     }
     FlushDroppedEvents();
-    return produced;
-}
-
-void Module::RunOnCancel() {
-    ClearPendingOutput();
-    m_processing = false;
-    m_callbackForbidsSend = true;
-    try {
-        OnCancel();
-    } catch (...) {
-        m_callbackForbidsSend = false;
-        ClearPendingOutput();
-        throw;
-    }
-    m_callbackForbidsSend = false;
-    ClearPendingOutput();
 }
 
 void Module::NotifyError(ErrorCode code, const std::string& message) {

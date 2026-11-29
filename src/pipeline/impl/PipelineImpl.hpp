@@ -120,7 +120,7 @@ public:
 
     // Serialises the public control plane (Start/Stop/Cancel/DeInit). Without it
     // two callers could each observe "started" and both join the same worker
-    // thread, or Cancel could overwrite the stop mode of a Stop whose OnDrain is
+    // thread, or Cancel could overwrite the stop mode of a Stop whose OnStop is
     // already running. Recursive because DeInit() and ~Pipeline() request a stop
     // from inside a call path that may already hold it.
     std::recursive_mutex controlMutex;

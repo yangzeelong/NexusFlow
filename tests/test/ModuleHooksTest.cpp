@@ -8,6 +8,7 @@
 #include <nexusflow/PipelineContext.hpp>
 #include <nexusflow/QueueFullPolicy.hpp>
 #include <nexusflow/Stats.hpp>
+#include "../../src/module/ModuleActor.hpp"
 
 #include <gtest/gtest.h>
 
@@ -44,7 +45,7 @@ public:
     bool sendFromError = false;
     bool sendFromDropped = false;
     bool throwFromDropped = false;
-    bool drainWork = true;
+    bool stopWork = true;
     bool dropEvents = false;
 
     // Observations.
@@ -55,8 +56,8 @@ public:
     std::atomic<int> droppedCalls{0};
     std::atomic<std::uint64_t> droppedCount{0};
     std::atomic<std::uint64_t> evictedCount{0};
-    // Concurrency knobs for the Cancel-vs-OnDrain race: the drain announces
-    // that it is inside the callback, then blocks until the test releases it.
+    // Concurrency knobs for the Cancel-vs-OnStop race: the normal callback
+    // announces that it is inside, then blocks until the test releases it.
     std::atomic<bool> drainEntered{false};
     std::atomic<bool> releaseDrain{true};
 
@@ -77,7 +78,11 @@ protected:
         }
     }
 
-    void OnDrain() override {
+    void OnStop(ModuleStopKind kind) override {
+        if (kind == ModuleStopKind::kCancelled) {
+            cancelCalls.fetch_add(1);
+            return;
+        }
         drainCalls.fetch_add(1);
         drainEntered.store(true);
         while (!releaseDrain.load()) {
@@ -99,8 +104,6 @@ protected:
             Broadcast(MakeMessage(tailValue));
         }
     }
-
-    void OnCancel() override { cancelCalls.fetch_add(1); }
 
     void OnError(const ModuleError& error) override {
         errorCalls.fetch_add(1);
@@ -134,7 +137,7 @@ protected:
         }
     }
 
-    bool HasDrainWork() const override { return drainWork; }
+    bool HasStopWork() const override { return stopWork; }
     bool HasDropEvents() const override { return dropEvents; }
 
 private:
@@ -158,12 +161,47 @@ protected:
         }
     }
 
-    void OnDrain() override {
+    void OnStop(ModuleStopKind kind) override {
+        if (kind != ModuleStopKind::kNormal) {
+            return;
+        }
         drainCalls.fetch_add(1);
         Broadcast(MakeMessage(tailValue));
     }
 
-    bool HasDrainWork() const override { return true; }
+    bool HasStopWork() const override { return true; }
+};
+
+// Uses a named output in both invocation contexts. The event is inspected only
+// after joining the actor, so the strings need no separate locking.
+class NamedDropSource : public Module {
+public:
+    NamedDropSource(bool tail) : Module("named-source"), m_tail(tail) {}
+    std::atomic<int> notices{0};
+    DropInfo lastDrop;
+
+protected:
+    void Process(Message&) override {
+        if (!m_tail && !m_sent) {
+            m_sent = true;
+            SendTo("named-source -> sink", MakeMessage(2));
+        }
+    }
+    void OnStop(ModuleStopKind kind) override {
+        if (m_tail && kind == ModuleStopKind::kNormal) {
+            SendTo("named-source -> sink", MakeMessage(2));
+        }
+    }
+    bool HasStopWork() const override { return m_tail; }
+    bool HasDropEvents() const override { return true; }
+    void OnDropped(const DropInfo& info) override {
+        lastDrop = info;
+        notices.fetch_add(1);
+    }
+
+private:
+    bool m_tail;
+    bool m_sent = false;
 };
 
 /// Collects the int payload of every message it sees.
@@ -246,7 +284,7 @@ private:
 
 /// Bounded business batching on top of the single-message contract: one input
 /// per Process, one FrameBatch message per full buffer, and one tail batch from
-/// OnDrain. This is the shape D1.5 exists to certify.
+/// OnStop(kNormal). This is the shape D1.5 exists to certify.
 class BatchAssembler : public Module {
 public:
     BatchAssembler(const std::string& name, int batchSize) : Module(name), m_batchSize(batchSize) {}
@@ -283,7 +321,13 @@ protected:
         }
     }
 
-    void OnDrain() override {
+    void OnStop(ModuleStopKind kind) override {
+        if (kind == ModuleStopKind::kCancelled) {
+            cancelCalls.fetch_add(1);
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_buffer.clear();
+            return;
+        }
         drainCalls.fetch_add(1);
         if (failTail) {
             // A model that cannot take the tail must report it; leaving the
@@ -299,18 +343,12 @@ protected:
         Emit();
     }
 
-    void OnCancel() override {
-        cancelCalls.fetch_add(1);
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_buffer.clear();
-    }
-
     void OnError(const ModuleError& error) override {
         errorCalls.fetch_add(1);
         lastError = error.message;
     }
 
-    bool HasDrainWork() const override { return true; }
+    bool HasStopWork() const override { return true; }
 
 private:
     void Emit() {
@@ -395,7 +433,7 @@ bool WaitForProcessed(Pipeline& pipeline, const std::string& name, std::uint64_t
 
 }    // namespace
 
-TEST(ModuleHooksTest, SourceOnDrainEmitsOneTailMessage) {
+TEST(ModuleHooksTest, SourceOnStopNormalEmitsOneTailMessage) {
     auto source = std::make_shared<HookSource>("hook-source");
     source->emitInProcess = 2;
     source->tailValue = 99;
@@ -422,7 +460,7 @@ TEST(ModuleHooksTest, SourceOnDrainEmitsOneTailMessage) {
     EXPECT_TRUE(after.executionSucceeded);
 }
 
-TEST(ModuleHooksTest, OnDrainWithoutOutputIsLegal) {
+TEST(ModuleHooksTest, OnStopNormalWithoutOutputIsLegal) {
     auto source = std::make_shared<HookSource>("empty-drain-source");
     source->emitInDrain = false;
     auto sink = std::make_shared<ValueCollector>("empty-drain-sink");
@@ -439,7 +477,7 @@ TEST(ModuleHooksTest, OnDrainWithoutOutputIsLegal) {
     EXPECT_EQ(pipeline->GetSnapshot().reason, StopReason::kNormal);
 }
 
-TEST(ModuleHooksTest, OnDrainOfAStageRunsAfterItsInputsAreDrained) {
+TEST(ModuleHooksTest, OnStopOfAStageRunsAfterItsInputsAreDrained) {
     auto source = std::make_shared<HookSource>("stage-source");
     source->emitInProcess = 3;
     source->emitInDrain = false;
@@ -470,7 +508,7 @@ TEST(ModuleHooksTest, OnDrainOfAStageRunsAfterItsInputsAreDrained) {
     EXPECT_EQ(values[3], 42) << "the tail message must arrive after the drained input";
 }
 
-TEST(ModuleHooksTest, OnDrainRunsOncePerRunAcrossRestarts) {
+TEST(ModuleHooksTest, OnStopRunsOncePerRunAcrossRestarts) {
     auto source = std::make_shared<HookSource>("restart-source");
     source->emitInDrain = true;
     source->tailValue = 5;
@@ -496,7 +534,7 @@ TEST(ModuleHooksTest, OnDrainRunsOncePerRunAcrossRestarts) {
     EXPECT_EQ(values[1], 5);
 }
 
-TEST(ModuleHooksTest, SecondSendInOnDrainFailsTheInvocation) {
+TEST(ModuleHooksTest, SecondSendInOnStopFailsTheInvocation) {
     auto source = std::make_shared<HookSource>("second-send-source");
     source->drainAction = HookSource::DrainAction::kSecondSend;
     auto sink = std::make_shared<ValueCollector>("second-send-sink");
@@ -519,7 +557,7 @@ TEST(ModuleHooksTest, SecondSendInOnDrainFailsTheInvocation) {
     EXPECT_EQ(after.reason, StopReason::kFailed);
 }
 
-TEST(ModuleHooksTest, OnDrainThrowCallsOnErrorAndFailsTheRun) {
+TEST(ModuleHooksTest, OnStopThrowCallsOnErrorAndFailsTheRun) {
     auto source = std::make_shared<HookSource>("throw-drain-source");
     source->drainAction = HookSource::DrainAction::kThrow;
     auto sink = std::make_shared<ValueCollector>("throw-drain-sink");
@@ -542,7 +580,7 @@ TEST(ModuleHooksTest, OnDrainThrowCallsOnErrorAndFailsTheRun) {
     EXPECT_EQ(after.reason, StopReason::kFailed);
 }
 
-TEST(ModuleHooksTest, CancelCallsOnCancelAndNeverOnDrain) {
+TEST(ModuleHooksTest, CancelCallsOnStopCancelledAndNeverNormal) {
     auto source = std::make_shared<HookSource>("cancel-source");
     auto sink = std::make_shared<ValueCollector>("cancel-sink");
 
@@ -623,7 +661,7 @@ TEST(ModuleHooksTest, OnDroppedStaysOffWhenTheModuleDoesNotAskForIt) {
     auto source = std::make_shared<HookSource>("silent-drop-source");
     source->emitInProcess = 1000000;
     source->emitInDrain = false;
-    source->drainWork = false;
+    source->stopWork = false;
     auto sink = std::make_shared<SlowValueSink>("silent-drop-sink");
 
     auto pipeline =
@@ -649,7 +687,7 @@ TEST(ModuleHooksTest, OnDroppedReportsQueueFullOncePerInvocation) {
     auto source = std::make_shared<HookSource>("drop-source");
     source->emitInProcess = 1000000;
     source->emitInDrain = false;
-    source->drainWork = false;
+    source->stopWork = false;
     source->dropEvents = true;
     auto sink = std::make_shared<SlowValueSink>("drop-sink");
 
@@ -676,7 +714,7 @@ TEST(ModuleHooksTest, OnDroppedReportsEvictedMessagesAndAgreesWithTheEdgeCount) 
     auto source = std::make_shared<HookSource>("evict-source");
     source->emitInProcess = 1000000;
     source->emitInDrain = false;
-    source->drainWork = false;
+    source->stopWork = false;
     source->dropEvents = true;
     auto sink = std::make_shared<SlowValueSink>("evict-sink");
 
@@ -739,7 +777,7 @@ TEST(ModuleHooksTest, SendingFromOnDroppedIsRejected) {
     auto source = std::make_shared<HookSource>("drop-send-source");
     source->emitInProcess = 1000000;
     source->emitInDrain = false;
-    source->drainWork = false;
+    source->stopWork = false;
     source->dropEvents = true;
     source->sendFromDropped = true;
     source->throwFromDropped = true;
@@ -785,7 +823,7 @@ TEST(ModuleHooksTest, BatchAssemblerEmitsFullBatchesAndOneTail) {
     ASSERT_EQ(batches.size(), std::size_t(3));
     EXPECT_EQ(batches[0], (std::vector<int>{1, 2}));
     EXPECT_EQ(batches[1], (std::vector<int>{3, 4}));
-    EXPECT_EQ(batches[2], (std::vector<int>{5})) << "the insufficient tail must be emitted exactly once by OnDrain";
+    EXPECT_EQ(batches[2], (std::vector<int>{5})) << "the insufficient tail must be emitted exactly once by OnStop(kNormal)";
     EXPECT_EQ(assembler->fullBatches.load(), 2);
     EXPECT_EQ(assembler->tailBatches.load(), 1);
     EXPECT_EQ(assembler->Remaining(), 0);
@@ -896,7 +934,7 @@ TEST(ModuleHooksTest, BatchAssemblerTailFailureIsReportedAndClearsTheCache) {
 
 TEST(ModuleHooksTest, PooledStartRejectsAModuleWithDrainWork) {
     auto source = std::make_shared<HookSource>("pooled-drain-source");
-    source->drainWork = true;
+    source->stopWork = true;
     auto sink = std::make_shared<ValueCollector>("pooled-drain-sink");
 
     auto pipeline =
@@ -908,9 +946,57 @@ TEST(ModuleHooksTest, PooledStartRejectsAModuleWithDrainWork) {
     EXPECT_EQ(pipeline->Start(), ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED);
     EXPECT_EQ(source->drainCalls.load(), 0);
     EXPECT_EQ(source->cancelCalls.load(), 0);
+
+    // A rejected start must not retain a pointer to the destroyed pool.
+    pipeline->GetContext()->WithThreadPoolSize(0);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    EXPECT_EQ(source->drainCalls.load(), 1);
+    EXPECT_EQ(sink->Values(), std::vector<int>({source->tailValue}));
 }
 
-TEST(ModuleHooksTest, CancelWhileOnDrainRunsIsSerialisedBehindStop) {
+TEST(ModuleHooksTest, NamedDropRetainsTargetForProcessAndStopCallbacks) {
+    for (bool tail : {false, true}) {
+        for (const auto reason : {DropReason::kQueueFull, DropReason::kEvicted, DropReason::kQueueClosed}) {
+            SCOPED_TRACE(tail ? "OnStop" : "Process");
+            SCOPED_TRACE(static_cast<int>(reason));
+            auto source = std::make_shared<NamedDropSource>(tail);
+            auto context = std::make_shared<PipelineContext>("named-drop");
+            context->WithQueueFullPolicy(reason == DropReason::kEvicted ? QueueFullPolicy::kDropOldest
+                                        : reason == DropReason::kQueueFull ? QueueFullPolicy::kDropCurrent
+                                                                          : QueueFullPolicy::kBlock);
+            Config config;
+            MessageQueue queue(1);
+            queue.SetOverwriteOldest(reason == DropReason::kEvicted);
+            ASSERT_TRUE(queue.push(MakeMessage(1)));
+            if (reason == DropReason::kQueueClosed) {
+                queue.shutdown();
+            }
+            ModuleActor actor(source, config, context);
+            actor.AddOutputQueue("named-source -> sink", makeViewPtr(&queue));
+            ASSERT_EQ(actor.Init(), ErrorCode::SUCCESS);
+            ASSERT_EQ(actor.Start(), ErrorCode::SUCCESS);
+            if (tail) {
+                actor.RequestStopWithDrain();
+            } else {
+                // No consumer: the prefilled queue deterministically causes the
+                // requested refusal/eviction, without depending on sink speed.
+                EXPECT_TRUE(WaitFor([&] { return source->notices.load() == 1; },
+                                    std::chrono::milliseconds(2000)));
+                actor.RequestStopWithCancel();
+            }
+            EXPECT_EQ(actor.Stop(), ErrorCode::SUCCESS);
+            EXPECT_EQ(source->notices.load(), 1);
+            EXPECT_EQ(source->lastDrop.from, "named-source");
+            EXPECT_EQ(source->lastDrop.to, "named-source -> sink");
+            EXPECT_EQ(source->lastDrop.reason, reason);
+            EXPECT_EQ(source->lastDrop.count, std::uint64_t(1));
+            EXPECT_EQ(actor.DeInit(), ErrorCode::SUCCESS);
+        }
+    }
+}
+
+TEST(ModuleHooksTest, CancelWhileOnStopRunsIsSerialisedBehindStop) {
     auto source = std::make_shared<HookSource>("race-source");
     source->emitInProcess = 0;
     source->emitInDrain = true;
@@ -929,11 +1015,11 @@ TEST(ModuleHooksTest, CancelWhileOnDrainRunsIsSerialisedBehindStop) {
     if (!WaitFor([&] { return source->drainEntered.load(); }, std::chrono::milliseconds(2000))) {
         source->releaseDrain.store(true);
         stopThread.join();
-        FAIL() << "Stop() never reached OnDrain()";
+        FAIL() << "Stop() never reached OnStop(kNormal)";
     }
 
-    // Cancel is issued while OnDrain() is still inside the stop. It has to wait
-    // for the control plane instead of asking the same worker for OnCancel() and
+    // Cancel is issued while OnStop(kNormal) is still inside the stop. It has to
+    // wait for the control plane instead of asking the same worker for kCancelled and
     // joining it a second time.
     std::atomic<int> cancelCode{-1};
     std::thread cancelThread([&] { cancelCode.store(static_cast<int>(pipeline->Cancel())); });

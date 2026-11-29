@@ -4,7 +4,7 @@
 - 日期：2026-11-29
 - 目标版本：2.0.0
 - 实现状态：已实现（单槽、二次发送失效、删除 `ProcessBatch`/旧 batch 配置）；尾批回调
-  `OnDrain`/`OnCancel`、失败通知 `OnError` 与 opt-in 丢弃通知 `OnDropped` 见
+  `OnStop`、失败通知 `OnError` 与 opt-in 丢弃通知 `OnDropped` 见
   [ADR 0006](0006-module-lifecycle-hooks.md)。
 
 ## 背景
@@ -33,7 +33,7 @@
 5. 删除 `ProcessBatch` 公开虚函数与所有 Worker 调用点；Join 的“整组包装成一条 Message”保留，Join 不是 batch。
 6. 删除 `WithMaxOutputsPerInvocation()` 及相关字段、校验；上限由契约固定为 1，不再是可配置参数。
 7. 业务批处理通过 Message payload 表达（如 `Message<FrameBatch>`），由业务模块自己做有界缓存与成批；框架只统计 Message 数。
-8. 可靠拼批所需的尾部排空通过受控的 `OnDrain`/`OnCancel` 生命周期钩子完成，另行实现，不作为第二套批处理入口。
+8. 可靠拼批所需的尾部排空通过受控的 `OnStop(ModuleStopKind)` 生命周期钩子完成，另行实现，不作为第二套批处理入口。
 
 ## 后果
 

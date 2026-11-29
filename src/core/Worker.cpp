@@ -328,7 +328,7 @@ void Worker::WorkLoop() {
     }
 
     // One final callback on the worker thread. Stop() joins before it closes the
-    // outputs, so a tail message staged by OnDrain() still reaches a live edge.
+    // outputs, so a tail message staged by OnStop(kNormal) still reaches a live edge.
     RunFinalCallback();
 
     ::nexusflow::log::detail::ResetThreadSink();
@@ -351,27 +351,21 @@ void Worker::RunFinalCallback() {
     if (mode == StopMode::kPlain) {
         return;
     }
+    // One opt-in for the whole callback: a module that does not declare stop
+    // work is never called, whether the run ended normally or was cancelled.
+    if (!m_modulePtr->HasStopWork()) {
+        return;
+    }
+    const ModuleStopKind kind =
+        mode == StopMode::kDrain ? ModuleStopKind::kNormal : ModuleStopKind::kCancelled;
     try {
-        if (mode == StopMode::kDrain) {
-            // A module opts in by declaring it has tail work; without the
-            // declaration the framework does not call the (empty) hook.
-            if (!m_modulePtr->HasDrainWork()) {
-                return;
-            }
-            m_modulePtr->RunOnDrain();
-        } else {
-            // OnCancel is always delivered: cleanup does not depend on the
-            // module having declared drain work.
-            m_modulePtr->RunOnCancel();
-        }
+        m_modulePtr->RunOnStop(kind);
     } catch (const std::exception& e) {
-        LOG_ERROR("Module '{}' threw from its {} callback: {}", m_modulePtr->GetModuleName(),
-                  mode == StopMode::kDrain ? "OnDrain" : "OnCancel", e.what());
+        LOG_ERROR("Module '{}' threw from its OnStop callback: {}", m_modulePtr->GetModuleName(), e.what());
         AddFailed();
         m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
     } catch (...) {
-        LOG_ERROR("Module '{}' threw an unknown exception from its {} callback.",
-                  m_modulePtr->GetModuleName(), mode == StopMode::kDrain ? "OnDrain" : "OnCancel");
+        LOG_ERROR("Module '{}' threw an unknown exception from its OnStop callback.", m_modulePtr->GetModuleName());
         AddFailed();
         m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
     }

@@ -91,14 +91,14 @@ public:
         }
     }
 
-    /// Normal Stop: the worker runs OnDrain() before its loop returns.
+    /// Normal Stop: the worker runs OnStop(kNormal) before its loop returns.
     void RequestStopWithDrain() {
         if (m_worker) {
             m_worker->RequestStopWithDrain();
         }
     }
 
-    /// Cancel: the worker runs OnCancel() before its loop returns.
+    /// Cancel: the worker runs OnStop(kCancelled) before its loop returns.
     void RequestStopWithCancel() {
         if (m_worker) {
             m_worker->RequestStopWithCancel();
