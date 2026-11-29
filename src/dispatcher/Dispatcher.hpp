@@ -146,15 +146,28 @@ private:
      * worker thread had to be abandoned. While the pipeline shuts down the push
      * therefore fails fast instead, and the message is counted as dropped.
      */
+    /// True when this bounded queue is full (an unbounded edge is never full).
+    static bool QueueFull(const ViewPtr<MessageQueue>& queue) {
+        const int capacity = queue->capacity();
+        return capacity > 0 && queue->getSize() >= static_cast<std::size_t>(capacity);
+    }
+
     /// True when every output queue has room for one more message.
     bool OutputsHaveRoom() const {
         for (const auto& pair : m_subscriberMap) {
-            ViewPtr<MessageQueue> queue = pair.second;
-            if (queue->capacity() > 0 && queue->getSize() >= queue->capacity()) {
+            if (QueueFull(pair.second)) {
                 return false;
             }
         }
         return true;
+    }
+
+    /// Counts a message the drop policy refused before any push (a full queue under
+    /// kDrop). It never reached a queue, but it is lost work all the same; the owning
+    /// module's droppedTotal includes it via ModuleActor::DroppedCount().
+    void RecordPolicyDrop() {
+        m_policyDroppedCount.fetch_add(1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
     }
 
     bool PushTo(ViewPtr<MessageQueue> queue, const Message& msg) {
@@ -167,6 +180,11 @@ private:
             // still fails fast rather than evicting from a closing queue.
             return queue->pushEvictOldest(msg);
         }
+        if (m_policy == QueueFullPolicy::kDrop) {
+            // kDrop never blocks on a full edge. Broadcast/SendTo count the refusal
+            // as a policy drop before calling here; tryPush is the non-blocking path.
+            return queue->tryPush(msg);
+        }
         return queue->push(msg);
     }
 
@@ -176,6 +194,9 @@ private:
         }
         if (m_policy == QueueFullPolicy::kDropOldest) {
             return queue->pushEvictOldest(std::move(msg));
+        }
+        if (m_policy == QueueFullPolicy::kDrop) {
+            return queue->tryPush(std::move(msg));
         }
         return queue->push(std::move(msg));
     }

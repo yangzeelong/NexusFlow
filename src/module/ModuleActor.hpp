@@ -55,8 +55,8 @@ public:
     /// being refused by a queue.
     std::uint64_t JoinExpiredCount() const { return m_worker ? m_worker->JoinExpiredCount() : 0; }
 
-    /// Invocations that threw. processed + dropped + failed accounts for
-    /// everything the module was handed.
+    /// Invocations that threw, counted per call, not per message: the three totals
+    /// are not a per-message conservation identity (see Stats.hpp ModuleSnapshot).
     std::uint64_t FailedCount() const { return m_worker ? m_worker->FailedCount() : 0; }
 
     ErrorCode Init();
