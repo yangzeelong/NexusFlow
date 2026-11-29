@@ -1,0 +1,67 @@
+# 0006. 模块生命周期钩子：OnDrain / OnCancel / OnError / OnDropped
+
+- 状态：已接受
+- 日期：2026-11-30
+- 目标版本：2.0.0
+- 实现状态：已实现（独立线程路径；池化 + `HasDrainWork()==true` 在 Start 拒绝）。
+
+## 背景
+
+取消框架自动攒批后（ADR 0004），业务需要一种受控方式在正常停机时冲刷自己的缓存
+（例如把最后不足 N 条包装成一个尾批），并在取消时释放缓存而不发送。同时，现有框架对
+一次调用的失败只有计数（`failedTotal`），模块无法就地感知；丢弃也只有计数，
+`kDropCurrent` 与 Join 超时这类高频事件没有可控的通知入口。
+
+参考 [ai-pipe](https://github.com/yangzeelong/ai-pipe) 的管线级观察者：它提供
+`onExecutionFailed(const Error&)` 这类钩子，但节点层只有 `process()`。NexusFlow 需要的是
+**模块级**钩子，并且不能把高频丢弃变成逐条回调。
+
+## 决定
+
+1. `Module` 新增四个钩子，默认全部无操作：
+   - `OnDrain()`：正常 Stop 时，上游写端已关闭、本模块输入已读尽、当前 `Process()`
+     已返回后，在该模块工作线程调用一次。输出写端仍开放；尾消息仍受单输出契约约束
+     （0/1 条，第二次发送使调用无效）。
+   - `OnCancel()`：Cancel 时在模块工作线程调用，禁止发送；**总是调用**，即使
+     OnDrain 已完成，因此实现必须幂等。
+   - `OnError(const ModuleError&)`：`Process()`/`OnDrain()`/`OnCancel()` 抛异常后立即在
+     同一线程调用，禁止发送；钩子自身抛出的异常只记录，不再递归。
+   - `OnDropped(const DropInfo&)`：**opt-in** 的丢弃通知，`HasDropEvents()` 默认 false。
+2. `HasDrainWork()` 声明“需要尾部/清理回调”；默认 false。池化 worker 没有自己的循环
+   退出点，因此 `HasDrainWork()==true` 且 pipeline 使用共享线程池时 Start 返回
+   `FAILED_STRICT_MODE_UNSUPPORTED`，而不是静默漏回调。Join 仍保留独立线程，可在其线程
+   上执行 OnDrain。
+3. 停止模式随 `RequestStop` 一起发布：正常 Stop 用 `RequestStopWithDrain()`，Cancel 用
+   `RequestStopWithCancel()`；worker 在循环退出后、输出关闭前执行一次对应回调。
+   `Start()` 前重置为普通停止，保证 Stop/Cancel 后可重启。
+4. `DropInfo{from, to, reason, count}`：`from` 是发送方模块名，`to` 是输出边名
+   （Join 超时为空），`reason` 为 `DropReason` 枚举，`ReasonName()` 给出稳定字符串。
+   覆盖 `kQueueFull`、`kQueueClosed`、`kJoinTimeout`、`kEvicted` 四种来源。
+5. 丢弃通知按“每次调用汇总一次”投递：单输出契约下一次 `Process()` 最多一条输出，
+   因此模块级队列丢弃每次调用最多一条通知；Join 超时在一轮迭代末尾把多组合并成
+   `count > 1` 的一次通知。默认关闭时热路径只多一次可预测分支，不调虚函数、不分配。
+6. 回调失败计入本轮 `failedTotal`，停止报告为 `kFailed`；回调异常不改变计数口径，
+   也不影响后续调用。
+
+## 后果
+
+- 买到：业务缓存有了唯一的尾批入口；取消时不会从控制线程并发清理业务容器；
+  失败与丢弃可被业务就地感知；关闭时丢弃路径零虚调用。
+- 付出：`OnCancel` 总是调用，模块必须处理“drain 后再 cancel”的幂等清理。
+- 付出：池化暂不支持尾部回调；需要 OnDrain 的模块在 2.0 首版必须使用独立线程。
+- 边界：不提供逐条 `OnDrop`，也不提供管线级观察者；需要聚合视图时读
+  `PipelineSnapshot`。
+
+## 备选
+
+- **逐条 `OnDrop`**：否决。`kDropCurrent` 与 Join 超时在过载时是高频事件，逐条回调会把
+  丢弃路径变成业务代码的执行点。
+- **管线级 `PipelineObserver`**：暂不采纳。`PipelineSnapshot` 已提供 Start/Stop 与错误
+  汇总；异步观察需求出现时另开 ADR。
+- **在池化中保留待提交输出以支持 OnDrain**：推迟到 D2，不在 2.0 首版扩大调度器状态。
+
+## 什么时候该重看
+
+- 池化需要支持 OnDrain/OnCancel（D2 完成待提交输出续传后）；
+- 出现必须在模块内逐条观察丢弃的诊断场景，且 `DroppedTotal` + OnDropped 的聚合不够；
+- OnCancel 与 OnDrain 的“总是调用”在真实业务中造成难以幂等实现的清理。

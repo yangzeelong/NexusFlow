@@ -31,7 +31,7 @@
 
 1. 承认这是已知限制，不在 1.1 继续投入；`§14.5` 与 `design/thread-pool.md` 明确写清适用面。
 2. 文档给出推荐：Linux/WSL2 可以开；Windows 深链需要自己跑 p0/p4 对照再决定。
-3. 后续候选（属于 L2 剩余项，另开 PR）：per-module 完成信号替代轮询、`spaceEpoch + cv.wait_for` 的有界阻塞、槽内轮转与 turn 预算、`blockedRounds/idleRounds/turns` 更细的可观测。
+3. 后续候选（属于 L2 剩余项，另开 PR）：per-module 完成信号替代轮询、`spaceEpoch + cv.wait_for` 的有界阻塞；槽内轮转与 turn 预算（`kTurnBudget`）以及聚合的 `blockedRounds/idleRounds/turns` 已在同一批提交（`3d187c9`）落地，仍缺的是 per-worker 明细。
 
 ## 后果
 

@@ -13,8 +13,8 @@ permissions:
 env:
   # Keep in step with AGENTS.md §3. The last step fails when these drift, which
   # is the point: the documented count must match the binary.
-  EXPECTED_TEST_COUNT: 198
-  EXPECTED_SUITE_COUNT: 31
+  EXPECTED_TEST_COUNT: 232
+  EXPECTED_SUITE_COUNT: 34
 
 jobs:
   windows-msvc:

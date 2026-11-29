@@ -18,7 +18,7 @@ The core idea of the framework is to decompose complex processing workflows into
 | `--topology linear --modules 4 --capacity 16 --pool-size 4`<br>(Windows, 300 s) | **3.00 M msg/s** — 105% of the `--pool-size 0` row above |
 | `--topology linear --modules 16 --capacity 8 --pool-size 4`<br>(Windows, 5 s × 3) | **1.41 M msg/s**, +44% after the Windows timer fix |
 | `--topology inject --modules 6 --capacity 64`<br>(WSL2, 5 s × 3, cycle cost) | **5,005 cycles/msg**, about 1,000 per hop |
-| `nexusflow_tests` | **173 tests / 29 suites**, Windows MSVC + Linux GCC |
+| `nexusflow_tests` | **232 tests / 34 suites**, Windows MSVC + Linux GCC |
 
 ### What those numbers mean
 
@@ -37,7 +37,6 @@ Parameter semantics, in the order people usually get them wrong:
 | --- | --- |
 | `--modules N` | **Every** module in the graph, including the source and the sink. `--modules 6` = source + 4 processing modules + sink. |
 | `--capacity N` | Per-edge queue capacity. `0` (or negative) means unbounded, which falls back to the mutex queue. |
-| `--batch N` | How many messages a stage pulls from its input queue at once. |
 | `--pool-size N` | `0` (default) = one thread per module; `N > 0` = every non-join module packed onto `N` threads, each module pinned to one of them. |
 | `--cpus N` | Process affinity mask: the first `N` logical CPUs. Pool runs are pinned to `2 × pool-size` (physical core + SMT). |
 | `--duration S --repeat R` | One warm-up window, then `R` measured windows of `S` seconds; medians are reported. |
@@ -659,13 +658,14 @@ Third-party dependencies (spdlog, yaml-cpp, jsoncpp, GoogleTest, Google
 Benchmark) are pulled in with CMake `FetchContent`. On an offline machine point
 `FETCHCONTENT_SOURCE_DIR_<NAME>` at local checkouts.
 
-With the default Unix generator artifacts go to `build/bin/` and `build/lib/`;
-multi-config generators (Visual Studio) use per-configuration directories such
-as `build/src/Release/`.
+There is no custom output directory: the tree is CMake's default layout, so the
+library lands in `build/src/` and the test binary in `build/tests/`. Multi-config
+generators (Visual Studio) add a per-configuration directory such as
+`build/src/Release/`.
 
 ```bash
-./build/bin/nexusflow_tests                                        # unit tests
-./build/bin/nexusflow_how_to_use examples/1-how-to-use/config.yaml
+./build/tests/nexusflow_tests                                      # unit tests
+./build/examples/1-how-to-use/nexusflow_how_to_use examples/1-how-to-use/config.yaml
 ```
 
 ### Installing and Exporting the Package

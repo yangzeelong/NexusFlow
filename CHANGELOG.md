@@ -7,9 +7,27 @@
 
 ## [Unreleased]
 
+### Removed（目标 2.0.0）
+
+- **breaking**：删除公开虚函数 `Module::ProcessBatch` 与框架自动攒批。执行契约统一为
+  `一个 Message → ProcessTimed → 一次 Process → 0/1 个逻辑输出`；Join 的整组仍包装成一条
+  Message，Join 不是 batch。业务批处理改为用 Message payload 表达（如 `Message<FrameBatch>`）。
+- **breaking**：删除框架级 `maxBatchSize` / `batchTimeoutMs` 配置读取。仍配置这些键的模块会在
+  `Start()` 时显式失败并给出迁移提示，不再静默忽略。
+- **breaking**：删除从未发布的 `PipelineContext::WithMaxOutputsPerInvocation()`；输出上限由单输出
+  契约固定为 1。
+- 基准 `--batch` 仅接受 `1`，其它值显式报迁移错误；历史 `batch=N` 结果保留旧口径。
+
 ### Added
 
-- 新增可选的队列满策略 `QueueFullPolicy::kDrop`（`PipelineContext::WithQueueFullPolicy`）：
+- 新增模块生命周期钩子（目标 2.0.0，见 ADR 0006）：
+  `Module::OnDrain()`（正常 Stop 时在模块工作线程、输出关闭前冲刷尾批，仍受单输出契约约束）、
+  `OnCancel()`（Cancel 时清理缓存、禁止发送、总是调用且需幂等）、
+  `OnError(const ModuleError&)`（每次 `Process`/`OnDrain`/`OnCancel` 失败后立即调用、禁止发送）与
+  opt-in 的 `OnDropped(const DropInfo&)`（`HasDropEvents()` 默认关闭；覆盖
+  `kQueueFull`/`kQueueClosed`/`kJoinTimeout`/`kEvicted`，按每轮汇总、Join 一轮可 `count > 1`）。
+  `HasDrainWork()==true` 的模块在共享线程池下启动会被明确拒绝，不再静默漏回调。
+- 新增可选的队列满策略 `QueueFullPolicy::kDrop`（`PipelineContext::WithQueueFullPolicy`，2.0 起更名为 `kDropCurrent`）：
   输出队列满时丢弃整条消息而不是阻塞（拒收发生在模块发送路径，队列里的旧消息不会被驱逐），丢弃数计入 `ModuleSnapshot::droppedTotal`；默认仍是 `kBlock`。
   基准侧新增 `--queue-full block|drop`，`cov,` 行在 drop 下把策略丢弃记为预期结果。
 - 新增 `QueueFullPolicy::kDropOldest`：边队列满时**驱逐队首**（最旧、未被消费的那条）并立刻放入新消息，保最新帧而不施加背压。被驱逐的消息计入该边的 `EdgeSnapshot::discardedTotal`（不计模块 `droppedTotal`），`pushed == popped + size + discarded` 不变。有界边才触发。实现上 `SpscQueue` 为覆盖式写入增加了每槽 `seq`/`claim` 标签，消费端读取前 CAS 认领槽位，避免生产者推进 head 时撕裂正在拷贝的帧；该路径仅在策略为 kDropOldest 时启用，`kBlock` 热路径零改动。
@@ -25,6 +43,10 @@
 
 ### Fixed
 
+- 启动前校验所有模块的旧 batch 配置和池化停止钩子限制，避免上游已开始工作后才拒绝下游；
+  启动失败回滚先通知取消并唤醒队列，再等待线程退出，清理所有 actor 的线程池关联，允许修正配置后重试。
+- 修复 `SendTo()` 丢弃通知的目标边名引用：暂存输出清空后，`OnDropped()` 仍收到正确的 `to`。
+- 恢复可选逐跳计时的关闭路径：`Process()` 和 `OnStop()` 不需要计时时不读取时钟。
 - 线程池的空闲退避把 `sleep_for(10us/50us)` 当成"等一会儿"，而 MSVC 会向上取整成
   `Sleep(1)` 并按系统 tick 醒来（实测 1.9 ms；默认分辨率下 15.4 ms），池线程又没有唤醒源，
   于是每次空闲都让这一级流水线停一个 tick：MSVC 上 pool4 只有 pool0 的 63–68%。

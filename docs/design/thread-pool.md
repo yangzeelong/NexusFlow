@@ -36,15 +36,15 @@ stopFlag  → MarkExited()，返回 false
 join 模块 → 返回 false（不进池）
 source    → ProcessTimed(empty) 一次，成功则 AddProcessed(1)
 stage     → room = OutputRoom(); if room == 0 → false
-            take = min(m_maxBatchSize, room)
-            PullBatchNow(take)（只 tryPop，不等待）→ 空则 false
-            ProcessBatch(batch) → AddProcessed(size)
+            TryPullMessage()（只 tryPop，不等待）→ 空则 false
+            ProcessTimed(message) 一次 → AddProcessed(1)
 每步 PublishCounters()（每轮只发一次已测过无收益，已回退）
 ```
 
+5.0 起框架不再攒批：一步处理一条消息、一次 `Process()` 至多一个逻辑输出。
 `OutputRoom()` 返回**最紧**的有界输出边剩余槽位（无界边忽略，全无界返回
-`SIZE_MAX`）。因为每条边只有一个生产者，room 只增不减，所以“按 room 取批”
-精确且**零溢出、零丢弃**。
+`SIZE_MAX`）。因为每条边只有一个生产者、每次调用最多发一条，room 只增不减，
+所以按 room 单步执行精确且**零溢出、零丢弃**。
 
 ## 4. 空闲退避阶梯（2026-11-21 修复）
 

@@ -1,5 +1,10 @@
 # 下个版本开工单
 
+> **2026-11-29 更新**：本版目标调整为 **2.0.0 单消息执行契约**（见
+> [implementation-plan.md](tmp/plans/nexusflow/implementation-plan.md) §0）。下文“让批处理真的是
+> 批处理”“恢复框架攒批”的旧方向**已被取代**：框架不再攒批，一次 `Process()` 处理一条消息、
+> 至多一个逻辑输出，业务批处理通过 Message payload 表达。旧条目保留作历史记录，不再作为实施依据。
+>
 > **定位**：下一版"这一刀怎么落地"。
 > 长期路线图见 [`TODO.md`](TODO.md)；基准数字、测量协议与环境见 [`benchmarks/README.md`](benchmarks/README.md)；
 > 硬规则、构建命令、用例基线见 [`AGENTS.md`](AGENTS.md)。本文件不重复它们。

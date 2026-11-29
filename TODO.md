@@ -84,21 +84,19 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 ## P1 — 下个大版本的核心优化
 
-### 4. 融合批处理 (Join batching)
+### 4. Join 的缓存结构（原“融合批处理”已失效）
 
-位置：`src/core/Worker.cpp` `Worker::RunJoin()`，里面有现成 TODO：
-`// TODO: 如何优化呢，现在只有单Batch, 并且需要测试下内存占用.`
+位置：`src/core/Worker.cpp` `Worker::RunJoin()`。
 
-现状问题：
+2.0 删除了 `ProcessBatch` 与框架自动攒批（ADR 0004）：一组 Join 只包装成一条 Message，
+调用一次 `Process()`。因此“把多个组攒进一个 batch 再调 `ProcessBatch`”不再适用，
+本节的剩余问题只是缓存结构与内存占用：
 
 - `messageCache` 是 `std::unordered_map<uint64_t, std::unordered_map<std::string, Message>>`，
   每帧至少两次哈希；`messageCache[messageId][sourceModuleName] = message` 会无条件构造表项。
-- 一组凑齐时**单独**调用一次 `ProcessBatch`（每次只 `push_back` 1 个消息），
-  所以融合阶段实际 batch 恒为 1。
 
 要做：
 
-- [ ] 一次迭代把**所有**凑齐的组攒进一个 batch 再调 `ProcessBatch`
 - [ ] 用 `vector` + 小表（组员数通常个位数）替代双层哈希
 - [ ] 测内存占用（TODO 里明确要求）
 
