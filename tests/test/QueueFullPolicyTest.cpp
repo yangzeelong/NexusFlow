@@ -165,10 +165,18 @@ TEST(QueueFullPolicyTest, DropOldestKeepsNewestAndChargesTheEdge) {
             << module.name << " must not count an edge eviction as its own drop";
     }
     ASSERT_EQ(mid.edges.size(), std::size_t(1));
-    const EdgeSnapshot& edge = mid.edges[0];
-    EXPECT_GT(edge.discardedTotal, static_cast<std::uint64_t>(0)) << "the overloaded edge must have evicted old frames";
+    EXPECT_GT(mid.edges[0].discardedTotal, static_cast<std::uint64_t>(0))
+        << "the overloaded edge must have evicted old frames";
+
+    // GetSnapshot() reads size, tail, head and the eviction total at different
+    // instants (see Stats.hpp §5), so a push that lands between those reads
+    // leaves a live sample off by a frame. Assert the exact identity on the
+    // stopped pipeline, where none of the counters can move any more.
+    const PipelineSnapshot finalSnapshot = pipeline->GetSnapshot();
+    ASSERT_EQ(finalSnapshot.edges.size(), std::size_t(1));
+    const EdgeSnapshot& edge = finalSnapshot.edges[0];
     EXPECT_EQ(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size) + edge.discardedTotal)
-        << edge.Name() << ": pushedTotal must always equal poppedTotal + size + discardedTotal";
+        << edge.Name() << ": pushedTotal must equal poppedTotal + size + discardedTotal once stopped";
 
     const std::uint64_t received = sink->received.load();
     const int last = sink->lastReceived.load();
