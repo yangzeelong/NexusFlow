@@ -9,6 +9,8 @@
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineContext.hpp>
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -63,6 +65,40 @@ public:
     // the control thread is in Stop()/Cancel(); push only needs a stale-is-fine
     // read of "is the pipeline running".
     std::atomic<bool> started{false};
+
+    // External-injection admission gate, serving ONLY Pipeline::Push()/TryPush().
+    // Internal module sends go through the Dispatcher and never touch this gate.
+    // entryOpen is true only while a run accepts injection; inFlight counts commits
+    // that passed the gate and are still sending. Registration and the open check
+    // share one critical section so Stop cannot close the entry between them; the
+    // possibly-blocking send runs outside the mutex (see PushToSource).
+    std::mutex admissionMutex;
+    std::condition_variable admissionCv;
+    bool entryOpen = false;
+    std::size_t inFlight = 0;
+
+    /// Opens the entry once a run is up (Pipeline::Start).
+    void OpenEntry() {
+        std::lock_guard<std::mutex> lock(admissionMutex);
+        entryOpen = true;
+    }
+    /// Closes the entry (Cancel: before shutting queues down to wake blocked sends).
+    void CloseEntry() {
+        std::lock_guard<std::mutex> lock(admissionMutex);
+        entryOpen = false;
+    }
+    /// Closes the entry and waits for registered commits to finish, under one lock.
+    /// Normal Stop uses this while downstream keeps consuming and outputs stay open.
+    void CloseEntryAndWait() {
+        std::unique_lock<std::mutex> lock(admissionMutex);
+        entryOpen = false;
+        admissionCv.wait(lock, [this] { return inFlight == 0; });
+    }
+    /// Waits for registered commits to finish (Cancel: after queues are shut down).
+    void WaitForInFlight() {
+        std::unique_lock<std::mutex> lock(admissionMutex);
+        admissionCv.wait(lock, [this] { return inFlight == 0; });
+    }
 
     ErrorCode Init();
 

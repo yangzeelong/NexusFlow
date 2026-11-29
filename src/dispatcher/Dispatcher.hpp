@@ -171,9 +171,9 @@ private:
     }
 
     bool PushTo(ViewPtr<MessageQueue> queue, const Message& msg) {
-        if (ShuttingDown()) {
-            return queue->tryPush(msg);
-        }
+        // Normal drain keeps backpressure: the downstream is still running, so a
+        // blocking push completes instead of refusing the message. Cancel() shuts the
+        // queues down first, which makes every push path below fail fast on its own.
         if (m_policy == QueueFullPolicy::kDropOldest) {
             // Evict the oldest buffered message instead of blocking; the edge's
             // discardedTotal records the eviction. During a drain the push above
@@ -189,9 +189,6 @@ private:
     }
 
     bool PushTo(ViewPtr<MessageQueue> queue, Message&& msg) {
-        if (ShuttingDown()) {
-            return queue->tryPush(std::move(msg));
-        }
         if (m_policy == QueueFullPolicy::kDropOldest) {
             return queue->pushEvictOldest(std::move(msg));
         }
