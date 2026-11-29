@@ -3,6 +3,8 @@
 本文件是基准台式机（i7-14700KF）上的正式实测记录，分两部分：
 
 - **第一部分：跨框架横评**（NexusFlow / raw / TBB ×2 / Taskflow / ai-pipe），2026-11-26；
+  另加 2026-11-29 的补充：在同一组用例上分别用 NexusFlow 的两种队列满模式
+  （不丢数据的 `block` / 实时的 `drop-oldest`）各测一遍；
 - **第二部分：NexusFlow 自身的参数扫描**（深度、容量、batch、载荷、扇出/融合、外部注入、线程池、`--queue-full`、计时归因），2026-11-18 起。
 
 中文版；英文版见 [`PERFORMANCE.md`](PERFORMANCE.md)。第一部分的成本归因与代码级分析见英文技术附录
@@ -118,13 +120,65 @@ TBB `parallel_pipeline`、ai-pipe 和 raw 的环深度一致；Part II §4 已�
 | ai-pipe | Windows | 0.054 | 3.3 | 18.42 | 88.80 | 4.78 | 303,482 | 1,319/1,761/1,940 | 17,482,136 | 0 | 7.2 |
 | ai-pipe | WSL2 | 0.105 | 6.3 | 9.52 | 45.71 | 4.81 | 156,214 | 720/918/1,050 | 29,675,773 | 0 | 5.0 |
 
+### 结果 —— NexusFlow 的两种队列满模式（2026-11-29）
+
+上面的 NexusFlow 行是默认 `block` 策略：一条都不丢。同一个框架还有 `drop-oldest`，所以在当前 HEAD
+上用两种策略重跑了这两个用例——同样的 6 模块 / 5 条边、capacity 64、batch 4、8 个固定 CPU，
+一次完整预热丢弃 + 3 次取中位，empty 30 s、compute 60 s。其余实现没有改动，沿用 2026-11-26 的行。
+
+| 用例 | 平台 | 策略 | 吞吐（M 帧/秒） | 交付（M 帧） | µs/帧 | µs CPU/帧 | 核 | cycles/帧 | p50/p95/p99 µs | 丢弃占比 | RSS MiB |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| empty | Windows | block | 3.019 | 90.6 | 0.33 | 1.93 | 5.77 | 6,587 | 38/93/137 | 0 | 5.9 |
+| empty | Windows | drop-oldest | 2.742 | 82.3 | 0.36 | 2.15 | 5.91 | 7,362 | 18/49/78 | 2.73 | 5.9 |
+| empty | WSL2 | block | 3.526 | 105.8 | 0.28 | 1.60 | 5.63 | 5,454 | 3/84/163 | 0 | 4.3 |
+| empty | WSL2 | drop-oldest | 3.495 | 104.9 | 0.29 | 1.68 | 5.86 | 5,728 | 4/21/42 | 2.00 | 4.3 |
+| compute | Windows | block | 0.417 | 25.0 | 2.40 | 14.25 | 5.94 | 48,704 | 450/676/708 | 0 | 6.5 |
+| compute | Windows | drop-oldest | 0.397 | 23.8 | 2.52 | 14.93 | 5.93 | 51,020 | 205/374/446 | 65.31 | 6.4 |
+| compute | WSL2 | block | 0.395 | 23.7 | 2.53 | 14.87 | 5.89 | 50,804 | 450/780/1,080 | 0 | 5.0 |
+| compute | WSL2 | drop-oldest | 0.369 | 22.1 | 2.71 | 16.14 | 5.95 | 55,153 | 195/358/458 | 79.55 | 5.0 |
+
+读法：
+
+1. **默认路径没有回退。** 这里的 block 行是 3.019 / 3.526 M fps（empty）与 0.417 / 0.395 M fps
+   （compute），2026-11-26 是 2.967 / 3.459 与 0.415 / 0.403；CPU/帧 1.93 / 1.60、14.25 / 14.87，
+   旧值为 1.97 / 1.66、14.28 / 14.69。差异都在运行间波动之内，`kDropOldest` 没有动到 `block`。
+2. **两种模式，一个框架。** `block` 是高稳定模式：零丢失、逐级背压、吞吐由最慢一级决定。
+   `drop-oldest` 是实时模式：满时不阻塞、驱逐队首，平均延迟大约减半（42→20、453→224、18→8、
+   464→210 µs），尾部改善 1.6–4.0×，最宽的是 WSL2 empty 档（p95 84→21 µs）。
+3. **代价以帧计，且随 stage 的 CPU 密集程度放大**：empty 只丢 2.0–2.7%，compute 则丢
+   65.3%（Windows）/ 79.6%（WSL2）。compute 每个 stage 都饱和，源不阻塞后跑得远快于 sink，
+   大部分产出的帧在边上有空位时已经过时。
+4. **吞吐代价不大**（0.9–9.2%），**CPU 略升**（1.93→2.15、1.60→1.68、14.25→14.93、
+   14.87→16.14 µs/帧）：生产者不再在阻塞的 push 上空等。驱逐本身很便宜，真正的代价是丢掉的那些帧。
+5. `丢弃占比` = `cov` 行 `discarded / pushed`。所有运行 `cov` 均 `ok`、`midDropped` 为 0、模块
+   `droppedTotal` 保持 0——驱逐记在边上，不记在模块上。
+6. **跨会话 p50 提醒**：WSL2 的 empty block p50 这里是 3 µs，2026-11-26 是 32 µs，而
+   p95/p99 对得上（84/163 vs 78/161）。WSL2 的 p50 是会话敏感量（§14.6）：p50 只在同一会话内比，
+   p95/p99 可以跨会话比。
+
+**复现**
+
+```bash
+# Windows；WSL2 用 g++-11 的二进制跑同样的命令
+build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
+    --cpus 8 --repeat 3 --workload none --duration 30 --queue-full block --label p1-empty-block
+build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
+    --cpus 8 --repeat 3 --workload none --duration 30 --queue-full drop-oldest \
+    --label p1-empty-drop-oldest
+# compute：加 --workload compute --compute-iters 500 --duration 60，同样两种策略
+```
+
+原始行：`comparison/results/part1-nf-2026-11-29-windows.csv` 与 `...-wsl.csv`。
+
 ### 备注
 
 * empty 档的“µs CPU/帧”包含等待策略：raw 在循环里 `yield`，NexusFlow 先自旋后
   park，TBB 阻塞。compute 档线程基本饱和，它是真实工作量。
 * `dropped (running)` 是运行期丢帧（harness 的 `midDropped`）：24 次 NF 运行全为 0；
   四个阻塞型对比程序按定义也是 0。`droppedAtStop` 是窗口结束调 `Stop()` 时还在流水线
-  里、没到 sink 的帧（停机残留，三次合计 0–155 帧），不是稳态丢帧。
+  里、没到 sink 的帧（停机残留，三次合计 0–155 帧），不是稳态丢帧。上面模式表里的
+  `drop-oldest` 行是另一种策略：丢失记在边的 `discardedTotal` 上，不是模块丢帧，所以那张表
+  给的是 `丢弃占比`。
 * ai-pipe 按设计丢帧（满则丢最旧），全部计入 `dropped (running)`：empty 档 WSL2 丢
   4%、Windows 丢 54%，满载时两侧都在 60% 左右。吞吐仍只计到 sink 的帧。
 * ai-pipe 在 Windows 比 WSL2 慢 6.2×；厂商自带的 `ai_pipe_match.exe` 在同一台机器
@@ -755,7 +809,7 @@ build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 16 -
 
 原始日志：`accept_win.log`、`accept_wsl.log`（本机临时目录，不入库）。
 
-### 15. 队列满策略：`--queue-full drop`（v1.1 实验）
+### 15. 队列满策略：`--queue-full drop` / `drop-oldest`
 
 #### 15.1 它做什么
 
@@ -765,7 +819,8 @@ build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 16 -
 
 丢弃点不在队列里，而在模块的发送路径：`Dispatcher::Broadcast` 先读 `queue->capacity()/getSize()`，
 发现满就 `return`，消息**根本没有入队**。队列中已有的消息不会被驱逐（这是与 ai-pipe 的
-DropHead/DropTail 的本质区别：那边是队列内部 evict，这里是入队前拒收）。
+DropHead/DropTail 的本质区别：那边是队列内部 evict，这里是入队前拒收）。`drop-oldest`
+（§15.4）是它的反面：发送路径不阻塞，改为驱逐队首。
 
 全有或全无是刻意的：如果一条消息只进了部分输出队列，join 组就永远等不到另一半，下游会挂到
 `joinTimeoutMs` 超时为止。所以“丢”在这里不是“给快分支让路”，而是“这一帧不要了”。
@@ -796,6 +851,64 @@ DropHead/DropTail 的本质区别：那边是队列内部 evict，这里是入�
 要继续做，正确的方向不是“丢得更多”，而是 ① 给丢弃加节流（丢完一条就退避一个 tick，别空转），
 ② 把策略下沉到**单边**（非 join 的扇出允许部分投递），③ 或者干脆用 `--push-mode try` 从源头
 限速。三者都还没做。
+
+#### 15.4 Drop-oldest：`--queue-full drop-oldest`（2026-11-29）
+
+`--queue-full drop-oldest` 打开 `QueueFullPolicy::kDropOldest`，是队列满时的另一种活法：不拒收
+新消息，而是**驱逐队首**（队列里最旧的那条），把新消息放进尾部，于是下游拿到的永远是最新
+数据。驱逐只计入 `EdgeSnapshot::discardedTotal`；模块的 `droppedTotal` 保持 0——消息确实到达了
+输出边、是在那里被淘汰的，不是在派发点被拒收。生产者也不再被阻塞：该策略下 `OutputRoom()`
+不施加配额，发送路径就是“push，满了就覆盖最旧的一条”。
+
+容量 64 的均衡链根本填不满边，所以策略必须在**过载**形状上测：`linear`，6 模块 / 5 条边，
+capacity 64，batch 1，8 个固定 CPU，stage 1 每帧延迟 2 ms，源不限速，30 s × 3 次取中位。
+此时吞吐对所有策略都被瓶颈钉住，有信息量的是延迟与丢弃占比两列。
+
+| 平台 | 策略 | 交付/秒 | p50 | p95 | p99 | 丢弃占比 | 核 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows（MSVC） | block | 417 | 317.44 ms | 325.63 ms | 329.73 ms | 0 | 0.10 |
+| Windows（MSVC） | drop-oldest | 414 | 2,544 µs | 2,640 µs | 2,832 µs | 51.6% | 2.03 |
+| WSL2（g++-11） | block | 474 | 276.48 ms | 280.58 ms | 280.58 ms | 0 | 0.17 |
+| WSL2（g++-11） | drop-oldest | 474 | 2,224 µs | 2,320 µs | 2,544 µs | 52.8% | 2.11 |
+
+`丢弃占比` = `cov` 行的 `discarded / pushed`。四行 `cov` 全 `ok`，residual 为 0；所有模块的
+`droppedTotal` 与 `failedTotal` 都是 0。平台之间只比趋势，绝对值不跨机器比较（同第一部分口径）。
+
+读法：
+
+1. **延迟降两个数量级**：Windows 125×（p50 317.44 ms → 2.544 ms），WSL2 124×（276.48 ms →
+   2.224 ms）。`block` 下一条帧要排在约 150 条、每条 2 ms 的队列后面；`drop-oldest` 下它只
+   等瓶颈里正在处理的那一条。
+2. **吞吐不动**（417 → 414，474 → 474）：sink 仍然按瓶颈速率排出，策略只决定“哪些帧到达”，
+   不决定“到达多少”。
+3. **代价是 CPU**：Windows 0.10 → 2.03 核（20×），WSL2 0.17 → 2.11 核（12.6×）。生产者不再被
+   堵住，会以约 600–700 万次/秒的速度 push，其中一半左右是驱逐。§15.2 的 `drop` 同样用一个
+   空转的生产者换活性，但保留旧帧；`drop-oldest` 还要为每次满队列多付一次驱逐。
+4. **账单写在数据里**：全部产出的帧约有一半被丢掉（51.6% / 52.8%）。这就是该策略的定义——
+   用完整性换新鲜度，只适合下游确实只要最新帧（实时预览、遥测）且能接受丢一半的场景。
+5. **记账仍成立**：WSL2 第 1 次运行 `popped 98,777,339 + discarded 110,314,620 =
+   pushed 209,091,959`，residual 0——驱逐从不被算作已交付。
+
+结论：默认仍是 `block`。`drop-oldest` 是“要新鲜度、不要完整性”时的显式选择，不是无痛升级：
+它多花一个忙核，并且静默丢掉一半输入。
+
+**复现**
+
+```bash
+# Windows
+build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
+    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full block \
+    --slow-stage 1 --slow-us 2000 --label overload-block
+build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
+    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
+    --slow-stage 1 --slow-us 2000 --label overload-drop-oldest
+# WSL2（g++-11 构建，同一份源码）
+/tmp/nf-wsl-build-g11/benchmarks/pipeline_benchmark --topology linear --modules 6 --capacity 64 \
+    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
+    --slow-stage 1 --slow-us 2000 --label overload-drop-oldest
+```
+
+原始行：`comparison/results/drop-oldest-ab-windows.csv` 与 `...-wsl.csv`。
 
 ### 16. 归因案例：热路径上的两次时钟读取（2026-11-20）
 
