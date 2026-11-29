@@ -64,6 +64,12 @@ public:
      * @details Idempotent: calling it on a pipeline that is already running does
      * nothing and returns SUCCESS. Fails only when the pipeline is not initialized
      * or a worker cannot start.
+     *
+     * When PipelineContext::EnableStrictLifecycle() is on, this also refuses a run
+     * the strict contract does not cover (a shared thread pool, a join, a fan-out,
+     * or a non-blocking queue policy) with FAILED_STRICT_MODE_UNSUPPORTED, before
+     * any queue or worker is touched. It also records the per-run baseline for
+     * the stop report.
      */
     ErrorCode Start();
 
@@ -85,6 +91,12 @@ public:
      * the next snapshot: PipelineSnapshot::stopPipelineMs is the whole call and each
      * ModuleSnapshot carries the drainInputsMs (waiting for its inputs to empty) and
      * exitLoopMs (waiting for it to leave its loop) that stage owned.
+     *
+     * The same snapshot reports this run's verdict (reason/drainComplete/
+     * executionSucceeded/errorModule/errorCode). SUCCESS only means the stop itself
+     * ran; executionSucceeded is what says this run had no processing error or
+     * unexpected loss. The verdict is scoped to this run via a baseline Start()
+     * recorded, so an earlier run's failure does not mark a clean restart failed.
      */
     ErrorCode Stop();
 
@@ -100,7 +112,8 @@ public:
      * Blocking on the same terms as Stop(): it returns when every worker thread
      * has exited. The pipeline stays usable: Start() runs it again. The snapshot
      * reports PipelineSnapshot::stopPipelineMs and each ModuleSnapshot::exitLoopMs, but every
-     * drainInputsMs stays zero: a cancel never drains.
+     * drainInputsMs stays zero: a cancel never drains. The stop report says
+     * reason == kCancelled and drainComplete == false.
      */
     ErrorCode Cancel();
 

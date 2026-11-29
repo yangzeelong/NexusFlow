@@ -122,7 +122,7 @@ from 29 suites，PASSED 177**（MSVC 19.40）。
 ./build/tests/nexusflow_tests   # Unix（Makefiles 默认布局）；Windows 见上（build/tests/Release/）
 ```
 
-- 当前 188 个用例（29 个 suite）：消息 7、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 4、日志 8、Config 3、MessageMeta 3、SpscQueue 18、SpscMessageStress 1、Pipeline 生命周期 6、Pipeline 错误路径 14、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 8、Pipeline 上下文 11、Pipeline 排水 4、Pipeline 取消 7、Pipeline 停机计时 4、Worker 行为 10、Worker 启动 2、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5。
+- 当前 198 个用例（31 个 suite）：消息 7、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 4、日志 8、Config 3、MessageMeta 3、SpscQueue 18、SpscMessageStress 1、Pipeline 生命周期 6、Pipeline 严格生命周期 5、Pipeline 错误路径 14、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 8、Pipeline 上下文 12、Pipeline 排水 5、Pipeline 取消 7、Pipeline 停机计时 4、Pipeline 停止报告 3、Worker 行为 10、Worker 启动 2、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5。
 - 用例数随手改：`./build/tests/Release/nexusflow_tests.exe --gtest_list_tests` 数一遍，别照抄本节。
 - 改框架（Message/Module/Pipeline/Dispatcher/Graph/Timer）**必须**跑；不要为了
   让测试通过而改测试语义。
@@ -184,6 +184,10 @@ from 29 suites，PASSED 177**（MSVC 19.40）。
 - 停机计时（`PipelineSnapshot::stopPipelineMs`、`ModuleSnapshot::drainInputsMs`/`exitLoopMs`）是"最近一次停机"
   的描述，**由 `Start()` 清零**：一次运行中的快照不该报上一轮是怎么结束的。它们不是 `*Total`，
   不受上一条约束。
+- 停止报告（`PipelineSnapshot::reason`/`drainComplete`/`executionSucceeded`/`errorModule`/`errorCode`）
+  是**本轮**结论，不是生命周期累计：`Start()` 记录各模块 `failedTotal`/`droppedTotal` 与各边 `discardedTotal`
+  的基线并清空报告，`Stop()`/`Cancel()` 用差值发布。因此上一轮的失败不会让干净重启被判失败，
+  累计计数仍单调。运行中 `reason == kNone`；`Cancel()` 恒为 `kCancelled` 且 `drainComplete == false`。
 
 ---
 

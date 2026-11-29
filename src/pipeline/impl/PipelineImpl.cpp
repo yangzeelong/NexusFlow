@@ -120,8 +120,106 @@ ErrorCode Pipeline::Impl::Init() {
     return ErrorCode::SUCCESS;
 }
 
-PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Message& msg, bool blocking) {
-    if (!started) {
+void Pipeline::Impl::CaptureRunBaseline() {
+    std::vector<ModuleBaseline> baseline;
+    baseline.reserve(actorOrderedNodes.size());
+    for (const auto& actor : actorOrderedNodes) {
+        if (!actor) {
+            continue;
+        }
+        ModuleBaseline entry;
+        entry.name = actor->GetModuleName();
+        entry.failedTotal = actor->FailedCount();
+        entry.droppedTotal = actor->DroppedCount();
+        baseline.push_back(std::move(entry));
+    }
+    std::uint64_t discarded = 0;
+    for (const auto& queue : queues) {
+        if (queue) {
+            discarded += queue->GetStats().discardedTotal;
+        }
+    }
+    std::lock_guard<std::mutex> lock(stopReportMutex);
+    runBaseline = std::move(baseline);
+    runBaselineDiscarded = discarded;
+    // A new run has not been verified yet: the verdict belongs to the stop.
+    stopReport = StopReport();
+}
+
+void Pipeline::Impl::PublishStopReport(bool normalStop) {
+    StopReport report;
+    report.drainComplete = normalStop;
+    if (!normalStop) {
+        report.reason = StopReason::kCancelled;
+        std::lock_guard<std::mutex> lock(stopReportMutex);
+        stopReport = std::move(report);
+        return;
+    }
+
+    // Compare this run's counters against the baseline captured by Start(), so a
+    // failure from an earlier run cannot condemn a clean restart. Counters are
+    // stable here: Stop() only publishes after every worker has been joined.
+    bool lost = false;
+    std::string firstFailed;
+    std::string firstDropped;
+    for (const auto& base : runBaseline) {
+        const auto actorIt = actorModuleMap.find(base.name);
+        if (actorIt == actorModuleMap.end() || !actorIt->second) {
+            continue;
+        }
+        const std::shared_ptr<ActorNode>& actor = actorIt->second;
+        const std::uint64_t failed = actor->FailedCount();
+        const std::uint64_t dropped = actor->DroppedCount();
+        if (failed > base.failedTotal) {
+            lost = true;
+            if (firstFailed.empty()) {
+                firstFailed = base.name;
+            }
+        }
+        // Any delivered-loss this run is unexpected for a lossless drain. A
+        // deliberately dropping policy would report its refused messages here, but
+        // strict mode forbids such a policy (see PipelineContext).
+        if (dropped > base.droppedTotal) {
+            lost = true;
+            if (firstDropped.empty()) {
+                firstDropped = base.name;
+            }
+        }
+    }
+    // A Cancel() clears the backlog and charges those messages to the edge, so
+    // discardedTotal is only a reliable "unexpected" signal for a normal drain.
+    std::uint64_t discarded = 0;
+    for (const auto& queue : queues) {
+        if (queue) {
+            discarded += queue->GetStats().discardedTotal;
+        }
+    }
+    if (discarded > runBaselineDiscarded) {
+        lost = true;
+    }
+
+    report.executionSucceeded = !lost;
+    report.reason = lost ? StopReason::kFailed : StopReason::kNormal;
+    if (!firstFailed.empty()) {
+        report.errorModule = firstFailed;
+        report.errorCode = ErrorCode::FAILURE;
+    } else if (!firstDropped.empty()) {
+        // Loss without a throwing invocation: charge it to the module that
+        // could not hand a message on, which is where the loss happened.
+        report.errorModule = firstDropped;
+        report.errorCode = ErrorCode::FAILURE;
+    }
+
+    std::lock_guard<std::mutex> lock(stopReportMutex);
+    stopReport = std::move(report);
+}
+
+Pipeline::Impl::StopReport Pipeline::Impl::GetStopReport() const {
+    std::lock_guard<std::mutex> lock(stopReportMutex);
+    return stopReport;
+}
+
+PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Message& msg, bool blocking) {    if (!started) {
         return PushResult::kNotRunning;
     }
 

@@ -293,10 +293,45 @@ TEST(PipelineContextTest, StopRequestsTheStopToken) {
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
+// Stop() is a normal drain: it stops collection but lets work already delivered
+// finish. Cancel() is the abort. StopRequested() stays true for both, so modules
+// written against the old token keep seeing what they expect; the two new tokens
+// are what let a module tell "finish what you have" from "drop it now".
+TEST(PipelineContextTest, StopAndCancelExposeDifferentTokens) {
+    ScopedGlobalSink quiet(std::make_shared<NullSink>());
+    auto source = std::make_shared<ContextSourceModule>("token-source");
+    auto sink = std::make_shared<ContextSinkModule>("token-sink");
+    auto pipeline = BuildContextPipeline(source, sink);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    auto context = pipeline->GetContext();
+    ASSERT_NE(context, nullptr);
+
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    EXPECT_FALSE(context->InputStopRequested());
+    EXPECT_FALSE(context->CancelRequested());
+
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    EXPECT_TRUE(context->StopRequested()) << "the compatibility token covers Stop";
+    EXPECT_TRUE(context->InputStopRequested()) << "Stop() stops collection";
+    EXPECT_FALSE(context->CancelRequested()) << "Stop() does not cancel execution";
+
+    // A new run clears all three, so the Cancel below reports only its own reason.
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    EXPECT_FALSE(context->InputStopRequested());
+    EXPECT_FALSE(context->CancelRequested());
+
+    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
+    EXPECT_TRUE(context->StopRequested()) << "the compatibility token covers Cancel";
+    EXPECT_TRUE(context->CancelRequested()) << "Cancel() aborts";
+    EXPECT_FALSE(context->InputStopRequested()) << "Cancel() is not a normal drain";
+
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
 namespace {
 
-// A sink that stops processing while the stop token is set, so a restart can be
-// observed behaviourally (it resumes counting) rather than only via the flag.
+// A sink that stops processing while the stop token is set, so a restart can be// observed behaviourally (it resumes counting) rather than only via the flag.
 class TokenGatedSink : public Module {
 public:
     explicit TokenGatedSink(const std::string& name) : Module(name) {}

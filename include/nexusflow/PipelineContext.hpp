@@ -118,10 +118,26 @@ public:
         }
     }
 
-    /// Set by Pipeline::Stop() before the queues and workers are torn down, so a
-    /// module in a long call can notice the pipeline is going away.
+    /// Set by both Pipeline::Stop() and Pipeline::Cancel() before the queues and
+    /// workers are torn down, so a module in a long call can notice the pipeline
+    /// is going away. Kept as the historical compatibility token: it cannot tell
+    /// the two apart. A module that must not lose work already handed to it should
+    /// check InputStopRequested(), and one that must abort should check
+    /// CancelRequested().
     void RequestStop();
     bool StopRequested() const;
+
+    /// Set by Pipeline::Stop() when a normal drain begins: stop producing new
+    /// work, but finish the input the framework already delivered. A module that
+    /// returns early on StopRequested() may leave that input behind; this token
+    /// is the one that makes "finish what you have" the contract.
+    void RequestInputStop();
+    bool InputStopRequested() const;
+
+    /// Set by Pipeline::Cancel(): abort now. Cancel also shuts the edge queues
+    /// down, so a cooperative module should return as soon as it can.
+    void RequestCancel();
+    bool CancelRequested() const;
 
     /**
      * @brief Enables or disables the per-hop stage timing chain for this pipeline.
@@ -180,9 +196,25 @@ public:
     PipelineContext& WithQueueFullPolicy(QueueFullPolicy policy);
     QueueFullPolicy GetQueueFullPolicy() const;
 
+    /**
+     * @brief Opts this pipeline into the strict lifecycle (default off).
+     * @details Strict mode makes Stop() a checked drain: the external entry is
+     * closed, in-flight injection is waited for, every module finishes the input
+     * already delivered, and outputs are closed only after that. The contract is
+     * certified only for a single-threaded, linear graph with one output per
+     * stage, so Start() refuses a strict run that uses the thread pool, a
+     * multi-input (join) module, a fan-out, or a non-blocking queue policy.
+     *
+     * Off by default: a pipeline that never calls this keeps the historical
+     * best-effort Stop() it had before strict mode existed. Must be set before
+     * Start().
+     */
+    PipelineContext& EnableStrictLifecycle(bool enabled = true);
+    bool StrictLifecycleEnabled() const;
+
 private:
     friend class Pipeline;
-    /// Lifecycle-only reset of the stop token, called by Pipeline::Start() when a
+    /// Lifecycle-only reset of the stop tokens, called by Pipeline::Start() when a
     /// genuinely new run begins. Private so a module cannot clear a pending cancel.
     void ClearStopRequest();
 
@@ -200,6 +232,10 @@ private:
     std::unordered_map<std::string, MetricHandle> m_metricNames;
 
     std::atomic<bool> m_stopRequested{false};
+    /// Normal Stop() asked modules to stop producing but finish delivered input.
+    std::atomic<bool> m_inputStopRequested{false};
+    /// Cancel() asked modules to abort; the queues are shut down as well.
+    std::atomic<bool> m_cancelRequested{false};
     /// See EnableModuleTimings(): pressing this switch is the only pipeline-wide
     /// reason to pay for the per-hop timing map.
     std::atomic<bool> m_moduleTimingsEnabled{false};
@@ -209,6 +245,8 @@ private:
     std::atomic<int> m_threadPoolMapping{static_cast<int>(ThreadPoolMapping::kContiguous)};
     /// Stored as int because every trivially copyable enum works that way.
     std::atomic<int> m_queueFullPolicy{static_cast<int>(QueueFullPolicy::kBlock)};
+    /// See EnableStrictLifecycle(): off means the historical best-effort stop.
+    std::atomic<bool> m_strictLifecycle{false};
 };
 
 } // namespace nexusflow

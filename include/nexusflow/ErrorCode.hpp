@@ -12,6 +12,9 @@ enum ErrorCode {
     FAILED_TO_STOP_WORKER,
     UNINITIALIZED_ERROR,
     FAILED_TO_OPEN_FILE,
+    /// Start() was asked for the strict lifecycle on a topology or queue policy
+    /// the strict contract does not cover yet (see PipelineContext).
+    FAILED_STRICT_MODE_UNSUPPORTED,
 };
 
 } // namespace nexusflow

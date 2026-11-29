@@ -79,6 +79,47 @@ std::uint64_t ElapsedMs(std::chrono::steady_clock::time_point from, std::chrono:
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count());
 }
 
+// The strict lifecycle is certified only for a single-threaded, linear graph with
+// one output per stage. Refusing the other topologies up front is what keeps the
+// contract a promise instead of a best effort: the pool, join and fan-out paths
+// have not been certified yet (see fix-plan R3b.2 and D2).
+ErrorCode ValidateStrictTopology(const Graph& graph,
+                                 const std::vector<std::shared_ptr<ActorNode>>& actors) {
+    std::unordered_map<std::string, std::size_t> inDegree;
+    std::unordered_map<std::string, std::size_t> outDegree;
+    for (const auto& edge : graph.toEdgeListBFS()) {
+        const auto src = edge.srcNodePtr.lock();
+        const auto dst = edge.dstNodePtr.lock();
+        if (!src || !dst) {
+            continue;
+        }
+        ++outDegree[src->name];
+        ++inDegree[dst->name];
+    }
+    for (const auto& actor : actors) {
+        if (!actor) {
+            continue;
+        }
+        const std::string name = actor->GetModuleName();
+        const std::size_t in = inDegree[name];
+        const std::size_t out = outDegree[name];
+        if (in > 1) {
+            LOG_ERROR("Strict lifecycle does not support module '{}': it joins {} inputs.", name, in);
+            return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
+        }
+        if (out > 1) {
+            LOG_ERROR("Strict lifecycle does not support module '{}': it fans out to {} outputs.", name, out);
+            return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
+        }
+        if (actor->GetModule() && actor->GetModule()->IsPassiveSource() && out != 1) {
+            LOG_ERROR("Strict lifecycle requires the passive source '{}' to feed exactly one edge (it has {}).",
+                      name, out);
+            return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
+        }
+    }
+    return ErrorCode::SUCCESS;
+}
+
 } // namespace
 
 Pipeline::Pipeline() : m_pImpl(std::make_unique<Pipeline::Impl>()) {}
@@ -248,6 +289,25 @@ ErrorCode Pipeline::Start() {
             return ErrorCode::FAILED_ALREADY_START;
         }
     }
+    // Strict mode: refuse a run whose topology or queue policy is not certified
+    // before touching any queue or worker, so a refused Start() leaves the
+    // pipeline exactly as it was. The tests keep the historical paths covered;
+    // this check is what lets the strict contract mean what it says.
+    if (m_pImpl->context && m_pImpl->context->StrictLifecycleEnabled()) {
+        if (m_pImpl->context->GetThreadPoolSize() > 0) {
+            LOG_ERROR("Strict lifecycle does not support the shared thread pool; "
+                      "it is certified only with one thread per module.");
+            return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
+        }
+        if (m_pImpl->context->GetQueueFullPolicy() != QueueFullPolicy::kBlock) {
+            LOG_ERROR("Strict lifecycle requires QueueFullPolicy::kBlock; a dropping policy has no lossless drain.");
+            return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
+        }
+        const ErrorCode topology = ValidateStrictTopology(*m_pImpl->graph, m_pImpl->actorOrderedNodes);
+        if (topology != ErrorCode::SUCCESS) {
+            return topology;
+        }
+    }
     // A genuinely new run begins here (a no-op Start on a running pipeline already
     // returned above): clear the previous run's stop token so modules that observe
     // it resume processing instead of staying stopped from the last Stop()/Cancel().
@@ -273,6 +333,10 @@ ErrorCode Pipeline::Start() {
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
         actorNode->ResetStopTiming();
     }
+    // Baseline for this run's stop report: the lifetime counters as they stand
+    // before any worker starts, so Stop() can tell this run's failures from the
+    // ones a previous run already recorded.
+    m_pImpl->CaptureRunBaseline();
 
     // An opt-in shared pool: 0 keeps the historical one-thread-per-module model.
     const std::size_t poolThreads = m_pImpl->context ? m_pImpl->context->GetThreadPoolSize() : 0;
@@ -321,6 +385,7 @@ ErrorCode Pipeline::Start() {
     // Accept external injection only once every worker is up. Stop()/Cancel() waited
     // for the previous run's in-flight commits, so the gate starts clean.
     m_pImpl->OpenEntry();
+    m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kRunning);
     LOG_DEBUG("Pipeline started successfully.");
     return ErrorCode::SUCCESS;
 }
@@ -362,6 +427,7 @@ ErrorCode Pipeline::Stop() {
     }
 
     LOG_DEBUG("Stopping pipeline...");
+    m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kQuiescing);
     // Timed from here so a caller can ask afterwards where the stop went: the
     // per-stage split lands in ModuleSnapshot::drainInputsMs/exitLoopMs, the total in
     // PipelineSnapshot::stopPipelineMs.
@@ -374,12 +440,16 @@ ErrorCode Pipeline::Stop() {
     // write ends stay open during this wait, so a blocked injection completes rather
     // than being refused; only after it returns is the drain guaranteed lossless.
     m_pImpl->CloseEntryAndWait();
+    m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kDraining);
     // From here on, pushes into an edge that the drain already closed count as
     // expected shutdown loss rather than a warning per message.
     m_pImpl->drainInProgress.store(true);
     // Let cooperative modules observe that the pipeline is going away before the
-    // queues are torn down.
+    // queues are torn down. InputStopRequested() is the normal-drain token: stop
+    // producing, finish what was already delivered. StopRequested() stays set as
+    // the historical token that cannot tell Stop from Cancel.
     if (m_pImpl->context) {
+        m_pImpl->context->RequestInputStop();
         m_pImpl->context->RequestStop();
     }
 
@@ -496,8 +566,12 @@ ErrorCode Pipeline::Stop() {
     }
     m_pImpl->started = false;
     m_pImpl->drainInProgress.store(false);
+    m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kStopped);
     const std::uint64_t stopPipelineMs = ElapsedMs(stopStart, std::chrono::steady_clock::now());
     m_pImpl->lastStopPipelineMs.store(stopPipelineMs, std::memory_order_relaxed);
+    // Every worker has been joined, so the counters below are stable. The report
+    // says whether this drain delivered everything it promised this run.
+    m_pImpl->PublishStopReport(true);
     if (slowestDrainInputsMs > 0) {
         LOG_DEBUG("Pipeline drained in {} ms of waiting, slowest stage '{}' at {} ms; whole stop took {} ms.",
                   drainInputsTotalMs, slowestDrainStage, slowestDrainInputsMs, stopPipelineMs);
@@ -517,6 +591,7 @@ ErrorCode Pipeline::Cancel() {
     }
 
     LOG_DEBUG("Cancelling pipeline...");
+    m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kCancelling);
     // Timed like Stop(): the per-stage weight is join only, because Cancel() never
     // drains (ModuleSnapshot::drainInputsMs stays zero).
     const auto cancelStart = std::chrono::steady_clock::now();
@@ -536,6 +611,9 @@ ErrorCode Pipeline::Cancel() {
     }
     m_pImpl->WaitForInFlight();
     if (m_pImpl->context) {
+        // CancelRequested() is the abort token; StopRequested() stays set for the
+        // historical modules that only know that one.
+        m_pImpl->context->RequestCancel();
         m_pImpl->context->RequestStop();
     }
 
@@ -575,8 +653,11 @@ ErrorCode Pipeline::Cancel() {
     }
     m_pImpl->started = false;
     m_pImpl->drainInProgress.store(false);
+    m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kStopped);
     const std::uint64_t cancelPipelineMs = ElapsedMs(cancelStart, std::chrono::steady_clock::now());
     m_pImpl->lastStopPipelineMs.store(cancelPipelineMs, std::memory_order_relaxed);
+    // Cancel never drains, so the report is explicitly not a successful drain.
+    m_pImpl->PublishStopReport(false);
     LOG_DEBUG("Pipeline cancelled in {} ms; nothing was drained.", cancelPipelineMs);
     return ErrorCode::SUCCESS;
 }
@@ -602,6 +683,14 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
         metrics.name = m_pImpl->graph->getName();
     }
     metrics.stopPipelineMs = m_pImpl->lastStopPipelineMs.load(std::memory_order_relaxed);
+    // The stop report describes the last completed stop (kNone while the run is
+    // still going), copied under its lock because Stop() may publish concurrently.
+    const Pipeline::Impl::StopReport report = m_pImpl->GetStopReport();
+    metrics.drainComplete = report.drainComplete;
+    metrics.executionSucceeded = report.executionSucceeded;
+    metrics.reason = report.reason;
+    metrics.errorModule = report.errorModule;
+    metrics.errorCode = report.errorCode;
 
     // Modules before their edges: a module records a message as processed only
     // after ProcessBatch() returned, while the message reached its edge from
