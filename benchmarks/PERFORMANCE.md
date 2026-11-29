@@ -4,7 +4,8 @@ The formal record of measurements on the reference desktop (i7-14700KF), in two
 parts:
 
 - **Part I — cross-framework comparison** (NexusFlow / raw / TBB ×2 / Taskflow /
-  ai-pipe), measured 2026-11-26;
+  ai-pipe), measured 2026-11-26, plus a 2026-11-29 follow-up that puts NexusFlow in both
+  queue-full modes (lossless `block` vs real-time `drop-oldest`) on the same two cases;
 - **Part II — NexusFlow's own parameter sweeps** (depth, capacity, batch, payload,
   fan-out/join, external injection, thread pool, `--queue-full`, timing
   attribution), from 2026-11-18 on.
@@ -127,6 +128,62 @@ is what was still in flight when the window's `Stop()` ran.
 | ai-pipe | Windows | 0.054 | 3.3 | 18.42 | 88.80 | 4.78 | 303,482 | 1,319/1,761/1,940 | 17,482,136 | 0 | 7.2 |
 | ai-pipe | WSL2 | 0.105 | 6.3 | 9.52 | 45.71 | 4.81 | 156,214 | 720/918/1,050 | 29,675,773 | 0 | 5.0 |
 
+### Results — NexusFlow's two queue-full modes (2026-11-29)
+
+The NexusFlow rows above are the default `block` policy: nothing is ever dropped. The same
+framework also offers `drop-oldest`, so both cases were re-measured at the current HEAD with
+both policies — same 6-module / 5-edge graph, capacity 64, batch 4, 8 pinned CPUs, one full
+warm-up discarded plus 3 runs (medians), empty 30 s, compute 60 s. The other implementations did
+not change and keep their 2026-11-26 rows.
+
+| case | platform | policy | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs | discarded % | RSS MiB |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| empty | Windows | block | 3.019 | 90.6 | 0.33 | 1.93 | 5.77 | 6,587 | 38/93/137 | 0 | 5.9 |
+| empty | Windows | drop-oldest | 2.742 | 82.3 | 0.36 | 2.15 | 5.91 | 7,362 | 18/49/78 | 2.73 | 5.9 |
+| empty | WSL2 | block | 3.526 | 105.8 | 0.28 | 1.60 | 5.63 | 5,454 | 3/84/163 | 0 | 4.3 |
+| empty | WSL2 | drop-oldest | 3.495 | 104.9 | 0.29 | 1.68 | 5.86 | 5,728 | 4/21/42 | 2.00 | 4.3 |
+| compute | Windows | block | 0.417 | 25.0 | 2.40 | 14.25 | 5.94 | 48,704 | 450/676/708 | 0 | 6.5 |
+| compute | Windows | drop-oldest | 0.397 | 23.8 | 2.52 | 14.93 | 5.93 | 51,020 | 205/374/446 | 65.31 | 6.4 |
+| compute | WSL2 | block | 0.395 | 23.7 | 2.53 | 14.87 | 5.89 | 50,804 | 450/780/1,080 | 0 | 5.0 |
+| compute | WSL2 | drop-oldest | 0.369 | 22.1 | 2.71 | 16.14 | 5.95 | 55,153 | 195/358/458 | 79.55 | 5.0 |
+
+Reading:
+
+1. **The default path did not regress.** The block rows measure 3.019 / 3.526 M fps (empty) and
+   0.417 / 0.395 M fps (compute), against 2.967 / 3.459 and 0.415 / 0.403 on 2026-11-26;
+   CPU/frame is 1.93 / 1.60 and 14.25 / 14.87 against 1.97 / 1.66 and 14.28 / 14.69. Every
+   difference is inside the run-to-run spread, so adding `kDropOldest` did not move `block`.
+2. **Two modes, one framework.** `block` is the stability mode: zero loss, backpressure
+   everywhere, throughput set by the slowest stage. `drop-oldest` is the real-time mode: the head
+   is evicted instead of blocking, average latency roughly halves (42→20, 453→224, 18→8,
+   464→210 µs) and the tail improves 1.6–4.0× — widest on WSL2's empty case (p95 84→21 µs).
+3. **It is paid for in frames, and the bill scales with how CPU-bound the stages are**: 2.0–2.7%
+   on the empty case, but 65.3% (Windows) and 79.6% (WSL2) on compute. In the compute case every
+   stage is saturated, so the unblocked source runs far ahead of the sink and most produced
+   frames are already stale when an edge has room.
+4. **Throughput cost is small** (0.9–9.2%) and **CPU rises slightly** (1.93→2.15, 1.60→1.68,
+   14.25→14.93, 14.87→16.14 µs/frame): the producer no longer idles in a blocked push. The
+   eviction itself is cheap; the discarded frames are the real price.
+5. `discarded %` is the `cov`-row `discarded / pushed`. Every run is `cov` ok, `midDropped` is 0,
+   and module `droppedTotal` stays 0 — evictions are charged to the edge, not the module.
+6. **Cross-session p50 caveat**: WSL2's empty block p50 is 3 µs here but 32 µs on 2026-11-26,
+   while p95/p99 agree (84/163 vs 78/161). WSL2's p50 is the session-sensitive number (§14.6):
+   compare p50 within a session, p95/p99 across sessions.
+
+**Reproduce**
+
+```bash
+# Windows; WSL2 is the same command with the g++-11 binary
+build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
+    --cpus 8 --repeat 3 --workload none --duration 30 --queue-full block --label p1-empty-block
+build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
+    --cpus 8 --repeat 3 --workload none --duration 30 --queue-full drop-oldest \
+    --label p1-empty-drop-oldest
+# compute: add --workload compute --compute-iters 500 --duration 60, same two policies
+```
+
+Raw rows: `comparison/results/part1-nf-2026-11-29-windows.csv` and `...-wsl.csv`.
+
 ### Notes
 
 * CPU/frame on the empty case includes polling: raw `yield`s in a loop,
@@ -134,7 +191,9 @@ is what was still in flight when the window's `Stop()` ran.
 * NexusFlow's `dropped (running)` is zero in all 24 runs (the `cov` rows report
   `midDropped = 0`); `droppedAtStop` is what was still in flight — in queues or
   in a module — when the window's `Stop()` ran, never steady-state loss. The four
-  blocking programs report 0 by construction.
+  blocking programs report 0 by construction. The `drop-oldest` rows of the mode table are a
+  different policy: their losses are edge evictions (`discardedTotal`), not module drops, which
+  is why that table reports `discarded %` instead of `dropped (running)`.
 * ai-pipe drops by design (drop-oldest): 4% of pushes on WSL2, 54% on Windows
   in the empty case, about 60% under load on either platform.
   Throughput still counts only frames that reached the sink.
@@ -902,7 +961,7 @@ build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 16 -
 
 Raw logs: `accept_win.log`, `accept_wsl.log` (local temp directory, not in the repository).
 
-### 15. Queue-full policy: `--queue-full drop` (v1.1 experiment)
+### 15. Queue-full policy: `--queue-full drop` / `drop-oldest`
 
 #### 15.1 What it does
 
@@ -915,6 +974,8 @@ The drop point is not inside the queue but on the module's send path: `Dispatche
 first reads `queue->capacity()/getSize()` and `return`s when full, so the message **never
 enters the queue**. Messages already queued are not evicted (this is the essential difference
 from ai-pipe's DropHead/DropTail: that evicts inside the queue, this refuses before enqueue).
+`drop-oldest` (§15.4) is the opposite variant: it keeps the send path non-blocking and evicts
+the queue head instead.
 
 All-or-nothing is deliberate: if a message entered only some output queues, the join group
 would wait forever for the other half and downstream would hang until `joinTimeoutMs` expires.
@@ -951,6 +1012,73 @@ If this is pursued, the right direction is not "drop more" but ① throttle drop
 tick after a drop instead of spinning), ② push the policy down to **single edges** (allow
 partial delivery on non-join fan-out), or ③ simply rate-limit at the source with
 `--push-mode try`. None of the three is implemented yet.
+
+#### 15.4 Drop-oldest: `--queue-full drop-oldest` (2026-11-29)
+
+`--queue-full drop-oldest` enables `QueueFullPolicy::kDropOldest`, the other way to survive a
+full edge: instead of refusing the incoming frame, the queue **evicts its head** — the oldest
+buffered frame — and puts the new frame at the tail, so downstream always consumes the freshest
+data. The eviction is charged to `EdgeSnapshot::discardedTotal` only; a module's
+`droppedTotal` stays 0, because the frame did reach its output edge and was lost there, not
+refused at the dispatch point. The producer is never blocked: `OutputRoom()` imposes no quota
+under this policy, so the send path is "push and, if full, overwrite the oldest".
+
+A balanced chain at capacity 64 never fills an edge, so the policy is measured on an
+**overload** shape: `linear`, 6 modules / 5 edges, capacity 64, batch 1, 8 pinned CPUs, stage 1
+delayed by 2 ms per frame, source unthrottled, 30 s × 3 runs (medians). Throughput is then
+pinned by the bottleneck for every policy; the informative columns are latency and the
+discarded share.
+
+| platform | policy | delivered/s | p50 | p95 | p99 | discarded % | cores |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows (MSVC) | block | 417 | 317.44 ms | 325.63 ms | 329.73 ms | 0 | 0.10 |
+| Windows (MSVC) | drop-oldest | 414 | 2,544 µs | 2,640 µs | 2,832 µs | 51.6% | 2.03 |
+| WSL2 (g++-11) | block | 474 | 276.48 ms | 280.58 ms | 280.58 ms | 0 | 0.17 |
+| WSL2 (g++-11) | drop-oldest | 474 | 2,224 µs | 2,320 µs | 2,544 µs | 52.8% | 2.11 |
+
+`discarded %` = `cov` row `discarded / pushed`. All four rows are `cov` ok with residual 0;
+every module's `droppedTotal` and `failedTotal` are 0. Read each platform within itself; the
+absolute values are not cross-machine numbers (Part I's rule).
+
+Reading:
+
+1. **Latency falls by two orders of magnitude**: 125× on Windows (p50 317.44 ms → 2.544 ms),
+   124× on WSL2 (276.48 ms → 2.224 ms). Under `block` a frame queues behind ~150 frames at
+   2 ms each; under `drop-oldest` it waits only for the frame currently in the bottleneck.
+2. **Throughput does not move** (417 → 414, 474 → 474): the sink still drains at the bottleneck
+   rate, so the policy changes which frames arrive, not how many.
+3. **CPU pays for it**: 0.10 → 2.03 cores on Windows (20×), 0.17 → 2.11 on WSL2 (12.6×). The
+   producer is no longer blocked and spins through ~6–7 M pushes/s, about half of them
+   evictions. §15.2's `drop` buys liveness with a spinning producer too, but keeps the old
+   frames; `drop-oldest` additionally pays the eviction on every full push.
+4. **The bill is in the data**: about half of all produced frames are discarded (51.6% / 52.8%).
+   That is what this policy is — it trades completeness for freshness, and is only appropriate
+   when the consumer genuinely wants the newest frame (live view, telemetry) and can lose the
+   rest.
+5. **Accounting holds**: WSL2 run 1 gives `popped 98,777,339 + discarded 110,314,620 =
+   pushed 209,091,959`, residual 0 — evictions are never counted as delivered.
+
+Verdict: `block` stays the default. `drop-oldest` is a deliberate choice for
+freshness-over-completeness pipelines, not a drop-in upgrade: it costs a second busy core and
+silently throws away half the input.
+
+**Reproduce**
+
+```bash
+# Windows
+build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
+    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full block \
+    --slow-stage 1 --slow-us 2000 --label overload-block
+build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
+    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
+    --slow-stage 1 --slow-us 2000 --label overload-drop-oldest
+# WSL2 (g++-11 build; same source)
+/tmp/nf-wsl-build-g11/benchmarks/pipeline_benchmark --topology linear --modules 6 --capacity 64 \
+    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
+    --slow-stage 1 --slow-us 2000 --label overload-drop-oldest
+```
+
+Raw rows: `comparison/results/drop-oldest-ab-windows.csv` and `...-wsl.csv`.
 
 ### 16. Attribution case study: two clock reads on the hot path (2026-11-20)
 
