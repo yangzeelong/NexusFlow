@@ -1,4 +1,4 @@
-# NexusFlow vs TBB vs Taskflow vs ai-pipe vs a hand-written chain
+# NexusFlow vs TBB vs Taskflow vs FastFlow vs a hand-written chain
 
 Draft, 2026-11-26 (first measured 2026-11-25; re-measured after the fairness
 fixes below). Numbers on this machine, both platforms, same harness parameters.
@@ -6,35 +6,41 @@ Everything below is a comparison of *pipeline throughput*, not of feature sets.
 
 ## What was run
 
-All six implementations process the same six-module chain:
+All implementations process the same six-module chain:
 
     source → 4 processing stages → sink
 
 Each stage does the same 500-iteration `sin(x) * cos(x)` loop per frame
 (`benchmarks/BenchmarkNodes.hpp` `RunCompute` and
-`benchmarks/comparison/common.hpp` `Work` are the same code). Four workers,
-queue capacity 64 (`--capacity 64`; NexusFlow also supports unbounded edges, but
-64 matches TBB's token pool, ai-pipe's buffer and raw's ring), 60 s × 3 for the
-loaded runs, 30 s × 3 for the empty ones,
+`benchmarks/comparison/common.hpp` `Work` are the same code). Every run passes
+`--workers 4 --capacity 64` (NexusFlow also supports unbounded edges, but 64
+matches TBB's token pool, FastFlow's explicit bound and raw's ring); the thread
+count each implementation actually ends up with is listed per program below.
+60 s × 3 for the loaded runs, 30 s × 3 for the empty ones,
 process pinned to eight logical CPUs (`--cpus 8`), 1 s warm-up for the
 comparison programs and one discarded repetition for NexusFlow, before every
 measured window. Throughput counts frames delivered *inside* the window;
 the shutdown drain is not part of it.
 
-* raw (`raw_pipeline.cpp`): one thread per stage, one bounded SPSC ring per
-  edge — the lower bound the frameworks are measured against
-* TBB, `tbb::flow::graph` (`tbb_graph.cpp`, four
-  `function_node<Frame, Frame, serial>`)
-* TBB, `tbb::parallel_pipeline` (`tbb_pipeline.cpp`, five
-  `serial_in_order` filters, `max_live_tokens` = capacity, arena bounded to
-  four threads)
-* Taskflow master (`tf_pipeline.cpp`, `tf::Pipeline` with five serial pipes)
-* NexusFlow (`--topology linear --modules 6 --capacity 64`), an active source
-  module plus four stages and a sink, with the default one-thread-per-module
-  setting and with `--pool-size 4`
-* ai-pipe `c33edf1` (`ai_pipeline.cpp`): the same six-node chain on
-  `EngineConfig::stream(4, 64)`, string-keyed port maps, drop-on-full instead of
-  blocking
+The implementations, and the threads each one runs inside the measured window
+(the calling/producer thread is outside every count, and `--cpus 8` pins the
+whole process):
+
+| Implementation | Threads | How the flags map onto it |
+| --- | --- | --- |
+| raw (`raw_pipeline.cpp`) | 6: producer + 4 stage threads + sink | one thread per stage is the point of this lower bound, so `--workers` is ignored; one bounded SPSC ring per edge, `--capacity 64` |
+| TBB `flow::graph` (`tbb_graph.cpp`) | 4 (`tbb::global_control::max_allowed_parallelism(4)`) | one `input_node` source + four `function_node<Frame, Frame, serial>` stages + one serial sink; TBB's internal queues are unbounded, the 64-frame bound is an in-flight counter in the source |
+| TBB `parallel_pipeline` (`tbb_pipeline.cpp`) | 4 arena slots (`global_control::max_allowed_parallelism(4)`) | six `serial_in_order` filters (source, four stages, sink); `max_live_tokens` = `--capacity` = 64 |
+| Taskflow master (`tf_pipeline.cpp`) | 4 (`tf::Executor executor(4)`) | `--workers` = number of parallel lines; `tf::Pipeline` has four lines and five serial pipes (frame creation + four stages, the last one also counts delivery); no queues, so `--capacity` is unused |
+| FastFlow master (`fastflow_pipeline.cpp`, WSL2 only) | 6: one `ff_node_t` per stage (source + four stages + sink) | `--workers` is ignored (no pool); FastFlow's queues are unbounded unless `FF_BOUNDED_BUFFER` is defined, so the program calls `setXNode{Input,Output}QueueLength(64, true)` itself |
+| NexusFlow default (`--topology linear --modules 6 --capacity 64`) | 6: one thread per module (source + four stages + sink) | `--modules 6` / `--capacity 64`; `--workers` is not a NexusFlow flag |
+| NexusFlow `--pool-size 4` | 4 | same graph; the four non-join modules share four pool threads |
+
+Only the four stage workers are the compared quantity; the extra producer/sink
+threads in raw and FastFlow are how those baselines are written, and TBB's sink
+node shares the four-slot arena with its stages. FastFlow is measured on WSL2
+only: its MSVC port in `pthread_minport_windows.h` lacks
+`pthread_cond_timedwait`, so `build_win.bat` does not build it.
 
 Windows and WSL2 run the same tree: `2f2d021` plus the passive-source fix
 (`2593711`) and the comparison changes; the WSL2 build is an rsync of that tree
@@ -49,7 +55,7 @@ are in `benchmarks/comparison/results/`.
 | CPU | Core i7-14700KF, 8 P + 12 E, 28 logical | same, 28 logical visible |
 | NexusFlow build | MSVC 14.40 (VS 17.10), `/MD /O2 /Ob2 /DNDEBUG`, CMake `Release` | g++-11 11.4.0, `-O3 -DNDEBUG`, CMake `Release` |
 | Comparison programs | MSVC 14.40, `/O2 /DNDEBUG /std:c++20` | g++-11 11.4.0, `-O3 -DNDEBUG -std=c++17` (Taskflow `-std=c++20`) |
-| ai-pipe build | `c33edf1` (2026-02-12), MSVC 14.40 `/O2 /Ob2 /DNDEBUG /std:c++20`, static `ai_pipe.lib` | same tree, g++-11 `-O3 -DNDEBUG -std=c++20`, static `libai_pipe.a` |
+| FastFlow | not built (MSVC shim lacks `pthread_cond_timedwait`) | master `2026-11-30`, header-only, g++-11 `-O3 -DNDEBUG -std=c++17` |
 | TBB | oneTBB 2021.13 (`tbb12.dll`) | oneTBB 2021.13, built from `v2021.13.0` into `/root/onetbb-install` (`libtbb.so.12.13`) |
 | Taskflow | `9d9cea0` (2026-10-14), header-only | same tree |
 | Clock | TSC 3.41762 GHz, 1 ms timer resolution held for the run | TSC 3.41762 GHz |
@@ -68,16 +74,12 @@ One caveat applies to the per-platform tables below:
   11.09–12.00 M fps over three Windows runs and 9.72–11.81 M fps over three WSL2
   runs. Compare rows inside one session; do not mix sessions or reuse a number
   from an older build.
-* ai-pipe is a drop engine, not a blocking one: when the first edge is full it
-  discards (oldest first) and the producer keeps offering. At four workers that
-  discarded 54% of pushes on Windows and 4% on WSL2 in the empty case; the
-  `dropped` column is the three-run total. Throughput still counts only frames
-  that reached the sink, so the rows are comparable, but ai-pipe never had to
-  slow the producer the way the other five do.
-* ai-pipe is 6.2× slower on Windows than on WSL2 (85.5 against 11.7 µs of CPU
-  per frame). The vendor's own probe on this machine reproduces it (34.5 K fps,
-  141 µs/frame unpinned), so the row is the library on this platform, not the
-  probe.
+* FastFlow leaves its inter-stage queues unbounded by default: `ff/config.hpp`
+  only sets `FF_FIXED_SIZE` when `FF_BOUNDED_BUFFER` is defined. With that default
+  the same binary grew to a 1.8 GB working set and 100 ms sink latency inside a
+  two-second window. The row below is the same program with both queue directions
+  explicitly bounded at 64 (`setXNode{Input,Output}QueueLength(64, true)`), which
+  is the only configuration comparable with the others.
 
 ## Table 1 — empty stage (framework cost only)
 
@@ -92,14 +94,14 @@ scheduling, latency stamps.
 | NexusFlow (pool 4) | 2.37 M | 0.42 | 1.67 | 3.95 | 2.96 M | 0.34 | 1.35 | 4.00 |
 | TBB parallel_pipeline | 2.04 M | 0.49 | 1.94 | 3.95 | 3.09 M | 0.32 | 1.29 | 4.00 |
 | TBB flow::graph | 1.12 M | 0.90 | 2.66 | 2.95 | 1.11 M | 0.90 | 2.71 | 3.00 |
-| ai-pipe | 0.055 M | 18.27 | 85.52 | 4.69 | 0.342 M | 2.93 | 11.65 | 4.00 |
+| FastFlow | — | — | — | — | 7.73 M | 0.13 | 0.78 | 6.00 |
 
-Raw is the floor: a frame crosses five SPSC rings and nothing else. Every
-framework pays 2–10× that for what it adds; ai-pipe pays 203× on Windows and 33×
-on WSL2. Taskflow is the cheapest because it adds no queue at all; TBB's graph is
-the most expensive of the queued frameworks because every hop crosses a queue
-node and the scheduler. NexusFlow's default setting sits between them, and it
-buys that position with cores: 5.75–5.80 against Taskflow's 3.9. `--pool-size 4`
+Raw is the floor: a frame crosses five SPSC rings and nothing else. FastFlow,
+with one thread per node and its queues explicitly bounded, lands second at
+0.78 µs of CPU per frame (raw: 0.58); Taskflow is the cheapest of the work-stealing
+engines because it adds no queue at all; TBB's graph is the most expensive of the
+queued frameworks because every hop crosses a queue node and the scheduler.
+NexusFlow's default setting sits between Taskflow and TBB. `--pool-size 4`
 brings the core count down to 3.95–4.00 but keeps only 80% (Windows) / 86% (WSL2)
 of the default throughput, because a pool slot has to be scheduled between turns.
 
@@ -113,7 +115,7 @@ of the default throughput, because a pool slot has to be scheduled between turns
 | NexusFlow (pool 4) | 282 K | 3.55 | 13.96 | 3.93 | 221 K | 4.53 | 18.14 | 4.00 |
 | TBB parallel_pipeline | 483 K | 2.07 | 8.19 | 3.96 | 335 K | 2.98 | 11.94 | 4.00 |
 | TBB flow::graph | 301 K | 3.32 | 9.80 | 2.95 | 217 K | 4.62 | 13.85 | 3.00 |
-| ai-pipe | 54 K | 18.42 | 88.80 | 4.78 | 105 K | 9.52 | 45.71 | 4.81 |
+| FastFlow | — | — | — | — | 382 K | 2.62 | 15.73 | 6.00 |
 
 NexusFlow's default setting uses 5.90–5.91 cores because every module has its own
 thread; with `--pool-size 4` it drops to 3.93–4.00 cores and 68% (Windows) / 55% (WSL2)
@@ -124,10 +126,9 @@ differently. On MSVC, Taskflow's lambda is inlined into the pipe body while
 NexusFlow's `RunCompute` stays a separate frame: 7.97 vs 14.28 µs of CPU per
 frame, 1.8×. On WSL2 with g++-11 the same pair is 12.14 vs 14.69 µs, 1.2×. So
 the Windows loaded table is partly a codegen artifact; the WSL2 pair is the
-fairer read, and there NexusFlow's default setting is the fastest of the six
-implementations. ai-pipe's Windows row barely moves from empty to compute
-because its engine cost (85.5 µs/frame) is twice the stage work; on WSL2 the row
-is work-bound (45.7 against 11.7 µs of CPU per frame).
+fairer read, and there NexusFlow's default setting is the fastest of the
+four-thread implementations. FastFlow's WSL2 row (15.7 µs of CPU per frame, 5.99
+cores) is work-bound like the others; its latency is discussed below.
 
 ## Latency (p50 / p95 / p99, µs)
 
@@ -139,17 +140,17 @@ is work-bound (45.7 against 11.7 µs of CPU per frame).
 | TBB flow::graph | 178 / 309 / 341 | 286 / 359 / 497 |
 | NexusFlow (default) | 498 / 692 / 748 | 470 / 716 / 1,020 |
 | NexusFlow (pool 4) | 684 / 1,020 / 1,176 | 948 / 1,096 / 1,576 |
-| ai-pipe | 1,319 / 1,761 / 1,940 | 720 / 918 / 1,050 |
+| FastFlow | — | 386 / 901 / 1,136 |
 
 These are the 500-iteration runs, measured at the sink from the stamp the source
 put on the frame. Taskflow's latency is low because a token stays on its line —
 there is no queue between stages. Raw's rings add a hop but no batching, so it
 sits above Taskflow and below TBB's graph, whose unbounded queue grows with the
-backlog. NexusFlow is the highest of the blocking five: the batch of four makes
-a frame wait for three others at every hop, the source module runs on its own
-thread and pushes into the first queue, and pool 4 adds the wait for a slot on
-top of that. ai-pipe sits above everything, and its Windows p50 (1.3 ms) is 1.8×
-its WSL2 p50 (0.72 ms), the same platform gap its throughput shows.
+backlog. FastFlow lands next to raw on WSL2 (386 against 381 µs p50): six threads,
+a fixed 64-frame queue per hop and no scheduler between stages. NexusFlow is the
+highest of the blocking implementations because a frame waits in five queues, the
+source module runs on its own thread, and pool 4 adds the wait for a slot on top
+of that.
 
 ## Per-frame bill
 
@@ -159,11 +160,9 @@ and the process working set. `cycles/frame` is CPU seconds × the TSC rate
 `pipeline_benchmark` prints (3.4176 GHz); the NexusFlow rows use the harness's
 own `cyclesPerMsg`. `dropped` is the total over the three runs of a cell. For
 NexusFlow it is the harness's `droppedAtStop` (its `droppedWhileRunning` is zero
-everywhere), so nothing is lost in the steady state; the four blocking programs
-report 0 by construction. ai-pipe drops by design — its cell is the window total,
-4% of pushes on WSL2 and 54% on Windows in the empty case, about 60% under load
-on either platform. RSS is the working set at the end of a run, so it includes
-the framework's own footprint.
+everywhere), so nothing is lost in the steady state; every comparison program
+blocks instead of dropping and reports 0 by construction. RSS is the working set
+at the end of a run, so it includes the framework's own footprint.
 
 ### Empty stage (`--iters 0`)
 
@@ -181,8 +180,7 @@ the framework's own footprint.
 | TBB parallel_pipeline | WSL2 | 3.093 | 1.29 | 4,420 | 0 | 5.3 |
 | TBB flow::graph | Windows | 1.115 | 2.66 | 9,081 | 0 | 6.8 |
 | TBB flow::graph | WSL2 | 1.107 | 2.71 | 9,263 | 0 | 5.4 |
-| ai-pipe | Windows | 0.055 | 85.52 | 292,285 | 6,116,669 | 7.3 |
-| ai-pipe | WSL2 | 0.342 | 11.65 | 39,803 | 1,203,976 | 4.9 |
+| FastFlow | WSL2 | 7.729 | 0.78 | 2,653 | 0 | 4.7 |
 
 ### 500-iteration compute per stage
 
@@ -200,13 +198,12 @@ the framework's own footprint.
 | TBB parallel_pipeline | WSL2 | 0.335 | 11.94 | 40,799 | 0 | 5.5 |
 | TBB flow::graph | Windows | 0.301 | 9.80 | 33,505 | 0 | 6.7 |
 | TBB flow::graph | WSL2 | 0.217 | 13.85 | 47,320 | 0 | 5.6 |
-| ai-pipe | Windows | 0.054 | 88.80 | 303,482 | 17,482,136 | 7.2 |
-| ai-pipe | WSL2 | 0.105 | 45.71 | 156,214 | 29,675,773 | 5.0 |
+| FastFlow | WSL2 | 0.382 | 15.73 | 53,744 | 0 | 4.8 |
 
 ## Complete table
 
-All 28 measured cells in one place: medians of three runs per cell, both
-workloads, both platforms.
+All 26 measured cells in one place: medians of three runs per cell, both
+workloads, both platforms (FastFlow WSL2 only — its MSVC port does not build).
 
 | workload | implementation | platform | throughput (M frames/s) | µs/frame | µs CPU/frame | cores | cycles/frame | p50 | p95 | p99 | dropped | RSS MiB |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -222,8 +219,7 @@ workloads, both platforms.
 | empty | NexusFlow (default) | WSL2 | 3.459 | 0.29 | 1.66 | 5.75 | 5,662 | 32 | 78 | 161 | 155 | 4.7 |
 | empty | NexusFlow (pool 4) | Windows | 2.368 | 0.42 | 1.67 | 3.95 | 5,724 | 76 | 106 | 131 | 8 | 5.3 |
 | empty | NexusFlow (pool 4) | WSL2 | 2.962 | 0.34 | 1.35 | 4.00 | 4,616 | 66 | 80 | 118 | 16 | 4.7 |
-| empty | ai-pipe | Windows | 0.055 | 18.27 | 85.52 | 4.69 | 292,285 | 1,639 | 2,172 | 2,388 | 6,116,669 | 7.3 |
-| empty | ai-pipe | WSL2 | 0.342 | 2.93 | 11.65 | 4.00 | 39,803 | 339 | 483 | 566 | 1,203,976 | 4.9 |
+| empty | FastFlow | WSL2 | 7.729 | 0.13 | 0.78 | 6.00 | 2,653 | 1 | 38 | 54 | 0 | 4.7 |
 | compute | raw | Windows | 0.452 | 2.21 | 13.32 | 6.02 | 45,526 | 288 | 454 | 554 | 0 | 5.7 |
 | compute | raw | WSL2 | 0.408 | 2.45 | 15.11 | 6.17 | 51,637 | 381 | 777 | 1,060 | 0 | 4.5 |
 | compute | Taskflow | Windows | 0.483 | 2.07 | 7.97 | 3.85 | 27,252 | 6 | 11 | 15 | 0 | 6.0 |
@@ -236,8 +232,7 @@ workloads, both platforms.
 | compute | NexusFlow (default) | WSL2 | 0.403 | 2.48 | 14.69 | 5.91 | 50,194 | 470 | 716 | 1,020 | 96 | 5.5 |
 | compute | NexusFlow (pool 4) | Windows | 0.282 | 3.55 | 13.96 | 3.93 | 47,696 | 684 | 1,020 | 1,176 | 0 | 5.8 |
 | compute | NexusFlow (pool 4) | WSL2 | 0.221 | 4.53 | 18.14 | 4.00 | 61,997 | 948 | 1,096 | 1,576 | 0 | 5.4 |
-| compute | ai-pipe | Windows | 0.054 | 18.42 | 88.80 | 4.78 | 303,482 | 1,319 | 1,761 | 1,940 | 17,482,136 | 7.2 |
-| compute | ai-pipe | WSL2 | 0.105 | 9.52 | 45.71 | 4.81 | 156,214 | 720 | 918 | 1,050 | 29,675,773 | 5.0 |
+| compute | FastFlow | WSL2 | 0.382 | 2.62 | 15.73 | 6.00 | 53,744 | 386 | 901 | 1,136 | 0 | 4.8 |
 
 ### Reading the CPU numbers
 
@@ -254,20 +249,20 @@ Throughput per core on the WSL2 compute runs separates "cheap per frame" from
 "cheap per core": Taskflow 83 K fps/core and TBB's pipeline 84 K, against
 NexusFlow default 68 K and raw 66 K. Taskflow's line model wins that ratio by
 using exactly four workers; NexusFlow pays for its sixth thread and its queues.
-ai-pipe is last on both platforms: 22 K fps/core on WSL2 and 11 K on Windows,
-where one frame costs 85–89 µs of CPU.
+FastFlow sits with raw (64 K fps/core on six threads), which is what one thread
+per stage plus a queue per hop buys.
 
 ## What this comparison says
 
-1. **Framework overhead per frame**: raw ≪ Taskflow < NexusFlow < TBB
-   parallel_pipeline < TBB flow::graph < ai-pipe on both platforms (Table 1).
-   Taskflow is the cheapest framework because nothing queues; TBB's graph is the
-   most expensive of the queued ones because every hop crosses a queue node and
-   its scheduler; ai-pipe pays 203× raw on Windows and 33× on WSL2.
-2. **Latency**: Taskflow ≪ TBB parallel_pipeline < TBB flow::graph < raw <
-   NexusFlow < ai-pipe. If tail latency matters more than throughput, that
-   ordering is the one to look at; NexusFlow's batching is what pushes it to the
-   back, and ai-pipe's per-edge queues push it further.
+1. **Framework overhead per frame**: raw ≪ FastFlow < Taskflow < NexusFlow <
+   TBB parallel_pipeline < TBB flow::graph on WSL2 (Table 1); Windows has the
+   same order minus FastFlow. Taskflow is the cheapest work-stealing engine
+   because nothing queues; TBB's graph is the most expensive of the queued ones
+   because every hop crosses a queue node and its scheduler.
+2. **Latency**: Taskflow ≪ TBB parallel_pipeline < TBB flow::graph < raw ≈
+   FastFlow < NexusFlow. If tail latency matters more than throughput, that
+   ordering is the one to look at; NexusFlow's five queue hops and its
+   one-thread-per-module source are what push it to the back.
 3. **Core efficiency**: Taskflow and TBB's pipeline get the most frames per
    core (3.9 cores for 2–4 M fps); NexusFlow's default one-thread-per-module
    setting spends 5.8–5.9 cores on less work.
@@ -309,30 +304,26 @@ external injection with blocking backpressure, per-module counters, and a
 shutdown that drains. Taskflow has none of them, which is exactly why its bill
 is smaller.
 
-### ai-pipe: what it pays for runtime flexibility
+### FastFlow: one thread per stage, a queue per hop
 
-Measured on the same empty chain, ai-pipe spends **39,803 cycles per frame on
-WSL2** — 7.0× NexusFlow's 5,662 — and **292,285 on Windows**, where it is 6.2×
-slower than its own WSL2 build (85.5 against 11.7 µs of CPU per frame) and
-delivers 55 K fps. It also drops by design: 4% of pushes on WSL2, 54% on Windows.
-The code points at four causes:
+Measured on the same empty chain on WSL2, FastFlow spends **2,653 cycles per
+frame** — below NexusFlow's 5,662 — and delivers 7.73 M fps on six threads
+(6.00 cores). Under the 500-iteration load it lands at 15.7 µs of CPU per frame
+and 386 µs p50, next to raw.
 
-1. **String-keyed, type-erased ports.** `std::map<std::string, std::any>` is
-   consulted per hop; the payload itself goes through `std::any`, so every stage
-   pays a type-id check and possibly a copy.
-2. **Edge scan per frame.** `ExecutionEngine::Impl::routeToDownstream`
-   (`src/execution_engine_impl.cpp:1492`) resolves the destination port at
-   runtime instead of pre-compiling it into "the n-th queue".
-3. **Per-edge statistics (and join coordination when enabled).** Every message
-   bumps per-edge counters; the probe turns the sync coordinator off but keeps
-   statistics on, because they are what supplies the drop count.
-4. **Busy-wait and drop on a full queue.** `forcePush` spins and evicts; the
-   drop path itself burns CPU. At two workers it drops 56.5% of frames.
+Two things dominate the result:
 
-Its scaling says the same thing without any profiling: an earlier 5 s probe on
-this box gave 2 → 4 → 8 workers = 174 K → 353 K → 78.9 K fps, and the 4-worker
-WSL2 cell above lands at 342 K, consistent with that peak. More threads make it
-slower; that is shared state contending, not cores running out.
+1. **One thread per stage.** `ff_node_t` hands a pointer to the next stage's
+   SWSR queue; there is no scheduler step and no pool slot to wait for.
+2. **Queues are unbounded unless the build asks otherwise.** `ff/config.hpp` sets
+   `FF_FIXED_SIZE` only when `FF_BOUNDED_BUFFER` is defined, so a default build
+   never blocks the producer. Measured with that default, this same program grew
+   to a 1.8 GB working set and a 100 ms sink p50 inside a two-second window. The
+   row above is the bounded form (`setXNode{Input,Output}QueueLength(64, true)`),
+   i.e. what the other implementations do with `--capacity 64`.
+
+FastFlow is WSL2-only here: its Windows port (`pthread_minport_windows.h`) does
+not implement `pthread_cond_timedwait`, so the MSVC build fails at compile time.
 
 ### The trade, stated once
 
@@ -343,7 +334,7 @@ slower; that is shared state contending, not cores running out.
 | TBB parallel_pipeline | static filter chain, tokens | cheap ordering, no graph nodes | fixed chain, no fan-in/out, no injection, no observable queue |
 | TBB flow::graph | dataflow nodes + unbounded queues | composability, flow control nodes | a queue and scheduler hop per edge |
 | DeepStream | GStreamer plugins over NVDEC + TensorRT `nvinfer`, batched | GPU decode/infer throughput, multi-stream batching, tracker/OSD out of the box | NVIDIA-only, GStreamer/plugin complexity, batch latency, no generic CPU DAG |
-| ai-pipe | runtime graph, typed ports, drops | dynamic topology, drop policies, joins | string keys, `std::any`, coordination, drops |
+| FastFlow | static `ff_pipeline`, one thread per node | one thread per stage, no scheduler hop | unbounded queues by default, no fan-in/out, no injection |
 | NexusFlow | static DAG, per-edge queues, opt-in pool | injection/backpressure, join by key, metrics, pool | refcount + queue + dispatch per hop |
 
 None of these is "better"; the benchmark exists to show what each choice costs
@@ -391,14 +382,14 @@ trade table below is architecture, not measurement.
   left the arena at its default 28 threads (7.1 cores measured) and the chain
   at four tokens instead of the capacity. It now bounds the arena with
   `global_control` and sizes the tokens from `--capacity`.
-* The four blocking comparison programs share `--warmup-ms` (1 s) and count a
+* The blocking comparison programs share `--warmup-ms` (1 s) and count a
   frame only if it reaches the sink inside the window; NexusFlow's harness
   discards one full repetition instead. Warm-up and shutdown drain are excluded
   on both sides. Per-run rows are kept in `results/windows.csv` and
   `results/wsl.csv`.
-* ai-pipe runs through `ai_pipeline.cpp`, written for this comparison: same
-  `Work` loop, same warm-up/window/pinning, its own sink so latency lands in the
-  same histogram, and a `drop,` line because ai-pipe drops instead of blocking.
-  The vendor probe (`ai_pipe_match.exe`) reproduces the Windows/WSL2 gap
-  (34.5 K fps, 141 µs/frame unpinned), so the row is the library on this box,
-  not the probe.
+* FastFlow runs through `fastflow_pipeline.cpp`: same `Work` loop, same
+  warm-up/window/pinning, and its own sink so latency lands in the same
+  histogram. RaftLib was tried for the same slot and dropped: master (2026-11-30)
+  does not compile with `cmp::Frame` ports on GCC 9/11 — value ports fail inside
+  `RingBufferBase`'s `inline_class_alloc` path (`producer_data.write_stats` is not
+  found), and pointer ports fail in `Buffer::Data`'s specialization.

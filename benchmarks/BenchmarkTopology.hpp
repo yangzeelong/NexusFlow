@@ -87,12 +87,11 @@ inline std::shared_ptr<nexusflow::Module> MakeStageModule(const std::string& nam
  * the topology whose per-stage cost a thread model has to beat. Intermediate
  * stages run `workload`, which is a pass-through when `workload.empty()`.
  *
- * `batchSize` > 0 sets the worker's `maxBatchSize` on every module but the source
- * (a source has no input queue, so a batch means nothing there). The raw baseline
- * has no batching, so a comparison against it must use `batchSize == 1`.
+ * There is no batching knob: the framework processes one message per Process()
+ * call, and the raw baseline hands over one message at a time.
  */
 inline BuiltTopology BuildLinear(const TopologyShape& shape, std::size_t capacity, PayloadSpec spec,
-                                 bool freshPayload, int batchSize = 0, bool measureLatency = true,
+                                 bool freshPayload, bool measureLatency = true,
                                  const WorkloadSpec& workload = WorkloadSpec{}, int slowStage = -1,
                                  int slowUs = 0) {
     BuiltTopology built;
@@ -126,15 +125,6 @@ inline BuiltTopology BuildLinear(const TopologyShape& shape, std::size_t capacit
     built.modules.push_back(built.sink);
     builder.Connect(previous, "sink");
 
-    if (batchSize > 0) {
-        nexusflow::Config config;
-        config.Add<int>("maxBatchSize", batchSize);
-        for (int i = 0; i < shape.modules - 2; ++i) {
-            builder.SetModuleConfig("stage_" + std::to_string(i), config);
-        }
-        builder.SetModuleConfig("sink", config);
-    }
-
     built.pipeline = builder.Build(static_cast<int>(capacity));
     return built;
 }
@@ -151,7 +141,7 @@ inline BuiltTopology BuildLinear(const TopologyShape& shape, std::size_t capacit
  * groups stay half-complete long enough for the sink's cache to grow.
  */
 inline BuiltTopology BuildDiamond(const TopologyShape& shape, std::size_t capacity, PayloadSpec spec,
-                                  bool freshPayload, bool syncInputs, int batchSize = 0, bool measureLatency = true,
+                                  bool freshPayload, bool syncInputs, bool measureLatency = true,
                                   const WorkloadSpec& workload = WorkloadSpec{}, int stragglerUs = 0) {
     BuiltTopology built;
     built.shape = shape;
@@ -180,23 +170,11 @@ inline BuiltTopology BuildDiamond(const TopologyShape& shape, std::size_t capaci
     builder.AddModule(built.sink);
     built.modules.push_back(built.sink);
 
-    if (batchSize > 0) {
-        nexusflow::Config branchConfig;
-        branchConfig.Add<int>("maxBatchSize", batchSize);
-        for (int i = 0; i < shape.branches; ++i) {
-            builder.SetModuleConfig("branch_" + std::to_string(i), branchConfig);
-        }
-    }
-    if (batchSize > 0 || syncInputs) {
+    if (syncInputs) {
         // Only the sink may join: a branch has one input, so `syncInputs` there
         // would turn it into a join worker waiting for inputs that never come.
         nexusflow::Config sinkConfig;
-        if (batchSize > 0) {
-            sinkConfig.Add<int>("maxBatchSize", batchSize);
-        }
-        if (syncInputs) {
-            sinkConfig.Add<bool>("syncInputs", true);
-        }
+        sinkConfig.Add<bool>("syncInputs", true);
         builder.SetModuleConfig("sink", sinkConfig);
     }
 
@@ -212,7 +190,7 @@ inline BuiltTopology BuildDiamond(const TopologyShape& shape, std::size_t capaci
  * does the injection path cost, and what does back-pressure do to the producer"
  * instead of "how fast can a source loop broadcast".
  */
-inline BuiltTopology BuildInjection(int modules, std::size_t capacity, int batchSize, bool measureLatency,
+inline BuiltTopology BuildInjection(int modules, std::size_t capacity, bool measureLatency,
                                     const WorkloadSpec& workload = WorkloadSpec{}) {
     BuiltTopology built;
     const int stages = modules < 2 ? 2 : modules;
@@ -240,15 +218,6 @@ inline BuiltTopology BuildInjection(int modules, std::size_t capacity, int batch
     builder.AddModule(built.sink);
     built.modules.push_back(built.sink);
     builder.Connect(previous, "sink");
-
-    if (batchSize > 0) {
-        nexusflow::Config config;
-        config.Add<int>("maxBatchSize", batchSize);
-        for (int i = 0; i < stages - 2; ++i) {
-            builder.SetModuleConfig("stage_" + std::to_string(i), config);
-        }
-        builder.SetModuleConfig("sink", config);
-    }
 
     built.pipeline = builder.Build(static_cast<int>(capacity));
     return built;

@@ -63,10 +63,6 @@ struct Options {
     int capacity = 0;     // 0 = derive from payload
     int durationSeconds = 10;
     int repeat = 3;
-    /// Worker `maxBatchSize` on every module but the source. The raw baseline has
-    /// no batching, so a like-for-like comparison is `--batch 1`.
-    int batch = 4;
-    bool batchSpecified = false;
     /// A config whose throughput spread across repetitions is wider than this is
     /// flagged UNSTABLE; HARNESS.md rule 2 says such a number may not be read.
     double maxSpreadPercent = 10.0;
@@ -123,9 +119,10 @@ bool IsRawBaseline(const Options& options) { return options.baseline != "framewo
 
 const char* BaselineName(const Options& options) { return options.baseline.c_str(); }
 
-/// The batch size the run actually uses. A raw baseline hands one message over at
-/// a time, so 0 means "no batching" in its rows.
-int EffectiveBatch(const Options& options) { return IsRawBaseline(options) ? 0 : options.batch; }
+/// The batch size the run actually uses. The framework no longer batches, so a
+/// framework row is always 1; a raw baseline hands one message over at a time and
+/// records 0 ("no batching").
+int EffectiveBatch(const Options& options) { return IsRawBaseline(options) ? 0 : 1; }
 
 bool StartsWith(const std::string& text, const std::string& prefix) {
     return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
@@ -303,9 +300,6 @@ Options ParseOptions(int argc, char* argv[]) {
                 std::exit(1);
             }
             options.baseline = value;
-        } else if (TakeValue(arg, "--batch", argc, argv, i, value)) {
-            options.batch = NumberOrExit("--batch", value);
-            options.batchSpecified = true;
         } else if (TakeValue(arg, "--observe", argc, argv, i, value)) {
             if (value != "full" && value != "none") {
                 std::cerr << "unknown --observe '" << value << "': expected full or none\n";
@@ -395,7 +389,7 @@ Options ParseOptions(int argc, char* argv[]) {
         } else if (arg == "--help" || arg == "-h") {
             std::cout
                 << "usage: pipeline_benchmark [--topology diamond|linear|inject] [--baseline framework|raw|raw-alloc|raw-message]\n"
-                   "       [--modules N] [--branches N] [--capacity N] [--batch N] [--duration S] [--repeat R]\n"
+                   "       [--modules N] [--branches N] [--capacity N] [--duration S] [--repeat R]\n"
                    "       [--payload none|1080p-rgb|1080p-yuv420|2k-rgb|2k-yuv420] [--payload-fresh]\n"
                    "       [--workload none|delay|compute|memory] [--delay-us N] [--compute-iters N] [--memory-bytes N]\n"
                    "       [--cpus N] [--pool-size N] [--pool-map contiguous|round-robin]\n"
@@ -735,11 +729,11 @@ Sample RunOnce(const Options& options, const TopologyShape& shape, const Payload
     const bool injection = options.topology == "inject";
     BuiltTopology built =
         injection
-            ? BuildInjection(options.modules, capacity, options.batch, options.observe, options.workload)
+            ? BuildInjection(options.modules, capacity, options.observe, options.workload)
             : (shape.IsLinear()
-                   ? BuildLinear(shape, capacity, spec, options.freshPayload, options.batch, options.observe,
+                   ? BuildLinear(shape, capacity, spec, options.freshPayload, options.observe,
                                  options.workload, options.slowStage, options.slowUs)
-                   : BuildDiamond(shape, capacity, spec, options.freshPayload, options.syncInputs, options.batch,
+                   : BuildDiamond(shape, capacity, spec, options.freshPayload, options.syncInputs,
                                   options.observe, options.workload, options.stragglerUs));
     if (built.pipeline == nullptr) {
         std::cerr << "failed to build the " << options.topology << " topology\n";
@@ -1004,14 +998,6 @@ int main(int argc, char* argv[]) {
         std::cerr << "--capacity " << options.capacity << ": omit it to derive the depth from the payload\n";
         return 1;
     }
-    if (options.batch < 1) {
-        std::cerr << "--batch " << options.batch << ": a batch has at least 1 message\n";
-        return 1;
-    }
-    if (IsRawBaseline(options) && options.batchSpecified) {
-        std::cerr << "--baseline " << options.baseline << " hands over one message at a time: drop --batch\n";
-        return 1;
-    }
     if (IsRawBaseline(options) && options.syncInputs) {
         std::cerr << "--baseline " << options.baseline << " has no join path: drop --sync-inputs\n";
         return 1;
@@ -1051,10 +1037,9 @@ int main(int argc, char* argv[]) {
     std::cout << "  sync_inputs=" << (options.syncInputs ? "yes" : "no") << "\n";
     std::cout << "baseline: " << options.baseline;
     if (IsRawBaseline(options)) {
-        std::cout << " (std::thread + SpscQueue)  batch=none  observe=" << (options.observe ? "full" : "none") << "\n";
-    } else {
-        std::cout << "  batch=" << options.batch << "  observe=" << (options.observe ? "full" : "none") << "\n";
+        std::cout << " (std::thread + SpscQueue)";
     }
+    std::cout << "  observe=" << (options.observe ? "full" : "none") << "\n";
     if (injection) {
         std::cout << "injection: " << options.pushMode << " push from the main thread\n";
     }
