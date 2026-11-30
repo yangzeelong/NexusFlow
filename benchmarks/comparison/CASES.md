@@ -20,6 +20,7 @@ not the case anywhere today.
 | Warm-up | 1 s per run (`--warmup-ms 1000`; NexusFlow: one discarded repetition) |
 | Measured window | 30 s for the `--iters 0` cases (C1–C4), 60 s for the loaded ones (C5–C8) |
 | Repetitions | 3, median reported |
+| Machine state | idle: raw's six threads spin on the pinned cores, so a co-scheduled process costs it throughput (its C1 spread is ~19%, the other rows 1–7%) |
 | Toolchain | WSL2, g++-11 `-O3 -DNDEBUG` (FastFlow only builds there) |
 | NexusFlow side | `build/benchmarks/pipeline_benchmark`, same duration + `--repeat 3` |
 

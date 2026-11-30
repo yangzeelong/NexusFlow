@@ -266,6 +266,12 @@ that cost move when the shape changes". Definitions and the exact commands are i
 cell, medians below). Every cell is a measurement; a cell that cannot be run is
 `—`, never a zero and never an extrapolation.
 
+Run-to-run spread over the three runs is small for most cells (C6 0.7–2.0%,
+C3 0.7–4.7%, C7 0% by construction) but not for C1's raw row: 10.08–12.36 M
+frames/s, 18.7% around the median. raw's six threads spin on the pinned cores,
+so anything co-scheduled on those cores costs it throughput; read that row as a
+range, not a point. The other C1 rows are 0.9–7.3%.
+
 ### C1 — chain depth (`--iters 0`, 30 s)
 
 M frames/s:
