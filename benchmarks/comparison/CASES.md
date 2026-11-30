@@ -69,11 +69,11 @@ RSS as whole-process resident memory (end and peak).
 
 | Case | raw | tbb-flow | tbb-pipeline | taskflow | fastflow | NexusFlow |
 | --- | --- | --- | --- | --- | --- | --- |
-| C1 stage depth | ✓ | ✓ | ✓ (2/4/8/16) | ✓ (2/4/8/16) | ✓ | ✓ |
+| C1 stage depth | ✓ | ✓ | ✓ (2/4/8/16) | ✓ (2/4/8/16) | ✓ (8/16 pinned: see note) | ✓ |
 | C2 one slow stage | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | C3 video payload | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (needs `--payload-fresh`) |
 | C4 fan-out diamond | ✓ | — | — | — | — | ✓ (`--sync-inputs`) |
-| C5 worker count | — | ✓ | ✓ | ✓ | — | ✓ (`--pool-size`) |
+| C5 worker count | — | ✓ (4/8) | ✓ | ✓ | — | ✓ (`--pool-size`) |
 | C6 queue capacity | ✓ | ✓ | ✓ | — | ✓ | ✓ |
 | C7 fixed rate | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | C8 burst | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -87,6 +87,15 @@ Why the gaps exist:
   (`--topology diamond --sync-inputs`) are the two implementations of C4.
 - **raw / fastflow, C5.** One thread per stage; `--workers` is accepted but
   ignored, so there is no row to report.
+- **tbb-flow, C5 at 1–2 workers.** `—`, not 0: with at most two arena slots the
+  graph does not advance at all (60 s window, 0 frames delivered, ≈0.1 s CPU).
+  The cell is written as unavailable because "cannot run" is not "runs at zero".
+- **fastflow, C1 at 8/16 stages.** Measured, and kept as measured: one thread per
+  node means 10/18 threads, and pinned to the same 8 logical CPUs as every other
+  row they livelock on the bounded queues (28 K / 5.8 K frames/s). Control run
+  with the pin removed, same binary and window: 64.1 M frames/s at p50 2 µs. The
+  pinned numbers stay because they are what FastFlow does under the comparison's
+  8-core budget; the unpinned run is the evidence for the cause.
 - **taskflow, C6.** `tf::Pipeline` has no user-visible queue; `--capacity` does
   nothing.
 - **NexusFlow, C7/C8.** `pipeline_benchmark` paces its active source module
@@ -103,6 +112,11 @@ Why the gaps exist:
 ## C1 — stage depth
 
 Varies the chain length; `--iters 0` isolates per-hop pipeline cost.
+
+FastFlow at 8 and 16 stages is measured but degraded: one thread per node gives
+10/18 threads, and pinned to 8 CPUs they livelock on the bounded queues. The
+numbers are kept (see the note under the support matrix); the unpinned control
+run is the evidence for the cause.
 
 ```bash
 for s in 2 4 8 16; do
@@ -186,7 +200,9 @@ $NF --topology diamond --branches 3 --sync-inputs --capacity 64 \
 
 `--iters 500` makes scaling visible. TBB programs size the arena, Taskflow sizes
 the number of lines, NexusFlow uses the module pool. raw and FastFlow have one
-thread per stage and are not part of this case.
+thread per stage and are not part of this case. TBB `flow::graph` is measured at
+4 and 8 workers only: at 1–2 arena slots the graph does not advance, so those
+cells are `—` rather than 0.
 
 ```bash
 for w in 1 2 4 8; do

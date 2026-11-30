@@ -257,6 +257,182 @@ using exactly four workers; NexusFlow pays for its sixth thread and its queues.
 FastFlow sits with raw (64 K fps/core on six threads), which is what one thread
 per stage plus a queue per hop buys.
 
+## Case sweep (C1–C8)
+
+The tables above answer "what does one frame cost". This sweep answers "how does
+that cost move when the shape changes". Definitions and the exact commands are in
+[`comparison/CASES.md`](comparison/CASES.md); raw rows are in
+`results/cases-wsl-20261130.csv` (WSL2, 8 pinned logical CPUs, three runs per
+cell, medians below). Every cell is a measurement; a cell that cannot be run is
+`—`, never a zero and never an extrapolation.
+
+### C1 — chain depth (`--iters 0`, 30 s)
+
+M frames/s:
+
+| stages | raw | TBB flow::graph | TBB parallel_pipeline | Taskflow | FastFlow | NexusFlow |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 12.27 | 1.81 | 4.28 | 5.71 | 8.31 | 3.30 |
+| 4 | 12.18 | 1.15 | 3.21 | 4.85 | 8.34 | 3.39 |
+| 8 | 9.39 | 0.764 | 2.37 | 2.88 | 0.026 | 1.39 |
+| 16 | 7.13 | 0.455 | 1.84 | 1.46 | 0.006 | 0.649 |
+
+µs CPU per frame:
+
+| stages | raw | TBB flow::graph | TBB parallel_pipeline | Taskflow | FastFlow | NexusFlow |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 0.34 | 1.66 | 0.93 | 0.70 | 0.48 | 1.19 |
+| 4 | 0.52 | 2.60 | 1.24 | 0.82 | 0.72 | 1.72 |
+| 8 | 0.91 | 3.93 | 1.69 | 1.38 | 303.76 | 3.76 |
+| 16 | 1.20 | 6.60 | 2.18 | 2.71 | 1,371.74 | 10.15 |
+
+**FastFlow at 8 and 16 stages is a real result, not a harness fault.** FastFlow
+runs one thread per node, so 8 stages means 10 threads and 16 stages means 18,
+all pinned to the same 8 logical CPUs as every other row. Above 8 threads the
+bounded queues (`setXNode{Input,Output}QueueLength(64, true)`) spin on full/empty
+and the run livelocks. Control run, same binary, same 8 s window, only the pin
+removed: `--stages 8 --cpus 0` gives **64.1 M frames/s at p50 2 µs** against
+35 K frames/s at p50 4,006 µs pinned. The pinned numbers stay in the table
+because they are what this framework does under the comparison's 8-core budget;
+the unpinned run is the evidence for the cause.
+
+### C2 — one slow stage (`--slow-stage K --slow-us 2000`, `--iters 0`, 30 s)
+
+Throughput is the same everywhere (~480 frames/s: one 2 ms stage caps the chain),
+so the interesting column is what waiting costs. µs CPU per frame, K = 0:
+
+| raw | TBB flow::graph | TBB parallel_pipeline | Taskflow | FastFlow | NexusFlow |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 11,073 | 3,177 | 2,855 | 100 | 10,388 | 353 |
+
+K = 1/2/3 move the slow stage downstream and change nothing structural: raw
+11,105/11,126/11,124, TBB graph 3,176/3,179/3,175, TBB pipeline
+2,855/2,857/2,852, Taskflow 94/79/83, FastFlow 10,413/10,432/10,447, NexusFlow
+341/321/278 µs CPU per frame.
+
+The spread is the wait strategy: raw and FastFlow spin in their rings (≈5.1
+cores burned to deliver 480 frames/s), TBB blocks on its queue but still pays a
+scheduler hop (≈1.4–1.6 cores), Taskflow's line parks (≈0.05 core), and NexusFlow
+parks its module threads (≈0.17 core). p50 is `99999` for raw, both TBB builds
+and FastFlow: that is the histogram's 100 ms cap, i.e. the frame waited longer
+than the histogram can express. NexusFlow has no cap and reports the real
+138–553 ms.
+
+### C3 — payload size (`--iters 0`, `--capacity 8`, 30 s)
+
+Both sides do the same thing per frame: allocate a buffer, zero it, hand the
+handle down the chain, free it at the sink. No per-hop pixel scan — NexusFlow's
+module chain does not read the payload either. NexusFlow runs with
+`--payload-fresh` so it allocates per message instead of reusing one buffer.
+
+frames/s (p50 µs in parentheses):
+
+| payload | bytes | raw | TBB flow::graph | TBB parallel_pipeline | Taskflow | FastFlow | NexusFlow |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| yuv420 1080p | 3,110,400 | 16.7 K (57) | 18.4 K (53) | 18.3 K (52) | 15.4 K (62) | 16.7 K (58) | 13.4 K (122) |
+| rgb24 1080p | 6,220,800 | 8.2 K (116) | 8.4 K (115) | 8.0 K (116) | 7.6 K (126) | 8.1 K (118) | 7.7 K (177) |
+| yuv420 2K (QHD) | 5,529,600 | 9.2 K (105) | 9.5 K (102) | 9.3 K (101) | 8.6 K (113) | 9.2 K (105) | 8.5 K (165) |
+| rgb24 2K (QHD) | 11,059,200 | 4.4 K (216) | 3.6 K (243) | 2.9 K (314) | 4.3 K (221) | 4.4 K (216) | 4.2 K (278) |
+
+Peak RSS, MiB (8 frames in flight × payload):
+
+| payload | raw | TBB flow::graph | TBB parallel_pipeline | Taskflow | FastFlow | NexusFlow |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| yuv420 1080p | 17.8 | 26.1 | 28.9 | 40.1 | 18.9 | 40.5 |
+| rgb24 1080p | 28.1 | 34.9 | 40.8 | 40.2 | 28.2 | 46.6 |
+| yuv420 2K | 25.5 | 36.9 | 42.1 | 51.9 | 25.6 | 44.0 |
+| rgb24 2K | 46.6 | 36.9 | 68.5 | 46.7 | 46.6 | 78.9 |
+
+Throughput tracks bytes/frame almost exactly (2× the bytes, half the frames), so
+the cost here is the allocation and the memory traffic, not the framework.
+NexusFlow's RSS is the highest because `--payload-fresh` plus eight in-flight
+frames holds 8 × 5.5–11 MB of live buffers; the others either reuse a buffer or
+hold fewer.
+
+### C4 — fan-out diamond (`--branches 3`, `--iters 0`, 30 s)
+
+| implementation | frames/s | µs CPU/frame | p50 µs |
+| --- | ---: | ---: | ---: |
+| raw | 5.77 M | 1.10 | 1 |
+| NexusFlow (`--topology diamond --sync-inputs`) | 1.53 M | 3.22 | 80 |
+| TBB flow::graph | — | — | — |
+| TBB parallel_pipeline | — | — | — |
+| Taskflow | — | — | — |
+| FastFlow | — | — | — |
+
+`—` is an API limit, not a slow result: a runtime-width join needs a fixed
+`tbb::flow::join_node` tuple, `parallel_pipeline` has no fan-out, Taskflow's
+`tf::Pipeline` is a fixed set of lines, and `ff_pipeline` is a linear chain. The
+programs reject `--branches` with a message instead of silently running a
+different shape.
+
+### C5 — worker count (`--iters 500`, 60 s)
+
+frames/s:
+
+| workers | TBB flow::graph | TBB parallel_pipeline | Taskflow | NexusFlow (`--pool-size`) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | — | 116.9 K | 119.1 K | 113.9 K |
+| 2 | — | 218.9 K | 226.6 K | 217.6 K |
+| 4 | 212.0 K | 334.5 K | 339.2 K | 216.7 K |
+| 8 | 339.3 K | 348.1 K | 274.8 K | 364.5 K |
+
+TBB `flow::graph` at 1 and 2 workers is `—`: with at most two arena slots the
+graph does not advance at all (60 s window, 0 frames delivered, ≈0.1 s CPU). That
+is "cannot run", not "runs at zero", so it is not written as 0. raw and FastFlow
+have no pool knob (one thread per stage), so they are absent from this table.
+
+NexusFlow's pool is the only column that is flat between 2 and 4 and then jumps
+at 8: the four non-join modules share the pool, so one pool thread serializes the
+whole chain (113.9 K), two already overlap source and sink with the stages
+(217.6 K), a fourth adds nothing (216.7 K), and at 8 the extra threads let the
+source and sink run ahead of the stages (364.5 K).
+
+### C6 — queue capacity (`--iters 500`, 60 s)
+
+frames/s:
+
+| capacity | raw | TBB flow::graph | TBB parallel_pipeline | FastFlow | NexusFlow |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 367.6 K | 191.0 K | 292.2 K | 384.1 K | 399.0 K |
+| 64 | 369.3 K | 213.0 K | 333.6 K | 383.2 K | 394.6 K |
+| 256 | 379.2 K | 215.0 K | 369.8 K | 395.1 K | 393.3 K |
+
+Taskflow is absent: `tf::Pipeline` has no queue, so `--capacity` has nothing to
+size. Throughput barely moves with capacity on any implementation — the chain is
+compute-bound at 500 iterations — but p50 does: at capacity 256 raw goes from
+395 to 1,531 µs and NexusFlow from 358 to 1,528 µs, because a deeper queue lets
+more frames sit between stages.
+
+### C7 — fixed rate (`--fps 60`, `--iters 500`, 60 s)
+
+All six deliver exactly 60 frames/s (the source is the bottleneck by design).
+What differs is latency, p50 µs:
+
+| raw | FastFlow | Taskflow | TBB flow::graph | TBB parallel_pipeline | NexusFlow |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 12 | 14 | 36 | 60 | 70 | 137 |
+
+At 60 fps the chain is idle most of the time, so this is the "how fast does one
+frame get through an empty pipeline" number: raw and FastFlow are one queue hop
+per stage with no scheduler, Taskflow keeps the frame on one line, TBB pays a
+scheduler hop per filter, and NexusFlow pays its five queue hops plus the
+module-thread wake-up.
+
+### C8 — burst (`--burst 500 --period-ms 100`, `--iters 500`, 60 s)
+
+All six settle at ~4.9 K frames/s (10 bursts of 500 per second). p50 µs:
+
+| raw | FastFlow | Taskflow | TBB flow::graph | TBB parallel_pipeline | NexusFlow |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 167 | 168 | 20 | 380 | 264 | 394 |
+
+The burst case is where the queue depth shows up as latency: a 500-frame burst
+fills every 64-slot queue, so the last frame of a burst waits behind 500 frames
+of work. Taskflow has no queue and therefore no burst latency (20 µs); the
+queued implementations all pay for the backlog, and NexusFlow pays the most
+because its five hops each hold up to 64 frames.
+
 ## What this comparison says
 
 1. **Framework overhead per frame**: raw ≪ FastFlow < Taskflow < NexusFlow <
