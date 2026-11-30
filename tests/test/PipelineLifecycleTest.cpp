@@ -269,7 +269,7 @@ TEST(PipelineStrictLifecycleTest, RejectsADroppingPolicy) {
     auto pipeline = BuildLifecyclePipeline(source, sink);
     ASSERT_NE(pipeline, nullptr);
     pipeline->GetContext()->EnableStrictLifecycle();
-    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDrop);
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
 
     EXPECT_EQ(pipeline->Start(), ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED);

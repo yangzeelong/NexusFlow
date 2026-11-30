@@ -65,6 +65,9 @@ public:
 
     ErrorCode Start();
 
+    /// Preflight used by Pipeline before starting any module or attaching a pool.
+    ErrorCode ValidateStart(bool pooled) const;
+
     /**
      * @brief Requests the stop and joins the worker.
      */
@@ -85,6 +88,20 @@ public:
     void RequestStop() {
         if (m_worker) {
             m_worker->RequestStop();
+        }
+    }
+
+    /// Normal Stop: the worker runs OnStop(kNormal) before its loop returns.
+    void RequestStopWithDrain() {
+        if (m_worker) {
+            m_worker->RequestStopWithDrain();
+        }
+    }
+
+    /// Cancel: the worker runs OnStop(kCancelled) before its loop returns.
+    void RequestStopWithCancel() {
+        if (m_worker) {
+            m_worker->RequestStopWithCancel();
         }
     }
 

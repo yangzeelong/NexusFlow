@@ -10,7 +10,7 @@ namespace nexusflow {
  * kBlock is the historical behaviour and stays the default: the push blocks, so
  * a slow stage slows its producers down instead of losing work.
  *
- * kDrop trades work for liveness. Before a message is pushed, every output queue
+ * kDropCurrent trades work for liveness. Before a message is pushed, every output queue
  * is checked; if any of them is full the message is discarded as a whole and
  * counted, and the producer moves on. All-or-nothing matters: a
  * half-delivered message would leave a join group that can never complete.
@@ -24,9 +24,9 @@ namespace nexusflow {
  * already counted them as processed and pushed.
  */
 enum class QueueFullPolicy {
-    kBlock = 0,      ///< Block until the queue has room (default).
-    kDrop = 1,       ///< Drop the message that cannot be delivered.
-    kDropOldest = 2  ///< Evict the oldest queued message, then queue the new one.
+    kBlock = 0,        ///< Block until the queue has room (default).
+    kDropCurrent = 1,  ///< Drop the message currently being sent (it never enters the queue).
+    kDropOldest = 2    ///< Evict the oldest queued message, then queue the new one.
 };
 
 } // namespace nexusflow

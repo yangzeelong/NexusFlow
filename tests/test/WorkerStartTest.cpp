@@ -6,6 +6,7 @@
 
 #include "../../src/base/Define.hpp"
 #include "../../src/core/Worker.hpp"
+#include "../../src/module/ModuleActor.hpp"
 
 #include <gtest/gtest.h>
 
@@ -44,6 +45,18 @@ TEST(WorkerStartTest, StartAndStopCanBeRepeated) {
     EXPECT_EQ(worker.Stop(), ErrorCode::SUCCESS);
     EXPECT_EQ(worker.Start(), ErrorCode::SUCCESS);
     EXPECT_EQ(worker.Stop(), ErrorCode::SUCCESS);
+}
+
+TEST(WorkerStartTest, InvalidConfigDoesNotLeaveAnActorMarkedRunning) {
+    auto module = std::make_shared<CountingStartStopModule>("invalid_config");
+    Config config;
+    config.Add("maxBatchSize", 1);
+    ModuleActor actor(module, config);
+    EXPECT_EQ(actor.Start(), ErrorCode::FAILURE);
+    // No thread was created: retry must still report the configuration error,
+    // not FAILED_ALREADY_START from a prematurely published running state.
+    EXPECT_EQ(actor.Start(), ErrorCode::FAILURE);
+    EXPECT_EQ(module->calls.load(), 0);
 }
 
 TEST(WorkerStartTest, RestartRunsTheLoopAgain) {

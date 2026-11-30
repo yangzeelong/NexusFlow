@@ -5,8 +5,8 @@
 
 ## 背景
 
-`pipeline_benchmark` 的 `--cpus N` 把**整个进程**绑到前 N 个逻辑核（`benchmarks/pipeline_benchmark.cpp:228`，
-Windows 用 `SetProcessAffinityMask`、Linux 用 `sched_setaffinity`），默认 0 = 不绑。测池化时线程数是自变量，
+`pipeline_benchmark` 的 `--cpus N` 把**整个进程**绑到前 N 个逻辑核（`benchmarks/pipeline_benchmark.cpp`
+的 `PinToCpus()`，Windows 用 `SetProcessAffinityMask`、Linux 用 `sched_setaffinity`），默认 0 = 不绑。测池化时线程数是自变量，
 必须给每个配置一个与线程数成比例的 CPU 预算，否则“4 线程跑在 28 个逻辑核上”和“16 线程跑在 28 个逻辑核上”
 比的是调度运气，不是代码。
 

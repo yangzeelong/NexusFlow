@@ -23,7 +23,7 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | `include/nexusflow/` | 公开头文件（Message/Module/Pipeline/PipelineBuilder/ModuleFactory/MetricsCollector/Logging…） |
 | `src/` | 框架实现：`base/`（Graph、队列）、`core/`（Worker）、`module/`（ModuleActor）、`dispatcher/`、`pipeline/impl/`、`common/`（MetricsCollector、Logging 实现） |
 | `include/nexusflow/common/` | 公开的 header-only 容器/工具：`Any`、`ConcurrentQueue`、`Optional`、`ViewPtr`（`Nexusflow::nexusflow_common` INTERFACE target） |
-| `tests/test/` | gtest 用例（`nexusflow_tests`，当前 177 个，见 §3）；**全部用例都在这一层**，没有第二处 test 目录 |
+| `tests/test/` | gtest 用例（`nexusflow_tests`，当前 232 个，见 §3）；**全部用例都在这一层**，没有第二处 test 目录 |
 | `examples/` | 3 个纯框架示例：`1-how-to-use`、`2-linear-vision-pipline`、`3-joined-vision-pipline` |
 | `benchmarks/` | 两个基准目标：Google Benchmark 用例（`nexusflow_benchmarks`）与端到端吞吐（`pipeline_benchmark`，`--capacity`）；**全部基准源码都在这一层**；测量规则见 [`benchmarks/README.md` 的「测量协议」节](benchmarks/README.md#测量协议) |
 | `cmake/` | `include.cmake`（第三方依赖 include）、`Summary.cmake`、`3rdparty/*.cmake`（FetchContent 定义） |
@@ -35,8 +35,9 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | 想改的东西 | 文件 |
 | --- | --- |
 | 消息容器 / COW | `include/nexusflow/Message.hpp` |
-| 模块基类（`Process` / `ProcessBatch` / 广播发送；逐跳计时链默认关闭，用 `PipelineContext::EnableModuleTimings()` 打开） | `include/nexusflow/Module.hpp` |
+| 模块基类（`Process` 单消息单输出 / 广播发送；`OnStop`/`OnError`/`OnDropped` 生命周期钩子；逐跳计时链默认关闭，用 `PipelineContext::EnableModuleTimings()` 打开） | `include/nexusflow/Module.hpp`、`include/nexusflow/ModuleTypes.hpp` |
 | 流水线对外 API | `include/nexusflow/Pipeline.hpp`、`include/nexusflow/PipelineBuilder.hpp` |
+| 交付参数（容量 / 队列满策略） | `PipelineBuilder::Build(capacity)` 或 YAML `graph.messageQueueCapacity`；`PipelineContext::WithQueueFullPolicy`；YAML `graph.queueFullPolicy` |
 | 流水线实现 / 模块线程编排 | `src/pipeline/impl/PipelineImpl.hpp`、`src/module/ModuleActor.hpp`、`src/core/Worker.hpp` |
 | 消息分发 | `src/dispatcher/Dispatcher.hpp` |
 | YAML → DAG、拓扑排序 | `src/base/Graph.hpp`、`src/base/GraphUtils.*` |
@@ -44,7 +45,7 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | 计时器 / profile（`nexusflow::profiling`，p95、单轴） | `include/nexusflow/MetricsCollector.hpp`、`src/common/MetricsCollector.cpp` |
 | 运行期快照（边/模块计数、`ToString()`） | `include/nexusflow/Stats.hpp`、`src/common/Stats.cpp` |
 | 计数器/快照的命名与并发规则 | 本文件 §5 |
-| 容器/工具（Any、队列、Optional、ViewPtr） | `include/nexusflow/common/*.hpp` |
+| 容器/工具（Any、队列、Optional、ViewPtr、Timer） | `include/nexusflow/common/*.hpp` |
 | 日志 | `include/nexusflow/Logging.hpp`（公开门面：Level/LoggerParam/LogRecord/LogSink/SetSink，不 include spdlog）+ `src/common/Logging.cpp`（spdlog 后端） |
 | 每 pipeline 上下文（日志 sink / profiler / 自定义指标 / 停止令牌） | `include/nexusflow/PipelineContext.hpp`、`src/pipeline/PipelineContext.cpp` |
 | 单测 | `tests/test/*.cpp`（扁平一层，文件名以 `Test.cpp` 结尾就自动进构建） |
@@ -111,8 +112,8 @@ cmake --build build --config Release --parallel 16
 ./build/tests/Release/nexusflow_tests.exe
 ```
 
-实测：`build/src/Release/nexusflow.lib` 编译通过，`nexusflow_tests` **177 tests
-from 29 suites，PASSED 177**（MSVC 19.40）。
+实测：`build/src/Release/nexusflow.lib` 编译通过，`nexusflow_tests` **232 tests
+from 34 suites，PASSED 232**（MSVC 19.40）。
 
 ---
 
@@ -122,7 +123,7 @@ from 29 suites，PASSED 177**（MSVC 19.40）。
 ./build/tests/nexusflow_tests   # Unix（Makefiles 默认布局）；Windows 见上（build/tests/Release/）
 ```
 
-- 当前 198 个用例（31 个 suite）：消息 7、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 4、日志 8、Config 3、MessageMeta 3、SpscQueue 18、SpscMessageStress 1、Pipeline 生命周期 6、Pipeline 严格生命周期 5、Pipeline 错误路径 14、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 8、Pipeline 上下文 12、Pipeline 排水 5、Pipeline 取消 7、Pipeline 停机计时 4、Pipeline 停止报告 3、Worker 行为 10、Worker 启动 2、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5。
+- 当前 232 个用例（34 个 suite）：消息 7、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 4、日志 8、Config 3、MessageMeta 3、SpscQueue 18、SpscMessageStress 1、Timer 2、模块钩子 21、Pipeline 生命周期 6、Pipeline 严格生命周期 5、Pipeline 边模式 10、Pipeline 错误路径 15、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 8、Pipeline 上下文 12、Pipeline 排水 5、Pipeline 取消 7、Pipeline 停机计时 4、Pipeline 停止报告 3、Worker 行为 9、Worker 启动 3、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5。
 - 用例数随手改：`./build/tests/Release/nexusflow_tests.exe --gtest_list_tests` 数一遍，别照抄本节。
 - 改框架（Message/Module/Pipeline/Dispatcher/Graph/Timer）**必须**跑；不要为了
   让测试通过而改测试语义。

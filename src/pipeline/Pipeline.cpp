@@ -2,6 +2,7 @@
 #include "base/Define.hpp"
 #include "base/Graph.hpp"
 #include "base/GraphUtils.hpp"
+#include <nexusflow/common/Timer.hpp>
 #include <nexusflow/common/ViewPtr.hpp>
 #include "core/ThreadPool.hpp"
 #include "core/Worker.hpp"
@@ -73,11 +74,9 @@ ModuleSnapshot TakeModuleSnapshot(const ModuleActor& actor) {
     return module;
 }
 
-// Milliseconds between two points of the stop. Stop() is the only caller, and it
-// only ever feeds strictly increasing readings, so the result cannot be negative.
-std::uint64_t ElapsedMs(std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to) {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count());
-}
+// Milliseconds between two points of the stop are read through nexusflow::time;
+// Stop() only ever feeds strictly increasing readings, so the result cannot be
+// negative.
 
 // The strict lifecycle is certified only for a single-threaded, linear graph with
 // one output per stage. Refusing the other topologies up front is what keeps the
@@ -165,6 +164,10 @@ std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath
 
     // A yaml pipeline states its own edge depth; the framework has no default.
     int queueCapacity = 0;
+    // Pipeline-level queue policy; the same parameter WithQueueFullPolicy() sets
+    // programmatically, so a yaml pipeline is configured entirely at load time.
+    QueueFullPolicy queuePolicy = QueueFullPolicy::kBlock;
+    bool hasQueuePolicy = false;
     try {
         const YAML::Node root = YAML::LoadFile(configPath);
         const YAML::Node graphNode = root["graph"];
@@ -178,6 +181,21 @@ std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath
                           configured);
                 return nullptr;
             }
+        }
+        if (graphNode && graphNode["queueFullPolicy"]) {
+            const std::string name = graphNode["queueFullPolicy"].as<std::string>();
+            if (name == "block") {
+                queuePolicy = QueueFullPolicy::kBlock;
+            } else if (name == "drop") {
+                queuePolicy = QueueFullPolicy::kDropCurrent;
+            } else if (name == "dropOldest") {
+                queuePolicy = QueueFullPolicy::kDropOldest;
+            } else {
+                LOG_ERROR("graph.queueFullPolicy '{}' is not one of block/drop/dropOldest in '{}'.", name,
+                          configPath);
+                return nullptr;
+            }
+            hasQueuePolicy = true;
         }
     } catch (const std::exception& e) {
         LOG_ERROR("Could not read graph.messageQueueCapacity from '{}': {}; refusing to build a pipeline without an "
@@ -196,6 +214,11 @@ std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath
     pipeline->m_pImpl->messageQueueCapacity = queueCapacity;
     if (pipeline->InitWithGraph(std::move(graph)) != ErrorCode::SUCCESS) {
         return nullptr;
+    }
+    // The context only exists after Init(), so the policy the file declared is
+    // applied here, before the caller can Start() the pipeline.
+    if (hasQueuePolicy && pipeline->GetContext()) {
+        pipeline->GetContext()->WithQueueFullPolicy(queuePolicy);
     }
     return pipeline;
 }
@@ -233,6 +256,9 @@ ErrorCode Pipeline::DeInit() {
     if (!m_pImpl) {
         return ErrorCode::SUCCESS; // Nothing to de-initialize
     }
+    // Keep Start()/Stop()/Cancel() out while the actors are torn down. The stop
+    // below re-enters this lock, which is why it is recursive.
+    std::lock_guard<std::recursive_mutex> controlLock(m_pImpl->controlMutex);
     if (m_pImpl->started) {
         Stop();
     }
@@ -263,6 +289,9 @@ ErrorCode Pipeline::Start() {
         LOG_ERROR("Cannot start pipeline: not initialized.");
         return ErrorCode::UNINITIALIZED_ERROR;
     }
+    // Serialised with Stop()/Cancel(): a start racing a stop would reopen the
+    // edges while the stop's workers are still joining.
+    std::lock_guard<std::recursive_mutex> controlLock(m_pImpl->controlMutex);
     if (!m_pImpl->graphReady || !m_pImpl->initialized) {
         LOG_ERROR("Cannot start pipeline: it has not been initialized.");
         return ErrorCode::UNINITIALIZED_ERROR;
@@ -308,6 +337,15 @@ ErrorCode Pipeline::Start() {
             return topology;
         }
     }
+    // Reject configuration and scheduling errors before any source can enter
+    // Process(), and before resetting the previous run's tokens or queues.
+    const std::size_t poolThreads = m_pImpl->context ? m_pImpl->context->GetThreadPoolSize() : 0;
+    for (const auto& actorNode : m_pImpl->actorOrderedNodes) {
+        const ErrorCode validation = actorNode->ValidateStart(poolThreads > 0);
+        if (validation != ErrorCode::SUCCESS) {
+            return validation;
+        }
+    }
     // A genuinely new run begins here (a no-op Start on a running pipeline already
     // returned above): clear the previous run's stop token so modules that observe
     // it resume processing instead of staying stopped from the last Stop()/Cancel().
@@ -339,7 +377,6 @@ ErrorCode Pipeline::Start() {
     m_pImpl->CaptureRunBaseline();
 
     // An opt-in shared pool: 0 keeps the historical one-thread-per-module model.
-    const std::size_t poolThreads = m_pImpl->context ? m_pImpl->context->GetThreadPoolSize() : 0;
     if (poolThreads > 0) {
         const unsigned usableCpus = std::thread::hardware_concurrency();
         if (usableCpus > 0 && poolThreads > usableCpus) {
@@ -357,19 +394,36 @@ ErrorCode Pipeline::Start() {
 
     std::vector<std::shared_ptr<ActorNode>> startedActors;
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
-        if (m_pImpl->threadPool) {
-            actorNode->AttachThreadPool(m_pImpl->threadPool.get());
-        }
+        actorNode->AttachThreadPool(m_pImpl->threadPool.get());
         const ErrorCode errCode = actorNode->Start();
         if (errCode != ErrorCode::SUCCESS) {
             LOG_ERROR("Start worker failed, actorName={}", actorNode->GetModuleName());
-            // Roll back the workers that already started.
+            // A failed start cannot drain: some consumers may never have
+            // started. Wake both cooperative modules and blocked queue writers
+            // before joining any of the workers that did start.
+            if (m_pImpl->context) {
+                m_pImpl->context->RequestInputStop();
+                m_pImpl->context->RequestCancel();
+                m_pImpl->context->RequestStop();
+            }
+            for (auto& queue : m_pImpl->queues) {
+                queue->shutdown();
+            }
+            for (const auto& startedActor : startedActors) {
+                startedActor->RequestStopWithCancel();
+            }
             for (auto it = startedActors.rbegin(); it != startedActors.rend(); ++it) {
                 (*it)->Stop();
             }
             if (m_pImpl->threadPool) {
                 m_pImpl->threadPool->StopAndJoin();
-                m_pImpl->threadPool.reset();
+            }
+            for (const auto& actor : m_pImpl->actorOrderedNodes) {
+                actor->AttachThreadPool(nullptr);
+            }
+            m_pImpl->threadPool.reset();
+            for (auto& queue : m_pImpl->queues) {
+                queue->clear();
             }
             return errCode;
         }
@@ -421,6 +475,9 @@ ErrorCode Pipeline::Stop() {
     if (!m_pImpl) {
         return ErrorCode::SUCCESS; // Nothing to stop.
     }
+    // One control call at a time: a concurrent Cancel() would otherwise ask the
+    // same workers for a different final callback and join them a second time.
+    std::lock_guard<std::recursive_mutex> controlLock(m_pImpl->controlMutex);
     if (!m_pImpl->started) {
         LOG_DEBUG("Pipeline is already stopped.");
         return ErrorCode::FAILED_ALREADY_STOP;
@@ -431,7 +488,7 @@ ErrorCode Pipeline::Stop() {
     // Timed from here so a caller can ask afterwards where the stop went: the
     // per-stage split lands in ModuleSnapshot::drainInputsMs/exitLoopMs, the total in
     // PipelineSnapshot::stopPipelineMs.
-    const auto stopStart = std::chrono::steady_clock::now();
+    const auto stopStart = time::Now();
     std::uint64_t drainInputsTotalMs = 0;
     std::uint64_t slowestDrainInputsMs = 0;
     std::string slowestDrainStage;
@@ -499,9 +556,10 @@ ErrorCode Pipeline::Stop() {
 
         if (actor->IsSource()) {
             // A source never idles on its own: it keeps filling its output until
-            // someone stops it, so it has to be told.
-            actor->RequestStop();
-            const auto joinStart = std::chrono::steady_clock::now();
+            // someone stops it, so it has to be told. Drain mode: the worker runs
+            // OnStop(kNormal) on its own thread before the loop returns.
+            actor->RequestStopWithDrain();
+            const auto joinStart = time::Now();
             // Join BEFORE closing the outputs: the source's current call must finish
             // and dispatch its pending outputs to the still-open downstream edge.
             // Closing first would refuse those outputs and lose them. During a normal
@@ -512,7 +570,8 @@ ErrorCode Pipeline::Stop() {
             actor->Stop();
             actor->ShutdownOutputs();
             // A source has nothing to drain, so its drain weight is always zero.
-            actor->RecordStopTiming(0, ElapsedMs(joinStart, std::chrono::steady_clock::now()));
+            actor->RecordStopTiming(
+                0, static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - joinStart).count()));
             continue;
         }
 
@@ -520,15 +579,19 @@ ErrorCode Pipeline::Stop() {
         // output edges closed, so this worker leaves its loop by itself once its
         // batch pull comes back empty. Waiting for its queues to empty is what
         // turns the drain into an actual drain instead of a deadline.
-        const auto drainStart = std::chrono::steady_clock::now();
+        const auto drainStart = time::Now();
         actor->WaitForInputsDrained();
-        const auto drainEnd = std::chrono::steady_clock::now();
-        actor->RequestStop();
+        const auto drainEnd = time::Now();
+        // Inputs are empty and the outputs are still open, so OnStop(kNormal)
+        // can emit its tail message to a live edge.
+        actor->RequestStopWithDrain();
         actor->Stop();
-        const auto joinEnd = std::chrono::steady_clock::now();
+        const auto joinEnd = time::Now();
 
-        const std::uint64_t drainInputsMs = ElapsedMs(drainStart, drainEnd);
-        actor->RecordStopTiming(drainInputsMs, ElapsedMs(drainEnd, joinEnd));
+        const std::uint64_t drainInputsMs = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<time::Ms>(drainEnd - drainStart).count());
+        actor->RecordStopTiming(
+            drainInputsMs, static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(joinEnd - drainEnd).count()));
         drainInputsTotalMs += drainInputsMs;
         if (drainInputsMs > slowestDrainInputsMs) {
             slowestDrainInputsMs = drainInputsMs;
@@ -567,7 +630,8 @@ ErrorCode Pipeline::Stop() {
     m_pImpl->started = false;
     m_pImpl->drainInProgress.store(false);
     m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kStopped);
-    const std::uint64_t stopPipelineMs = ElapsedMs(stopStart, std::chrono::steady_clock::now());
+    const std::uint64_t stopPipelineMs =
+        static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - stopStart).count());
     m_pImpl->lastStopPipelineMs.store(stopPipelineMs, std::memory_order_relaxed);
     // Every worker has been joined, so the counters below are stable. The report
     // says whether this drain delivered everything it promised this run.
@@ -585,6 +649,10 @@ ErrorCode Pipeline::Cancel() {
     if (!m_pImpl) {
         return ErrorCode::SUCCESS; // Nothing to cancel.
     }
+    // Waits for a Stop() already draining (its OnStop may be running on a
+    // worker thread); by the time this gets the lock the run is finished and
+    // the check below reports it. See Pipeline::Impl::controlMutex.
+    std::lock_guard<std::recursive_mutex> controlLock(m_pImpl->controlMutex);
     if (!m_pImpl->started) {
         LOG_DEBUG("Pipeline is already stopped.");
         return ErrorCode::FAILED_ALREADY_STOP;
@@ -594,7 +662,7 @@ ErrorCode Pipeline::Cancel() {
     m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kCancelling);
     // Timed like Stop(): the per-stage weight is join only, because Cancel() never
     // drains (ModuleSnapshot::drainInputsMs stays zero).
-    const auto cancelStart = std::chrono::steady_clock::now();
+    const auto cancelStart = time::Now();
     // Close the entry first so no new injection registers, then shut the queues down
     // to wake any blocked Push, then wait for the registered commits to exit. The
     // order matters: waiting for the count BEFORE shutting down would block forever
@@ -620,17 +688,18 @@ ErrorCode Pipeline::Cancel() {
     // Cancel() has no order to respect, so every stage is told at once and joined.
     // The queues are already closed, which releases a worker parked in a blocking
     // push or pull, so the joins below return instead of waiting for a backlog nobody
-    // is going to take.
+    // is going to take. Cancel mode: each worker runs OnStop(kCancelled) before it returns.
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
         if (actorNode && actorNode->IsStarted()) {
-            actorNode->RequestStop();
+            actorNode->RequestStopWithCancel();
         }
     }
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
         if (actorNode && actorNode->IsStarted()) {
-            const auto joinStart = std::chrono::steady_clock::now();
+            const auto joinStart = time::Now();
             actorNode->Stop();
-            actorNode->RecordStopTiming(0, ElapsedMs(joinStart, std::chrono::steady_clock::now()));
+            actorNode->RecordStopTiming(
+                0, static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - joinStart).count()));
         }
     }
 
@@ -654,7 +723,8 @@ ErrorCode Pipeline::Cancel() {
     m_pImpl->started = false;
     m_pImpl->drainInProgress.store(false);
     m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kStopped);
-    const std::uint64_t cancelPipelineMs = ElapsedMs(cancelStart, std::chrono::steady_clock::now());
+    const std::uint64_t cancelPipelineMs =
+        static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - cancelStart).count());
     m_pImpl->lastStopPipelineMs.store(cancelPipelineMs, std::memory_order_relaxed);
     // Cancel never drains, so the report is explicitly not a successful drain.
     m_pImpl->PublishStopReport(false);
@@ -693,7 +763,7 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
     metrics.errorCode = report.errorCode;
 
     // Modules before their edges: a module records a message as processed only
-    // after ProcessBatch() returned, while the message reached its edge from
+    // after ProcessTimed() returned, while the message reached its edge from
     // inside that same call. Reading modules first therefore keeps a reader from
     // seeing an edge that already holds a message the module has not counted yet.
     // Pipeline.hpp, Stats.hpp and AGENTS.md §5 all state this order; the loops

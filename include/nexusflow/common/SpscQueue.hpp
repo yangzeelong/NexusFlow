@@ -232,7 +232,10 @@ public:
      * producer thread may call this, and only after SetOverwriteOldest(true).
      * @return false only when the queue has been shut down.
      */
-    bool pushEvictOldest(T&& item) {
+    bool pushEvictOldest(T&& item, bool* evicted = nullptr) {
+        if (evicted != nullptr) {
+            *evicted = false;
+        }
         if (m_fallback) {
             return m_fallback->pushEvictOldest(std::move(item));
         }
@@ -248,7 +251,7 @@ public:
             // that forgot to arm the mode gets back-pressure, not corruption.
             return push(std::move(item));
         }
-        if (!PutEvictOldest(item)) {
+        if (!PutEvictOldest(item, evicted)) {
             return false;
         }
         if (!m_localMode) {
@@ -260,6 +263,12 @@ public:
     bool pushEvictOldest(const T& item) {
         T temp = item;
         return pushEvictOldest(std::move(temp));
+    }
+
+    /// Copying form that also reports whether a buffered item was evicted.
+    bool pushEvictOldest(const T& item, bool* evicted) {
+        T temp = item;
+        return pushEvictOldest(std::move(temp), evicted);
     }
 
     /**
@@ -946,7 +955,10 @@ private:
      *
      * @return false once the queue has been shut down.
      */
-    bool PutEvictOldest(T& item) {
+    bool PutEvictOldest(T& item, bool* evicted = nullptr) {
+        if (evicted != nullptr) {
+            *evicted = false;
+        }
         for (;;) {
             if (m_shutdown.load(std::memory_order_relaxed)) {
                 return false;
@@ -979,6 +991,9 @@ private:
             ElementAt(index)->~T();
             m_discardedTotal.fetch_add(1, std::memory_order_relaxed);
             m_evictedTotal.fetch_add(1, std::memory_order_relaxed);
+            if (evicted != nullptr) {
+                *evicted = true;
+            }
             // Publish the drop before reusing the slot for the new item.
             m_head.store(head + 1, m_localMode ? std::memory_order_relaxed : std::memory_order_seq_cst);
             new (ElementAt(index)) T(std::move(item));

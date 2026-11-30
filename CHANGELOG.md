@@ -5,19 +5,44 @@
 [Semantic Versioning](https://semver.org/)。v1.0.0 起，公开头文件
 (`include/nexusflow/`) 中的 API 按 semver 承诺。
 
-## [Unreleased]
+## [2.0.0] - 2026-11-30
+
+2.0.0 收敛执行契约与停机语义：一条消息一次 `Process`，模块获得可冲刷、可清理的停止钩子。
+
+### Removed
+
+- **breaking**：删除公开虚函数 `Module::ProcessBatch` 与框架自动攒批。执行契约统一为
+  `一个 Message → ProcessTimed → 一次 Process → 0/1 个逻辑输出`；Join 的整组仍包装成一条
+  Message，Join 不是 batch。业务批处理改为用 Message payload 表达（如 `Message<FrameBatch>`）。
+- **breaking**：删除框架级 `maxBatchSize` / `batchTimeoutMs` 配置读取。仍配置这些键的模块会在
+  `Start()` 时显式失败并给出迁移提示，不再静默忽略。
+- **breaking**：删除从未发布的 `PipelineContext::WithMaxOutputsPerInvocation()`；输出上限由单输出
+  契约固定为 1。
+- 基准侧删除 `--batch` 参数（框架已无攒批，历史 `batch=N` 结果保留旧口径）。
 
 ### Added
 
-- 新增可选的队列满策略 `QueueFullPolicy::kDrop`（`PipelineContext::WithQueueFullPolicy`）：
+- 新增模块生命周期钩子（见 ADR 0006）：
+  `Module::OnStop(ModuleStopKind)`（每次运行至多一次：`kNormal` 在正常 Stop 时于模块工作线程、
+  输出关闭前冲刷尾批，仍受单输出契约约束；`kCancelled` 在 Cancel 时清理缓存、禁止发送。
+  两种 kind 互斥，实现无需幂等）、
+  `OnError(const ModuleError&)`（每次 `Process`/`OnStop` 失败后立即调用、禁止发送）与
+  opt-in 的 `OnDropped(const DropInfo&)`（`HasDropEvents()` 默认关闭；覆盖
+  `kQueueFull`/`kQueueClosed`/`kJoinTimeout`/`kEvicted`，按每轮汇总、Join 一轮可 `count > 1`）。
+  `HasStopWork()==true` 的模块在共享线程池下启动会被明确拒绝，不再静默漏回调。
+- 新增可选的队列满策略 `QueueFullPolicy::kDrop`（`PipelineContext::WithQueueFullPolicy`，2.0 起更名为 `kDropCurrent`）：
   输出队列满时丢弃整条消息而不是阻塞（拒收发生在模块发送路径，队列里的旧消息不会被驱逐），丢弃数计入 `ModuleSnapshot::droppedTotal`；默认仍是 `kBlock`。
   基准侧新增 `--queue-full block|drop`，`cov,` 行在 drop 下把策略丢弃记为预期结果。
 - 新增 `QueueFullPolicy::kDropOldest`：边队列满时**驱逐队首**（最旧、未被消费的那条）并立刻放入新消息，保最新帧而不施加背压。被驱逐的消息计入该边的 `EdgeSnapshot::discardedTotal`（不计模块 `droppedTotal`），`pushed == popped + size + discarded` 不变。有界边才触发。实现上 `SpscQueue` 为覆盖式写入增加了每槽 `seq`/`claim` 标签，消费端读取前 CAS 认领槽位，避免生产者推进 head 时撕裂正在拷贝的帧；该路径仅在策略为 kDropOldest 时启用，`kBlock` 热路径零改动。
-  基准侧 `--queue-full` 接受 `drop-oldest`，并新增 `--slow-stage N --slow-us X` 构造单点瓶颈的过载用例（`--batch 1`、`capacity 64`、stage_1 每帧 2 ms）。
+  基准侧 `--queue-full` 接受 `drop-oldest`，并新增 `--slow-stage N --slow-us X` 构造单点瓶颈的过载用例（`capacity 64`、stage_1 每帧 2 ms）。
+- **breaking**：`Timer.hpp` 重做。`Timer` 移入 `nexusflow::time`，只保留模板接口
+  `Elapsed<Duration>()` / `ElapsedCount<Duration>()`，并新增 `time::Ns/Us/Ms/S/Min/H`
+  与浮点 `*F` 时长别名；删除 `time::NowMs`、`time::ElapsedMs`、`time::ElapsedMsF` 以及
+  `Timer::ElapsedMs()/ElapsedMsF()`。
 
 ### Changed
 
-- **breaking（未发版）**：框架里“汇合”这套概念统一改名为 join，与公开头文件注释和示例目录一致：
+- **breaking**：框架里“汇合”这套概念统一改名为 join，与公开头文件注释和示例目录一致：
   `Worker::RunJoin()`、`Worker::HasJoinInputs()`、`ModuleSnapshot::joinExpiredTotal`、
   `Worker::AddJoinExpired()`、`Worker::m_joinTimeout`；旧名 `fusion*` 全部移除。
   配置键优先读 `joinTimeoutMs`，同时兼容旧拼写 `fusionTimeoutMs`（保留一个版本）。
@@ -25,6 +50,10 @@
 
 ### Fixed
 
+- 启动前校验所有模块的旧 batch 配置和池化停止钩子限制，避免上游已开始工作后才拒绝下游；
+  启动失败回滚先通知取消并唤醒队列，再等待线程退出，清理所有 actor 的线程池关联，允许修正配置后重试。
+- 修复 `SendTo()` 丢弃通知的目标边名引用：暂存输出清空后，`OnDropped()` 仍收到正确的 `to`。
+- 恢复可选逐跳计时的关闭路径：`Process()` 和 `OnStop()` 不需要计时时不读取时钟。
 - 线程池的空闲退避把 `sleep_for(10us/50us)` 当成"等一会儿"，而 MSVC 会向上取整成
   `Sleep(1)` 并按系统 tick 醒来（实测 1.9 ms；默认分辨率下 15.4 ms），池线程又没有唤醒源，
   于是每次空闲都让这一级流水线停一个 tick：MSVC 上 pool4 只有 pool0 的 63–68%。
@@ -122,6 +151,7 @@
   见 `benchmarks/PERFORMANCE.zh-CN.md` 第二部分 §7。
 - 三维以上（深度、扇出、容量、batch、payload）的完整矩阵与 soak 测试尚未进入 CI。
 
-[Unreleased]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.1...HEAD
+[2.0.0]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.2...v2.0.0
+[1.0.2]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/yangzeelong/Nexusflow/releases/tag/v1.0.0

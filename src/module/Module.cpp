@@ -8,6 +8,8 @@
 #include "core/Worker.hpp"
 
 #include <chrono>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace nexusflow {
@@ -42,28 +44,21 @@ ErrorCode Module::DeInit() {
 }
 
 void Module::DiscardPendingOutputs() {
-    if (m_pendingOutputs.empty() && !m_processing) {
+    if (!m_hasPendingOutput && !m_processing && !m_invocationInvalid) {
         return;
     }
-    if (!m_pendingOutputs.empty()) {
-        LOG_WARN("Module '{}' discards {} output(s) that a stopped run never dispatched.", m_moduleName,
-                 m_pendingOutputs.size());
+    if (m_hasPendingOutput) {
+        LOG_WARN("Module '{}' discards an output that a stopped run never dispatched.", m_moduleName);
     }
-    m_pendingOutputs.clear();
+    ClearPendingOutput();
     m_activeInputTimingMs.clear();
     m_processing = false;
 }
 
-void Module::ProcessBatch(std::vector<Message>& inputBatchMessages) {
-    // Process the batch of input messages.
-    LOG_TRACE("Module '{}' processing batch of {} messages.", m_moduleName, inputBatchMessages.size());
-    for (auto& message : inputBatchMessages) {
-        ProcessTimed(message);
-    }
-}
-
 bool Module::ProcessTimed(Message& inputMessage) {
-    m_pendingOutputs.clear();
+    // One invocation, one output slot. A previous call that was abandoned must not
+    // leak its output into this one.
+    ClearPendingOutput();
     // Copying the upstream timing map on every message is the single largest cost
     // of the framework hot path (measured at ~2x throughput on a 3-stage
     // pipeline), so it only happens when someone opted in.
@@ -74,33 +69,43 @@ bool Module::ProcessTimed(Message& inputMessage) {
         m_activeInputTimingMs.clear();
     }
     m_processing = true;
-    std::chrono::steady_clock::time_point started;
     if (captureTiming) {
-        started = std::chrono::steady_clock::now();
+        m_activeStart = time::Now();
     }
 
     try {
         Process(inputMessage);
     } catch (...) {
         m_processing = false;
-        m_pendingOutputs.clear();
+        ClearPendingOutput();
         m_activeInputTimingMs.clear();
         throw;
     }
 
-    const double elapsedMs =
-        captureTiming
-            ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count()
-            : 0.0;
+    const double elapsedMs = captureTiming
+                                 ? std::chrono::duration<double, std::milli>(time::Now() - m_activeStart).count()
+                                 : 0.0;
     m_processing = false;
 
-    auto pending = std::move(m_pendingOutputs);
-    m_pendingOutputs.clear();
-    const bool produced = !pending.empty();
-    for (const auto& output : pending) {
-        DispatchOutput(output, elapsedMs);
+    if (m_invocationInvalid) {
+        // The module caught the contract error from its second send. The first
+        // output is still staged, but committing it would let a violation look
+        // successful: drop it and report the invocation as failed.
+        ClearPendingOutput();
+        m_activeInputTimingMs.clear();
+        throw std::logic_error("Module '" + m_moduleName +
+                               "' emitted more than one output in a single Process(); "
+                               "one input yields at most one logical output.");
+    }
+
+    const bool produced = m_hasPendingOutput;
+    if (m_hasPendingOutput) {
+        DispatchOutput(m_pendingOutput, elapsedMs);
+        m_hasPendingOutput = false;
+        m_pendingOutput = PendingOutput();
     }
     m_activeInputTimingMs.clear();
+    FlushDroppedEvents();
 
     LOG_TRACE("ModuleTiming: module='{}' elapsed_ms={:.3f}", m_moduleName, elapsedMs);
     return produced;
@@ -133,8 +138,11 @@ void Module::DispatchOutput(const PendingOutput& output, double elapsedMs) {
 }
 
 void Module::Broadcast(const Message& message) {
+    if (m_callbackForbidsSend) {
+        throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
+    }
     if (m_processing) {
-        m_pendingOutputs.push_back(PendingOutput{false, std::string(), message});
+        StageOutput(PendingOutput{false, std::string(), message});
         return;
     }
     if (m_dispatcherPtr != nullptr) {
@@ -146,8 +154,11 @@ void Module::Broadcast(const Message& message) {
 }
 
 void Module::Broadcast(Message&& message) {
+    if (m_callbackForbidsSend) {
+        throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
+    }
     if (m_processing) {
-        m_pendingOutputs.push_back(PendingOutput{false, std::string(), std::move(message)});
+        StageOutput(PendingOutput{false, std::string(), std::move(message)});
         return;
     }
     if (m_dispatcherPtr != nullptr) {
@@ -159,8 +170,11 @@ void Module::Broadcast(Message&& message) {
 }
 
 bool Module::SendTo(const std::string& outputName, const Message& msg) {
+    if (m_callbackForbidsSend) {
+        throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
+    }
     if (m_processing) {
-        m_pendingOutputs.push_back(PendingOutput{true, outputName, msg});
+        StageOutput(PendingOutput{true, outputName, msg});
         return true;
     }
     if (m_dispatcherPtr != nullptr) {
@@ -192,6 +206,115 @@ bool Module::CapturesModuleTimings() const {
 }
 
 void Module::SetDispatcher(const std::shared_ptr<dispatcher::Dispatcher>& dispatcher) { m_dispatcherPtr = dispatcher; }
+
+void Module::StageOutput(PendingOutput&& output) {
+    if (m_hasPendingOutput) {
+        // Mark first, throw second: a business catch that swallows this must not
+        // turn a violation into a successful single-output invocation.
+        m_invocationInvalid = true;
+        throw std::logic_error("Module '" + m_moduleName +
+                               "' emitted more than one output in a single Process(); "
+                               "one input yields at most one logical output.");
+    }
+    m_pendingOutput = std::move(output);
+    m_hasPendingOutput = true;
+}
+
+void Module::ClearPendingOutput() {
+    m_hasPendingOutput = false;
+    m_invocationInvalid = false;
+    m_pendingOutput = PendingOutput();
+}
+
+void Module::RunOnStop(ModuleStopKind kind) {
+    ClearPendingOutput();
+    const bool allowSend = kind == ModuleStopKind::kNormal;
+    const bool captureTiming = allowSend && CapturesModuleTimings();
+    m_activeInputTimingMs.clear();
+    m_processing = allowSend;
+    m_callbackForbidsSend = !allowSend;
+    if (captureTiming) {
+        m_activeStart = time::Now();
+    }
+
+    try {
+        OnStop(kind);
+    } catch (...) {
+        m_processing = false;
+        m_callbackForbidsSend = false;
+        ClearPendingOutput();
+        throw;
+    }
+
+    m_processing = false;
+    m_callbackForbidsSend = false;
+    if (!allowSend) {
+        // The queues are already closed on cancel; nothing staged now could be
+        // delivered, so drop it instead of dispatching into a shut-down edge.
+        ClearPendingOutput();
+        return;
+    }
+
+    const double elapsedMs = captureTiming
+                                 ? std::chrono::duration<double, std::milli>(time::Now() - m_activeStart).count()
+                                 : 0.0;
+    if (m_invocationInvalid) {
+        ClearPendingOutput();
+        throw std::logic_error("Module '" + m_moduleName +
+                               "' emitted more than one output in OnStop(kNormal); one tail flush yields at most one output.");
+    }
+    if (m_hasPendingOutput) {
+        DispatchOutput(m_pendingOutput, elapsedMs);
+        m_hasPendingOutput = false;
+        m_pendingOutput = PendingOutput();
+    }
+    FlushDroppedEvents();
+}
+
+void Module::NotifyError(ErrorCode code, const std::string& message) {
+    m_callbackForbidsSend = true;
+    try {
+        OnError(ModuleError{code, message});
+    } catch (const std::exception& e) {
+        LOG_ERROR("Module '{}' threw from OnError: {}", m_moduleName, e.what());
+    } catch (...) {
+        LOG_ERROR("Module '{}' threw an unknown exception from OnError.", m_moduleName);
+    }
+    m_callbackForbidsSend = false;
+}
+
+void Module::NotifyDropped(const DropInfo& info) {
+    if (!m_dropEventsEnabled) {
+        return;
+    }
+    m_callbackForbidsSend = true;
+    try {
+        OnDropped(info);
+    } catch (const std::exception& e) {
+        LOG_ERROR("Module '{}' threw from OnDropped: {}", m_moduleName, e.what());
+    } catch (...) {
+        LOG_ERROR("Module '{}' threw an unknown exception from OnDropped.", m_moduleName);
+    }
+    m_callbackForbidsSend = false;
+}
+
+void Module::FlushDroppedEvents() {
+    if (!m_dropEventsEnabled || m_dispatcherPtr == nullptr) {
+        return;
+    }
+    dispatcher::Dispatcher::DropEvent event;
+    if (!m_dispatcherPtr->TakeDropEvent(event)) {
+        return;
+    }
+    DropInfo info;
+    info.from = m_moduleName;
+    if (event.to != nullptr) {
+        info.to = *event.to;
+    }
+    info.reason = event.reason;
+    info.count = event.count;
+    NotifyDropped(info);
+}
 
 void Module::NoteBlockedWait() {
     if (m_worker) {

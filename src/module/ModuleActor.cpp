@@ -41,7 +41,7 @@ ErrorCode ModuleActor::Init() { return m_module->Init(); }
 
 ErrorCode ModuleActor::DeInit() { return m_module->DeInit(); }
 
-ErrorCode ModuleActor::Start() {
+ErrorCode ModuleActor::ValidateStart(bool pooled) const {
     if (m_workThread.joinable() || m_poolStarted) {
         LOG_WARN("ModuleActor '{}' is already started.", GetModuleName());
         return ErrorCode::FAILED_ALREADY_START;
@@ -53,8 +53,25 @@ ErrorCode ModuleActor::Start() {
         LOG_ERROR("Module '{}' cannot start again while its previous worker loop is still running.", GetModuleName());
         return ErrorCode::FAILED_ALREADY_START;
     }
+    // The stop callbacks run at the end of a worker's own loop, which a pooled
+    // worker does not own. Refuse the run instead of silently skipping OnStop
+    // for a module that declared it. Join workers keep a private thread, so they
+    // are still eligible.
+    if (pooled && m_module && m_worker && m_module->HasStopWork() && !m_worker->HasJoinInputs()) {
+        LOG_ERROR("Module '{}' declares stop work, but the pipeline hosts it on a shared thread pool; "
+                  "OnStop needs one thread per module.",
+                  GetModuleName());
+        return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
+    }
+    return m_worker->ValidateStart();
+}
+
+ErrorCode ModuleActor::Start() {
+    const ErrorCode validation = ValidateStart(m_pool != nullptr);
+    if (validation != ErrorCode::SUCCESS) {
+        return validation;
+    }
     if (m_worker) {
-        m_worker->PrepareForStart();
         // A source cannot be slowed down by an input queue, so it parks on the
         // edges it fills instead (see core::Worker::IdleAfterEmptyOutput).
         m_worker->SetOutputQueues(GetOutputQueues());
@@ -69,6 +86,7 @@ ErrorCode ModuleActor::Start() {
         LOG_ERROR("ModuleActor '{}' failed to start its worker.", GetModuleName());
         return workerCode;
     }
+    m_worker->PrepareForStart();
     // A drain from a previous Stop() must not leak into this run.
     m_worker->ClearDrain();
     // The drop policy lives on the pipeline context so one switch covers every

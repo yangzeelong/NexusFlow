@@ -3,6 +3,7 @@
 #include <nexusflow/Module.hpp>
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
 
 #include <gtest/gtest.h>
 
@@ -125,6 +126,33 @@ TEST(PipelineErrorTest, BuilderRejectsEmptyConfigurations) {
 
     EXPECT_EQ(PipelineBuilder().Build(8), nullptr);
     EXPECT_EQ(PipelineBuilder().AddModule(source).AddModule(sink).Build(8), nullptr);
+}
+
+TEST(PipelineErrorTest, InvalidDownstreamBatchConfigDoesNotResetRunState) {
+    for (const std::string key : {"maxBatchSize", "batchTimeoutMs"}) {
+        SCOPED_TRACE(key);
+        auto source = std::make_shared<NoOpSourceModule>("source");
+        auto sink = std::make_shared<NoOpSinkModule>("sink");
+        Config config;
+        config.Add(key, 1);
+        auto pipeline = PipelineBuilder().AddModule(source).AddModule(sink)
+                            .SetModuleConfig("sink", config).Connect("source", "sink").Build(1);
+        ASSERT_NE(pipeline, nullptr);
+        ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+        auto context = pipeline->GetContext();
+        context->RequestInputStop();
+        context->RequestCancel();
+        context->RequestStop();
+
+        // Preflight failure must leave the previous run state intact. Previously
+        // this reset the tokens and started the source before rejecting the sink.
+        EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
+        EXPECT_TRUE(context->InputStopRequested());
+        EXPECT_TRUE(context->CancelRequested());
+        EXPECT_TRUE(context->StopRequested());
+        EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
+        EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+    }
 }
 
 TEST(PipelineErrorTest, BuilderRejectsUnknownConnection) {

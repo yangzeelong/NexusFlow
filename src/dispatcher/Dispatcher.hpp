@@ -6,6 +6,7 @@
 #include "nexusflow/QueueFullPolicy.hpp"
 #include "nexusflow/Config.hpp"
 #include "nexusflow/Message.hpp"
+#include "nexusflow/ModuleTypes.hpp"
 #include "nexusflow/Logging.hpp"
 
 #include <atomic>
@@ -74,6 +75,29 @@ public:
     /// Messages the drop policy discarded before they reached any queue.
     std::uint64_t PolicyDroppedCount() const {
         return m_policyDroppedCount.load(std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief One pending drop notice for Module::OnDropped().
+     * @details `to` points at the stable output name owned by m_subscriberMap; it
+     * stays valid for the life of the dispatcher. Count aggregates several drops
+     * from one invocation.
+     */
+    struct DropEvent {
+        const std::string* to = nullptr;
+        DropReason reason = DropReason::kQueueFull;
+        std::uint64_t count = 0;
+    };
+
+    /// Moves the pending drop notice out, if any. Called by the owning module
+    /// after it committed the invocation's output.
+    bool TakeDropEvent(DropEvent& out) {
+        if (m_pendingDrop.count == 0) {
+            return false;
+        }
+        out = m_pendingDrop;
+        m_pendingDrop = DropEvent();
+        return true;
     }
 
     void AddSubscriber(const std::string& name, ViewPtr<MessageQueue> queue) {
@@ -163,14 +187,24 @@ private:
     }
 
     /// Counts a message the drop policy refused before any push (a full queue under
-    /// kDrop). It never reached a queue, but it is lost work all the same; the owning
+    /// kDropCurrent). It never reached a queue, but it is lost work all the same; the owning
     /// module's droppedTotal includes it via ModuleActor::DroppedCount().
-    void RecordPolicyDrop() {
+    void RecordPolicyDrop(const std::string& outputName) {
         m_policyDroppedCount.fetch_add(1, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);
+        RecordDropEvent(outputName, DropReason::kQueueFull);
     }
 
-    bool PushTo(ViewPtr<MessageQueue> queue, const Message& msg) {
+    /// Remembers one drop for OnDropped(); allocation-free: `to` is a stable map key.
+    void RecordDropEvent(const std::string& outputName, DropReason reason) {
+        if (m_pendingDrop.count == 0) {
+            m_pendingDrop.to = &outputName;
+            m_pendingDrop.reason = reason;
+        }
+        ++m_pendingDrop.count;
+    }
+
+    bool PushTo(const std::string& outputName, ViewPtr<MessageQueue> queue, const Message& msg) {
         // Normal drain keeps backpressure: the downstream is still running, so a
         // blocking push completes instead of refusing the message. Cancel() shuts the
         // queues down first, which makes every push path below fail fast on its own.
@@ -178,21 +212,31 @@ private:
             // Evict the oldest buffered message instead of blocking; the edge's
             // discardedTotal records the eviction. During a drain the push above
             // still fails fast rather than evicting from a closing queue.
-            return queue->pushEvictOldest(msg);
+            bool evicted = false;
+            const bool pushed = queue->pushEvictOldest(msg, &evicted);
+            if (evicted) {
+                RecordDropEvent(outputName, DropReason::kEvicted);
+            }
+            return pushed;
         }
-        if (m_policy == QueueFullPolicy::kDrop) {
-            // kDrop never blocks on a full edge. Broadcast/SendTo count the refusal
+        if (m_policy == QueueFullPolicy::kDropCurrent) {
+            // kDropCurrent never blocks on a full edge. Broadcast/SendTo count the refusal
             // as a policy drop before calling here; tryPush is the non-blocking path.
             return queue->tryPush(msg);
         }
         return queue->push(msg);
     }
 
-    bool PushTo(ViewPtr<MessageQueue> queue, Message&& msg) {
+    bool PushTo(const std::string& outputName, ViewPtr<MessageQueue> queue, Message&& msg) {
         if (m_policy == QueueFullPolicy::kDropOldest) {
-            return queue->pushEvictOldest(std::move(msg));
+            bool evicted = false;
+            const bool pushed = queue->pushEvictOldest(std::move(msg), &evicted);
+            if (evicted) {
+                RecordDropEvent(outputName, DropReason::kEvicted);
+            }
+            return pushed;
         }
-        if (m_policy == QueueFullPolicy::kDrop) {
+        if (m_policy == QueueFullPolicy::kDropCurrent) {
             return queue->tryPush(std::move(msg));
         }
         return queue->push(std::move(msg));
@@ -204,6 +248,7 @@ private:
         // between the fence pair is a data race by the letter of the standard.
         m_droppedCount.fetch_add(1, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);
+        RecordDropEvent(outputName, DropReason::kQueueClosed);
         if (m_shuttingDown && m_shuttingDown->load(std::memory_order_relaxed)) {
             LOG_DEBUG("Broadcast to output queue {} failed during shutdown: the queue is already closed", outputName);
             return;
@@ -218,6 +263,8 @@ private:
     std::atomic<std::uint64_t> m_droppedCount{0};
     /// Messages dropped by m_policy before any push; see PolicyDroppedCount().
     std::atomic<std::uint64_t> m_policyDroppedCount{0};
+    /// Pending notice for Module::OnDropped(); only the owning worker thread touches it.
+    DropEvent m_pendingDrop;
     QueueFullPolicy m_policy{QueueFullPolicy::kBlock};
     std::atomic<bool>* m_shuttingDown = nullptr;
 };
