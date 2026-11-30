@@ -104,6 +104,9 @@ struct Options {
     int slowStage = -1;
     /// Delay in microseconds for `--slow-stage`.
     int slowUs = 0;
+    /// Source pacing for C7 (fixed rate) and C8 (burst); zero = run as fast as
+    /// the pipeline accepts.
+    SourcePacing pacing;
     std::string logLevel = "warn";
 };
 
@@ -380,6 +383,24 @@ Options ParseOptions(int argc, char* argv[]) {
                 std::cerr << "--slow-us expects a non-negative delay in microseconds\n";
                 std::exit(1);
             }
+        } else if (TakeValue(arg, "--fps", argc, argv, i, value)) {
+            options.pacing.fps = NumberOrExit("--fps", value);
+            if (options.pacing.fps < 0) {
+                std::cerr << "--fps expects a non-negative rate (0 = unpaced)\n";
+                std::exit(1);
+            }
+        } else if (TakeValue(arg, "--burst", argc, argv, i, value)) {
+            options.pacing.burst = NumberOrExit("--burst", value);
+            if (options.pacing.burst < 0) {
+                std::cerr << "--burst expects a non-negative frame count (0 = off)\n";
+                std::exit(1);
+            }
+        } else if (TakeValue(arg, "--period-ms", argc, argv, i, value)) {
+            options.pacing.burstPeriodMs = NumberOrExit("--period-ms", value);
+            if (options.pacing.burstPeriodMs < 0) {
+                std::cerr << "--period-ms expects a non-negative idle gap in milliseconds\n";
+                std::exit(1);
+            }
         } else if (arg == "--timings") {
             options.timings = true;
         } else if (arg == "--sync-inputs") {
@@ -395,6 +416,7 @@ Options ParseOptions(int argc, char* argv[]) {
                    "       [--cpus N] [--pool-size N] [--pool-map contiguous|round-robin]\n"
                    "       [--queue-full block|drop|drop-oldest] [--push-mode block|try]\n"
                    "       [--slow-stage N --slow-us X] [--straggler-us N] [--sync-inputs] [--timings]\n"
+                   "       [--fps N | --burst N --period-ms N] (source pacing; diamond/linear only)\n"
                    "       [--log-level trace|debug|info|warn|err|off] [--max-spread P] [--label TEXT]\n";
             std::exit(0);
         } else {
@@ -407,6 +429,10 @@ Options ParseOptions(int argc, char* argv[]) {
     }
     if (options.repeat < 1) {
         options.repeat = 1;
+    }
+    if ((options.pacing.fps > 0 || options.pacing.burst > 0) && options.topology == "inject") {
+        std::cerr << "--fps/--burst pace the active source; topology inject has a passive source\n";
+        std::exit(1);
     }
     return options;
 }
@@ -732,9 +758,9 @@ Sample RunOnce(const Options& options, const TopologyShape& shape, const Payload
             ? BuildInjection(options.modules, capacity, options.observe, options.workload)
             : (shape.IsLinear()
                    ? BuildLinear(shape, capacity, spec, options.freshPayload, options.observe,
-                                 options.workload, options.slowStage, options.slowUs)
+                                 options.workload, options.slowStage, options.slowUs, options.pacing)
                    : BuildDiamond(shape, capacity, spec, options.freshPayload, options.syncInputs,
-                                  options.observe, options.workload, options.stragglerUs));
+                                  options.observe, options.workload, options.stragglerUs, options.pacing));
     if (built.pipeline == nullptr) {
         std::cerr << "failed to build the " << options.topology << " topology\n";
         std::exit(1);
@@ -1063,6 +1089,12 @@ int main(int argc, char* argv[]) {
     if (options.poolSize > 0) {
         std::cout << "thread pool: " << options.poolSize << " threads (" << options.poolMap
                   << " map) for all non-join modules\n";
+    }
+    if (options.pacing.fps > 0) {
+        std::cout << "source pacing: " << options.pacing.fps << " fps\n";
+    } else if (options.pacing.burst > 0) {
+        std::cout << "source pacing: bursts of " << options.pacing.burst << " frames, "
+                  << options.pacing.burstPeriodMs << " ms idle between bursts\n";
     }
     std::cout << "payload: " << NameOf(options.payload) << " (" << spec.bytes << " bytes/frame, "
               << (options.freshPayload ? "fresh per message" : "one buffer reused") << ")  capacity=" << capacity

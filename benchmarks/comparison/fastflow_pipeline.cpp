@@ -1,21 +1,27 @@
 // FastFlow (https://github.com/fastflow/fastflow), measured with the same
 // protocol as the other comparison programs: the same 64-byte frame, the same
-// four stages, the same sink-side latency histogram.
+// chain, the same sink-side latency histogram.
 //
-// Mapping: ff_pipeline runs one thread per stage. The graph therefore has the
-// same shape as raw and NexusFlow's default setting (source + 4 stages + sink =
-// six threads); `--workers` is ignored (there is no pool to size).
+// Mapping: ff_pipeline runs one thread per stage, so the graph has the shape of
+// raw and NexusFlow's default setting (source + `--stages` + sink = 6 threads at
+// the default four stages); `--workers` is ignored (there is no pool to size).
 //
 // Capacity: FastFlow leaves its inter-stage queues *unbounded* by default
 // (ff/config.hpp: FF_FIXED_SIZE false unless FF_BOUNDED_BUFFER is defined). To
 // compare against the other 64-slot runs, both queue directions are explicitly
 // bounded here via setXNode{Input,Output}QueueLength(64, true).
+//
+// Case switches: --stages (C1), --slow-stage/--slow-us (C2), --payload (C3),
+// --fps/--burst (C7/C8). C4 (--branches) is not offered: ff_pipeline is a linear
+// chain, and a true diamond would need a hand-written multi-output node.
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <thread>
+#include <vector>
 
 #include <ff/ff.hpp>
 
@@ -27,7 +33,7 @@ namespace
 class Source : public ff::ff_node_t<cmp::Frame>
 {
 public:
-    explicit Source(std::atomic<bool>& stop) : m_stop(stop) {}
+    Source(std::atomic<bool>& stop, const cmp::Options& opt) : m_stop(stop), m_opt(opt), m_pacer(opt) {}
 
     cmp::Frame* svc(cmp::Frame*) override
     {
@@ -35,32 +41,39 @@ public:
         {
             return EOS;  // end of stream, propagated to every downstream stage
         }
-        return new cmp::Frame(cmp::MakeFrame(m_seq++));
+        m_pacer.Wait();
+        return new cmp::Frame(cmp::MakeFrame(m_seq++, m_opt.payloadBytes));
     }
 
 private:
     std::atomic<bool>& m_stop;
+    const cmp::Options& m_opt;
+    cmp::SourcePacer m_pacer;
     std::uint64_t m_seq = 0;
 };
 
 class Stage : public ff::ff_node_t<cmp::Frame>
 {
 public:
-    Stage(int iterations, int slowMs) : m_iterations(iterations), m_slowMs(slowMs) {}
+    Stage(const cmp::Options& opt, int index) : m_opt(opt), m_index(index) {}
 
     cmp::Frame* svc(cmp::Frame* frame) override
     {
-        frame->payload[0] = cmp::Work(frame->seq, m_iterations);
-        if (m_slowMs > 0)
+        frame->payload[0] = cmp::Work(frame->seq, m_opt.iters);
+        if (m_opt.slowStage == m_index)
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(m_slowMs));
+            cmp::SleepUs(m_opt.slowUs);
+        }
+        if (m_opt.slowStage < 0 && m_opt.slowMs > 0)
+        {
+            cmp::SleepUs(static_cast<double>(m_opt.slowMs) * 1000.0);
         }
         return frame;
     }
 
 private:
-    int m_iterations;
-    int m_slowMs;
+    const cmp::Options& m_opt;
+    int m_index;
 };
 
 class Sink : public ff::ff_node_t<cmp::Frame>
@@ -78,6 +91,7 @@ public:
             ++m_delivered;
             m_histogram.Add(cmp::NowNs() - frame->stampNs);
         }
+        cmp::ReleasePayload(*frame);
         delete frame;
         return GO_ON;
     }
@@ -93,27 +107,40 @@ private:
 int main(int argc, char** argv)
 {
     const cmp::Options opt = cmp::ParseOptions(argc, argv);
+    if (opt.branches > 0)
+    {
+        std::fprintf(stderr, "fastflow: --branches is not supported (ff_pipeline is a linear chain); use raw/nexusflow\n");
+        return 2;
+    }
     if (opt.cpus > 0)
     {
         cmp::PinToLogicalCpus(opt.cpus);
     }
     cmp::TimerResolutionGuard timerGuard;
+    cmp::ResidentSampler sampler;
 
     std::atomic<bool> stop{false};
     std::atomic<bool> measuring{false};
     std::uint64_t delivered = 0;
     cmp::LatencyHistogram histogram;
 
-    Source source(stop);
-    Stage stages[4] = {Stage(opt.iters, opt.slowMs), Stage(opt.iters, opt.slowMs),
-                       Stage(opt.iters, opt.slowMs), Stage(opt.iters, opt.slowMs)};
+    const int stageCount = opt.stages < 1 ? 1 : opt.stages;
+
+    Source source(stop, opt);
+    std::vector<std::unique_ptr<Stage>> stages;
+    stages.reserve(static_cast<std::size_t>(stageCount));
+    for (int i = 0; i < stageCount; ++i)
+    {
+        // 0-based, the same numbering --slow-stage uses.
+        stages.emplace_back(new Stage(opt, i));
+    }
     Sink sink(measuring, delivered, histogram);
 
     ff::ff_pipeline pipe;
     pipe.add_stage(&source);
-    for (Stage& stage : stages)
+    for (auto& stage : stages)
     {
-        pipe.add_stage(&stage);
+        pipe.add_stage(stage.get());
     }
     pipe.add_stage(&sink);
 
@@ -147,6 +174,6 @@ int main(int argc, char** argv)
 
     const double wallSeconds = static_cast<double>(windowEnd - windowStart) / 1e9;
     const double cpuSeconds = cmp::CpuSeconds() - cpuAtWindowStart;
-    cmp::PrintCsv("fastflow", opt, wallSeconds, delivered, cpuSeconds, histogram);
+    cmp::PrintCsv("fastflow", opt, wallSeconds, delivered, cpuSeconds, histogram, sampler.PeakMiB());
     return 0;
 }

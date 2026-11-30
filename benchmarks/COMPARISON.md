@@ -4,6 +4,11 @@ Draft, 2026-11-26 (first measured 2026-11-25; re-measured after the fairness
 fixes below). Numbers on this machine, both platforms, same harness parameters.
 Everything below is a comparison of *pipeline throughput*, not of feature sets.
 
+The identical command lines for every case (C1–C8, including the 1080p/2K yuv
+and rgb payload runs) are in [`comparison/CASES.md`](comparison/CASES.md); this
+file reports the default case: four stages, 64-byte frames, `--workers 4
+--capacity 64`.
+
 ## What was run
 
 All implementations process the same six-module chain:

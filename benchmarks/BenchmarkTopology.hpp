@@ -93,11 +93,11 @@ inline std::shared_ptr<nexusflow::Module> MakeStageModule(const std::string& nam
 inline BuiltTopology BuildLinear(const TopologyShape& shape, std::size_t capacity, PayloadSpec spec,
                                  bool freshPayload, bool measureLatency = true,
                                  const WorkloadSpec& workload = WorkloadSpec{}, int slowStage = -1,
-                                 int slowUs = 0) {
+                                 int slowUs = 0, SourcePacing pacing = SourcePacing{}) {
     BuiltTopology built;
     built.shape = shape;
 
-    built.source = std::make_shared<SourceModule>("source", spec, freshPayload, measureLatency);
+    built.source = std::make_shared<SourceModule>("source", spec, freshPayload, measureLatency, pacing);
     built.sink = std::make_shared<SinkModule>("sink", measureLatency);
 
     nexusflow::PipelineBuilder builder;
@@ -142,11 +142,12 @@ inline BuiltTopology BuildLinear(const TopologyShape& shape, std::size_t capacit
  */
 inline BuiltTopology BuildDiamond(const TopologyShape& shape, std::size_t capacity, PayloadSpec spec,
                                   bool freshPayload, bool syncInputs, bool measureLatency = true,
-                                  const WorkloadSpec& workload = WorkloadSpec{}, int stragglerUs = 0) {
+                                  const WorkloadSpec& workload = WorkloadSpec{}, int stragglerUs = 0,
+                                  SourcePacing pacing = SourcePacing{}) {
     BuiltTopology built;
     built.shape = shape;
 
-    built.source = std::make_shared<SourceModule>("source", spec, freshPayload, measureLatency);
+    built.source = std::make_shared<SourceModule>("source", spec, freshPayload, measureLatency, pacing);
     built.sink = std::make_shared<SinkModule>("sink", measureLatency);
 
     nexusflow::PipelineBuilder builder;

@@ -2,7 +2,8 @@
 
 CPU 横评的正式结果（测试机配置、编译选项、用例细节、各仓库 commit）：
 [中文](PERFORMANCE.zh-CN.md) / [English](PERFORMANCE.md)；
-完整叙述与成本归因见 [`COMPARISON.md`](COMPARISON.md)。
+完整叙述与成本归因见 [`COMPARISON.md`](COMPARISON.md)，C1–C8 用例定义与逐条命令见
+[`comparison/CASES.md`](comparison/CASES.md)。
 
 ### 目录内容
 
@@ -11,10 +12,11 @@ CPU 横评的正式结果（测试机配置、编译选项、用例细节、各�
 | 文件 | 目标 | 说明 |
 | --- | --- | --- |
 | `BenchmarkMessage.cpp` + `benchmark_main.cpp` | `nexusflow_benchmarks` | Google Benchmark 微基准：消息创建/广播（拷贝）/数据访问两种实现对比 |
-| `pipeline_benchmark.cpp` | `pipeline_benchmark` | 端到端吞吐与延迟扫描：`--topology diamond|linear|inject`、`--baseline`、`--observe`、`--modules`、`--branches`、`--capacity`、`--payload`、`--payload-fresh`、`--sync-inputs`、`--workload`、`--cpus`、`--push-mode`、`--straggler-us`、`--pool-size`、`--queue-full`、`--timings`、`--duration`、`--repeat`；自己带 `main()`。框架自身的参数扫描与跨框架横评见 [`PERFORMANCE.md`](PERFORMANCE.md)（中文 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md)） |
+| `pipeline_benchmark.cpp` | `pipeline_benchmark` | 端到端吞吐与延迟扫描：`--topology diamond|linear|inject`、`--baseline`、`--observe`、`--modules`、`--branches`、`--capacity`、`--payload`、`--payload-fresh`、`--sync-inputs`、`--workload`、`--cpus`、`--push-mode`、`--straggler-us`、`--pool-size`、`--queue-full`、`--timings`、`--fps` / `--burst --period-ms`（源端定速/突发，diamond|linear）、`--duration`、`--repeat`；自己带 `main()`。框架自身的参数扫描与跨框架横评见 [`PERFORMANCE.md`](PERFORMANCE.md)（中文 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md)） |
 | `LatencyHistogram.hpp` / `ProcessCpuTime.hpp` / `ProcessMemory.hpp` | — | 对数桶直方图（P50/P99）、CPU 时间与常驻内存采集 |
 | `BenchmarkNodes.hpp` / `BenchmarkTopology.hpp` | — | 基准用的模块与拓扑构造器（线性 / 扇出扇入 / 外部注入）；`WorkloadModule` 提供 delay / compute / memory 三种负载 |
 | `RawPipeline.hpp` | — | 裸线程 + 裸 `SpscQueue` 的同构基线，用于把框架成本拆成三层 |
+| `comparison/` | — | 跨框架横评的独立程序（raw / TBB ×2 / Taskflow / FastFlow），自带构建脚本、不参与 CMake；用例与命令见 [`comparison/CASES.md`](comparison/CASES.md) |
 
 ```powershell
 # 微基准
@@ -187,6 +189,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 | 文件 | 内容 |
 | --- | --- |
 | `PERFORMANCE.md` / `PERFORMANCE.zh-CN.md` | 基准机（i7-14700KF，8 P + 12 E，28 逻辑核）：第一部分跨框架横评（raw / TBB ×2 / Taskflow / FastFlow / NexusFlow），第二部分 NexusFlow 自身参数扫描 |
+| `comparison/CASES.md` | 横评的 C1–C8 用例定义、每个实现的支持矩阵与完整命令；结果里的每个数都必须来自这里的某条命令 |
 
 基准机固定为这台台式机；换机器就新开一份 `PERFORMANCE-<machine>.md`，跨机器**只比趋势**，不比绝对值。台式机数据的方向（细节见 PERFORMANCE 第二部分）：深度阶梯在模块线程数接近 P 核线程容量（16→18）时出现拐点，之后成本跳升；队列容量在个位数饱和，再大只买到尾部延迟。2.0 去掉攒批后同口径重测（§0.0）：3 模块 2.81 M msg/s、16 模块 2.20 M，CPU/消息比 1.0 batch1 低 32%。
 
