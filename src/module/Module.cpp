@@ -65,9 +65,9 @@ bool Module::ProcessTimed(Message& inputMessage) {
     const bool captureTiming = CapturesModuleTimings();
     if (captureTiming) {
         m_activeInputTimingMs = inputMessage.GetMetaData().GetModuleTimings();
-    } else {
-        m_activeInputTimingMs.clear();
     }
+    // No else-clear: the map is emptied at the end of every invocation (and on
+    // the exception path), so it is already empty when timing is off.
     m_processing = true;
     if (captureTiming) {
         m_activeStart = time::Now();
@@ -111,8 +111,10 @@ bool Module::ProcessTimed(Message& inputMessage) {
     return produced;
 }
 
-void Module::DispatchOutput(const PendingOutput& output, double elapsedMs) {
-    Message routed = output.message;
+void Module::DispatchOutput(PendingOutput& output, double elapsedMs) {
+    // Move, do not copy: the staged message is reset right after this call, and
+    // a copy would pay one shared_ptr refcount round trip per hop.
+    Message routed = std::move(output.message);
     if (CapturesModuleTimings()) {
         auto& timings = routed.MetaData().MutableModuleTimings();
         for (const auto& entry : m_activeInputTimingMs) {
@@ -223,7 +225,11 @@ void Module::StageOutput(PendingOutput&& output) {
 void Module::ClearPendingOutput() {
     m_hasPendingOutput = false;
     m_invocationInvalid = false;
-    m_pendingOutput = PendingOutput();
+    // Reset in place: assigning a temporary PendingOutput would construct and
+    // destroy a std::string and a Message on every message.
+    m_pendingOutput.named = false;
+    m_pendingOutput.outputName.clear();
+    m_pendingOutput.message = Message();
 }
 
 void Module::RunOnStop(ModuleStopKind kind) {

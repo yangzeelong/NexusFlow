@@ -271,7 +271,7 @@ private:
         Message message;
     };
 
-    void DispatchOutput(const PendingOutput& output, double elapsedMs);
+    void DispatchOutput(PendingOutput& output, double elapsedMs);
 
     /// Stages this invocation's single output. A second call marks the invocation
     /// invalid (so a business catch cannot commit the first output) and throws.
