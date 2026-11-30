@@ -244,8 +244,20 @@ private:
     }
 
     static uint64_t GetCurrentTimestamp() {
-        auto now = std::chrono::system_clock::now();
-        return std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        // The value is truncated to milliseconds, so a per-thread cache refreshed
+        // every kTimestampRefreshMessages messages keeps the error far below the
+        // resolution while avoiding a clock read on every message. At a few
+        // million messages per second the refresh interval is tens of
+        // microseconds, i.e. still inside the same millisecond most of the time.
+        static constexpr unsigned kTimestampRefreshMessages = 64;
+        static thread_local uint64_t cached = 0;
+        static thread_local unsigned tick = 0;
+        if (cached == 0 || (tick++ & (kTimestampRefreshMessages - 1)) == 0) {
+            cached = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               std::chrono::system_clock::now().time_since_epoch())
+                                               .count());
+        }
+        return cached;
     }
 
 private:
