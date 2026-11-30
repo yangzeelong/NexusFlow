@@ -892,6 +892,11 @@ private:
         m_evictedTotal.store(0, std::memory_order_relaxed);
         m_head.store(0, std::memory_order_release);
         m_tail.store(0, std::memory_order_release);
+        // The cached indices are lower bounds on the real ones; after a rewind
+        // they would be larger than the new head/tail and underflow the size
+        // arithmetic, so they are rewound with them.
+        m_cachedHead = 0;
+        m_cachedTail = 0;
         // Rewind the per-slot tags so the next run's writer starts from a clean
         // generation. Only safe here because no thread is using the queue.
         for (std::size_t index = 0; index < m_slotCount; ++index) {
@@ -918,12 +923,18 @@ private:
      * object. The caller must be the single producer.
      */
     bool PutIfSpace(T& item) {
-        const std::size_t head = m_head.load(std::memory_order_acquire);
         const std::size_t tail = m_tail.load(std::memory_order_relaxed);
-        const std::size_t size = tail - head;
-        if (size >= m_slotCount) {
-            return false;
+        // The consumer only ever advances head, so the cached value is a lower
+        // bound: reload it only when the ring looks full. Without this the
+        // producer pulls the consumer's head line on every push, which is a
+        // cross-core transfer per message.
+        if (tail - m_cachedHead >= m_slotCount) {
+            m_cachedHead = m_head.load(std::memory_order_acquire);
+            if (tail - m_cachedHead >= m_slotCount) {
+                return false;
+            }
         }
+        const std::size_t size = tail - m_cachedHead;
         const std::size_t index = tail % m_slotCount;
         new (ElementAt(index)) T(std::move(item));
         if (m_overwriteOldest) {
@@ -939,7 +950,12 @@ private:
         // the class comment.
         m_tail.store(tail + 1, m_localMode ? std::memory_order_relaxed : std::memory_order_seq_cst);
         if (size + 1 > m_highWaterMark.load(std::memory_order_relaxed)) {
-            m_highWaterMark.store(size + 1, std::memory_order_relaxed);
+            // `size` is an upper bound (the cached head may be stale), so confirm
+            // against the real head before recording a new water mark.
+            const std::size_t trueSize = tail - m_head.load(std::memory_order_acquire);
+            if (trueSize + 1 > m_highWaterMark.load(std::memory_order_relaxed)) {
+                m_highWaterMark.store(trueSize + 1, std::memory_order_relaxed);
+            }
         }
         return true;
     }
@@ -1016,9 +1032,14 @@ private:
             return PopIfAvailableOverwrite(itemRef);
         }
         const std::size_t head = m_head.load(std::memory_order_relaxed);
-        const std::size_t tail = m_tail.load(std::memory_order_acquire);    // sees the item
-        if (head == tail) {
-            return false;
+        // The producer only ever advances tail, so the cached value is a lower
+        // bound: reload it only when the ring looks empty. This keeps the
+        // consumer from pulling the producer's tail line on every pop.
+        if (head == m_cachedTail) {
+            m_cachedTail = m_tail.load(std::memory_order_acquire);    // sees the item
+            if (head == m_cachedTail) {
+                return false;
+            }
         }
         T* slot = ElementAt(head % m_slotCount);
         itemRef = std::move(*slot);
@@ -1106,6 +1127,12 @@ private:
     // Producer-owned hot line: tail moves on every push, the high-water mark is
     // only ever written by the producer (read by observers via GetStats()).
     std::atomic<std::size_t> m_tail{0};
+    /// Producer-local lower bound on m_head; reloaded only when the ring looks
+    /// full. Plain (not atomic): only the single producer touches it.
+    std::size_t m_cachedHead = 0;
+    /// Consumer-local lower bound on m_tail; reloaded only when the ring looks
+    /// empty. Plain (not atomic): only the single consumer touches it.
+    std::size_t m_cachedTail = 0;
 
     /// Set before any worker thread starts; read on both hot paths.
     bool m_localMode = false;

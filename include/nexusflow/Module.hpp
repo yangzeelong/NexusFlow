@@ -273,6 +273,12 @@ private:
 
     void DispatchOutput(PendingOutput& output, double elapsedMs);
 
+    /// Stages an unnamed output without building a temporary PendingOutput.
+    /// The hot path (Broadcast) would otherwise construct and destroy a
+    /// std::string and a Message on every message.
+    void StageUnnamedOutput(const Message& message);
+    void StageUnnamedOutput(Message&& message);
+
     /// Stages this invocation's single output. A second call marks the invocation
     /// invalid (so a business catch cannot commit the first output) and throws.
     void StageOutput(PendingOutput&& output);

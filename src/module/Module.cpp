@@ -139,12 +139,38 @@ void Module::DispatchOutput(PendingOutput& output, double elapsedMs) {
     }
 }
 
+void Module::StageUnnamedOutput(const Message& message) {
+    if (m_hasPendingOutput) {
+        m_invocationInvalid = true;
+        throw std::logic_error("Module '" + m_moduleName +
+                               "' emitted more than one output in a single Process(); "
+                               "one input yields at most one logical output.");
+    }
+    m_pendingOutput.named = false;
+    m_pendingOutput.outputName.clear();
+    m_pendingOutput.message = message;
+    m_hasPendingOutput = true;
+}
+
+void Module::StageUnnamedOutput(Message&& message) {
+    if (m_hasPendingOutput) {
+        m_invocationInvalid = true;
+        throw std::logic_error("Module '" + m_moduleName +
+                               "' emitted more than one output in a single Process(); "
+                               "one input yields at most one logical output.");
+    }
+    m_pendingOutput.named = false;
+    m_pendingOutput.outputName.clear();
+    m_pendingOutput.message = std::move(message);
+    m_hasPendingOutput = true;
+}
+
 void Module::Broadcast(const Message& message) {
     if (m_callbackForbidsSend) {
         throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
     }
     if (m_processing) {
-        StageOutput(PendingOutput{false, std::string(), message});
+        StageUnnamedOutput(message);
         return;
     }
     if (m_dispatcherPtr != nullptr) {
@@ -160,7 +186,7 @@ void Module::Broadcast(Message&& message) {
         throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
     }
     if (m_processing) {
-        StageOutput(PendingOutput{false, std::string(), std::move(message)});
+        StageUnnamedOutput(std::move(message));
         return;
     }
     if (m_dispatcherPtr != nullptr) {
