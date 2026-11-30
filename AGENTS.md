@@ -83,7 +83,8 @@ cmake --build build --parallel 16
 ### 离线构建（无外网）
 
 第三方依赖走 `FetchContent`（`cmake/3rdparty/`：spdlog、yaml-cpp、jsoncpp、
-googletest、googlebenchmark）。离线时显式指向本地源码：
+googletest、googlebenchmark；`containers.cmake` 是 benchmark 专用的 header-only
+CLI 解析库）。离线时显式指向本地源码：
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
@@ -91,7 +92,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
       -DFETCHCONTENT_SOURCE_DIR_YAML=$PWD/build/_deps/yaml-src \
       -DFETCHCONTENT_SOURCE_DIR_JSONCPP=$PWD/build/_deps/jsoncpp-src \
       -DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=$PWD/build/_deps/googletest-src \
-      -DFETCHCONTENT_SOURCE_DIR_GOOGLEBENCHMARK=$PWD/build/_deps/googlebenchmark-src
+      -DFETCHCONTENT_SOURCE_DIR_GOOGLEBENCHMARK=$PWD/build/_deps/googlebenchmark-src \
+      -DFETCHCONTENT_SOURCE_DIR_CONTAINERS=/path/to/Containers
 ```
 
 `-DFETCHCONTENT_FULLY_DISCONNECTED=ON` **不行**：它会让 `spdlog::spdlog` /

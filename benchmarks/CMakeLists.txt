@@ -9,9 +9,9 @@ target_link_libraries(nexusflow_benchmarks PRIVATE nexusflow benchmark::benchmar
 
 add_test(NAME nexusflow_benchmarks COMMAND nexusflow_benchmarks)
 
-# 2) End-to-end throughput harness. It owns its main() and its own CLI
-#    (--capacity), so it is a separate program and it deliberately does not match
-#    the Benchmark*.cpp glob above.
+# 2) End-to-end throughput harness. It owns its main() and its own CLI, so it is
+#    a separate program and it deliberately does not match the Benchmark*.cpp
+#    glob above. Command-line parsing comes from Containers (header-only).
 add_executable(pipeline_benchmark pipeline_benchmark.cpp)
 nexusflow_enable_warnings(pipeline_benchmark)
-target_link_libraries(pipeline_benchmark PRIVATE nexusflow)
+target_link_libraries(pipeline_benchmark PRIVATE nexusflow Containers::cli)

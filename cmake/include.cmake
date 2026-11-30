@@ -7,6 +7,7 @@ endif()
 
 if(WITH_BENCHMARK)
     include("cmake/3rdparty/gbenchmark.cmake")
+    include("cmake/3rdparty/containers.cmake")
 endif()
 
 include("cmake/Summary.cmake")

@@ -25,6 +25,8 @@
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineContext.hpp>
 
+#include <containers/cli/CommandParser.hpp>
+
 #if defined(_WIN32)
 #include <mmsystem.h>
 #pragma comment(lib, "winmm.lib")
@@ -127,82 +129,6 @@ const char* BaselineName(const Options& options) { return options.baseline.c_str
 /// records 0 ("no batching").
 int EffectiveBatch(const Options& options) { return IsRawBaseline(options) ? 0 : 1; }
 
-bool StartsWith(const std::string& text, const std::string& prefix) {
-    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
-}
-
-// Accepts `--flag value` and `--flag=value`; returns true when it consumed an arg.
-bool TakeValue(const std::string& arg, const std::string& flag, int argc, char* argv[], int& index, std::string& out) {
-    if (arg == flag) {
-        if (index + 1 < argc) {
-            out = argv[++index];
-            return true;
-        }
-        return false;
-    }
-    const std::string withEquals = flag + "=";
-    if (StartsWith(arg, withEquals)) {
-        out = arg.substr(withEquals.size());
-        return true;
-    }
-    return false;
-}
-
-/**
- * @brief Parses a whole token as an integer, refusing trailing garbage.
- *
- * `--capacity 64x` used to parse as 64 and `--capacity abc` silently fell back to
- * the default, so a typo in a matrix script produced a plausible-looking row for
- * a configuration nobody asked for.
- */
-bool ToInt(const std::string& text, int& out) {
-    try {
-        std::size_t consumed = 0;
-        const int value = std::stoi(text, &consumed);
-        if (consumed != text.size()) {
-            return false;
-        }
-        out = value;
-        return true;
-    } catch (const std::exception&) {
-        return false;
-    }
-}
-
-/// Returns the parsed integer, or stops the run with a message naming the flag.
-int NumberOrExit(const char* flag, const std::string& text) {
-    int value = 0;
-    if (!ToInt(text, value)) {
-        std::cerr << flag << " expects an integer, got '" << text << "'\n";
-        std::exit(1);
-    }
-    return value;
-}
-
-/// Same as ToInt(), for the one fractional knob (--max-spread).
-bool ToDouble(const std::string& text, double& out) {
-    try {
-        std::size_t consumed = 0;
-        const double value = std::stod(text, &consumed);
-        if (consumed != text.size()) {
-            return false;
-        }
-        out = value;
-        return true;
-    } catch (const std::exception&) {
-        return false;
-    }
-}
-
-double NumberOrExitDouble(const char* flag, const std::string& text) {
-    double value = 0.0;
-    if (!ToDouble(text, value) || value < 0.0) {
-        std::cerr << flag << " expects a non-negative number, got '" << text << "'\n";
-        std::exit(1);
-    }
-    return value;
-}
-
 PayloadKind ParsePayload(const std::string& text) {
     if (text == "1080p-rgb") return PayloadKind::Rgb1080p;
     if (text == "1080p-yuv420") return PayloadKind::Yuv420_1080p;
@@ -271,159 +197,194 @@ bool PinToCpus(int count, std::string* error) {
 }
 
 Options ParseOptions(int argc, char* argv[]) {
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        std::string value;
-        if (TakeValue(arg, "--topology", argc, argv, i, value)) {
-            options.topology = value;
-        } else if (TakeValue(arg, "--label", argc, argv, i, value)) {
-            // The label is written verbatim into the CSV, so a comma there would
-            // shift every column after it.
-            if (value.find(',') != std::string::npos) {
-                std::cerr << "--label must not contain a comma: it is written into the CSV verbatim\n";
-                std::exit(1);
-            }
-            options.label = value;
-        } else if (TakeValue(arg, "--payload", argc, argv, i, value)) {
-            options.payload = ParsePayload(value);
-            if (NameOf(options.payload) != value) {
-                std::cerr << "unknown --payload '" << value
-                          << "': expected none, 1080p-rgb, 1080p-yuv420, 2k-rgb or 2k-yuv420\n";
-                std::exit(1);
-            }
-        } else if (TakeValue(arg, "--modules", argc, argv, i, value)) {
-            options.modules = NumberOrExit("--modules", value);
-        } else if (TakeValue(arg, "--branches", argc, argv, i, value)) {
-            options.branches = NumberOrExit("--branches", value);
-        } else if (TakeValue(arg, "--baseline", argc, argv, i, value)) {
-            if (value != "framework" && value != "raw" && value != "raw-alloc" && value != "raw-message") {
-                std::cerr << "unknown --baseline '" << value
-                          << "': expected framework, raw, raw-alloc or raw-message\n";
-                std::exit(1);
-            }
-            options.baseline = value;
-        } else if (TakeValue(arg, "--observe", argc, argv, i, value)) {
-            if (value != "full" && value != "none") {
-                std::cerr << "unknown --observe '" << value << "': expected full or none\n";
-                std::exit(1);
-            }
-            options.observe = value == "full";
-        } else if (TakeValue(arg, "--micro-observer", argc, argv, i, value)) {
-            options.microObserver = NumberOrExit("--micro-observer", value);
-        } else if (TakeValue(arg, "--capacity", argc, argv, i, value)) {
-            options.capacity = NumberOrExit("--capacity", value);
-        } else if (TakeValue(arg, "--duration", argc, argv, i, value)) {
-            options.durationSeconds = NumberOrExit("--duration", value);
-        } else if (TakeValue(arg, "--repeat", argc, argv, i, value)) {
-            options.repeat = NumberOrExit("--repeat", value);
-        } else if (TakeValue(arg, "--max-spread", argc, argv, i, value)) {
-            options.maxSpreadPercent = NumberOrExitDouble("--max-spread", value);
-        } else if (TakeValue(arg, "--workload", argc, argv, i, value)) {
-            options.workload.kind = ParseWorkload(value);
-            if (NameOf(options.workload.kind) != value) {
-                std::cerr << "unknown --workload '" << value << "': expected none, delay, compute or memory\n";
-                std::exit(1);
-            }
-        } else if (TakeValue(arg, "--delay-us", argc, argv, i, value)) {
-            options.workload.delayUs = NumberOrExit("--delay-us", value);
-        } else if (TakeValue(arg, "--compute-iters", argc, argv, i, value)) {
-            options.workload.computeIterations = NumberOrExit("--compute-iters", value);
-        } else if (TakeValue(arg, "--memory-bytes", argc, argv, i, value)) {
-            const int bytes = NumberOrExit("--memory-bytes", value);
-            if (bytes < 1) {
-                std::cerr << "--memory-bytes " << bytes << ": a copy of zero bytes measures nothing\n";
-                std::exit(1);
-            }
-            options.workload.memoryBytes = static_cast<std::size_t>(bytes);
-        } else if (TakeValue(arg, "--cpus", argc, argv, i, value)) {
-            options.cpus = NumberOrExit("--cpus", value);
-        } else if (TakeValue(arg, "--straggler-us", argc, argv, i, value)) {
-            options.stragglerUs = NumberOrExit("--straggler-us", value);
-        } else if (TakeValue(arg, "--push-mode", argc, argv, i, value)) {
-            if (value != "block" && value != "try") {
-                std::cerr << "unknown --push-mode '" << value << "': expected block or try\n";
-                std::exit(1);
-            }
-            options.pushMode = value;
-        } else if (TakeValue(arg, "--log-level", argc, argv, i, value)) {
-            if (value != "trace" && value != "debug" && value != "info" && value != "warn" && value != "err" &&
-                value != "off") {
-                std::cerr << "unknown --log-level '" << value << "': expected trace, debug, info, warn, err or off\n";
-                std::exit(1);
-            }
-            options.logLevel = value;
-        } else if (TakeValue(arg, "--pool-size", argc, argv, i, value)) {
-            options.poolSize = NumberOrExit("--pool-size", value);
-            if (options.poolSize < 0) {
-                std::cerr << "--pool-size expects a non-negative number\n";
-                std::exit(1);
-            }
-        } else if (TakeValue(arg, "--pool-map", argc, argv, i, value)) {
-            if (value != "contiguous" && value != "round-robin") {
-                std::cerr << "unknown --pool-map '" << value << "': expected contiguous or round-robin\n";
-                std::exit(1);
-            }
-            options.poolMap = value;
-        } else if (TakeValue(arg, "--queue-full", argc, argv, i, value)) {
-            if (value != "block" && value != "drop" && value != "drop-oldest") {
-                std::cerr << "--queue-full expects block, drop or drop-oldest\n";
-                std::exit(1);
-            }
-            options.queueFullPolicy = value;
-        } else if (TakeValue(arg, "--slow-stage", argc, argv, i, value)) {
-            options.slowStage = NumberOrExit("--slow-stage", value);
-            if (options.slowStage < 0) {
-                std::cerr << "--slow-stage expects a non-negative stage index\n";
-                std::exit(1);
-            }
-        } else if (TakeValue(arg, "--slow-us", argc, argv, i, value)) {
-            options.slowUs = NumberOrExit("--slow-us", value);
-            if (options.slowUs < 0) {
-                std::cerr << "--slow-us expects a non-negative delay in microseconds\n";
-                std::exit(1);
-            }
-        } else if (TakeValue(arg, "--fps", argc, argv, i, value)) {
-            options.pacing.fps = NumberOrExit("--fps", value);
-            if (options.pacing.fps < 0) {
-                std::cerr << "--fps expects a non-negative rate (0 = unpaced)\n";
-                std::exit(1);
-            }
-        } else if (TakeValue(arg, "--burst", argc, argv, i, value)) {
-            options.pacing.burst = NumberOrExit("--burst", value);
-            if (options.pacing.burst < 0) {
-                std::cerr << "--burst expects a non-negative frame count (0 = off)\n";
-                std::exit(1);
-            }
-        } else if (TakeValue(arg, "--period-ms", argc, argv, i, value)) {
-            options.pacing.burstPeriodMs = NumberOrExit("--period-ms", value);
-            if (options.pacing.burstPeriodMs < 0) {
-                std::cerr << "--period-ms expects a non-negative idle gap in milliseconds\n";
-                std::exit(1);
-            }
-        } else if (arg == "--timings") {
-            options.timings = true;
-        } else if (arg == "--sync-inputs") {
-            options.syncInputs = true;
-        } else if (arg == "--payload-fresh") {
-            options.freshPayload = true;
-        } else if (arg == "--help" || arg == "-h") {
-            std::cout
-                << "usage: pipeline_benchmark [--topology diamond|linear|inject] [--baseline framework|raw|raw-alloc|raw-message]\n"
-                   "       [--modules N] [--branches N] [--capacity N] [--duration S] [--repeat R]\n"
-                   "       [--payload none|1080p-rgb|1080p-yuv420|2k-rgb|2k-yuv420] [--payload-fresh]\n"
-                   "       [--workload none|delay|compute|memory] [--delay-us N] [--compute-iters N] [--memory-bytes N]\n"
-                   "       [--cpus N] [--pool-size N] [--pool-map contiguous|round-robin]\n"
-                   "       [--queue-full block|drop|drop-oldest] [--push-mode block|try]\n"
-                   "       [--slow-stage N --slow-us X] [--straggler-us N] [--sync-inputs] [--timings]\n"
-                   "       [--fps N | --burst N --period-ms N] (source pacing; diamond/linear only)\n"
-                   "       [--log-level trace|debug|info|warn|err|off] [--max-spread P] [--label TEXT]\n";
+    containers::CommandParser parser("pipeline_benchmark", "NexusFlow end-to-end frame-pipeline benchmark");
+
+    parser.addArgument<std::string>("--topology").defaultValue("diamond").help("diamond | linear | inject");
+    parser.addArgument<std::string>("--label").defaultValue("local").help("tag written into every CSV row");
+    parser.addArgument<std::string>("--baseline")
+        .defaultValue("framework")
+        .help("framework | raw | raw-alloc | raw-message");
+    parser.addArgument<int>("--modules").defaultValue(3).help("linear: stages including source and sink");
+    parser.addArgument<int>("--branches").defaultValue(2).help("diamond: parallel branches");
+    parser.addArgument<int>("--capacity").defaultValue(0).help("per-edge queue capacity (0 = derived from payload)");
+    parser.addArgument<int>("--duration").defaultValue(10).help("measured seconds per repetition");
+    parser.addArgument<int>("--repeat").defaultValue(3).help("measured repetitions (one extra warm-up run)");
+    parser.addArgument<double>("--max-spread")
+        .defaultValue(10.0)
+        .help("flag a configuration whose reps spread wider than this percent");
+    parser.addArgument<std::string>("--observe").defaultValue("full").help("full | none");
+    parser.addArgument<int>("--micro-observer").defaultValue(0).help("run N observer iterations and exit");
+    parser.addFlag("--timings").help("enable per-hop module timings");
+    parser.addFlag("--sync-inputs").help("diamond: join every branch of one message id");
+    parser.addFlag("--payload-fresh").help("allocate a new frame per message");
+    parser.addArgument<std::string>("--payload")
+        .defaultValue("none")
+        .help("none | 1080p-rgb | 1080p-yuv420 | 2k-rgb | 2k-yuv420");
+    parser.addArgument<std::string>("--workload").defaultValue("none").help("none | delay | compute | memory");
+    parser.addArgument<int>("--delay-us").defaultValue(100).help("delay workload: microseconds per message");
+    parser.addArgument<int>("--compute-iters").defaultValue(5000).help("compute workload: sin/cos iterations");
+    parser.addArgument<int>("--memory-bytes").defaultValue(65536).help("memory workload: bytes copied per message");
+    parser.addArgument<int>("--cpus").defaultValue(0).help("pin to the first N logical CPUs (0 = no pinning)");
+    parser.addArgument<int>("--straggler-us")
+        .defaultValue(0)
+        .help("diamond: one branch is this many microseconds slower");
+    parser.addArgument<std::string>("--push-mode").defaultValue("block").help("block | try");
+    parser.addArgument<int>("--pool-size").defaultValue(0).help("thread pool size (0 = one thread per module)");
+    parser.addArgument<std::string>("--pool-map").defaultValue("contiguous").help("contiguous | round-robin");
+    parser.addArgument<std::string>("--queue-full").defaultValue("block").help("block | drop | drop-oldest");
+    parser.addArgument<int>("--slow-stage").defaultValue(-1).help("0-based stage index given --slow-us");
+    parser.addArgument<int>("--slow-us").defaultValue(0).help("microseconds that stage sleeps");
+    parser.addArgument<int>("--fps").defaultValue(0).help("source pacing: frames per second (0 = unpaced)");
+    parser.addArgument<int>("--burst").defaultValue(0).help("source pacing: frames per burst (0 = off)");
+    parser.addArgument<int>("--period-ms").defaultValue(0).help("source pacing: idle gap between bursts, ms");
+    parser.addArgument<std::string>("--log-level")
+        .defaultValue("warn")
+        .help("trace | debug | info | warn | err | off");
+
+    // The parser registers `--help`; keep the `-h` shorthand the harness had.
+    for (int index = 1; index < argc; ++index) {
+        if (std::string(argv[index]) == "-h") {
+            std::cout << parser.help();
             std::exit(0);
-        } else {
-            std::cerr << "unknown argument '" << arg << "': try --help\n";
-            std::exit(1);
         }
     }
+    auto parsed = parser.parseArgs(argc, argv);
+    if (parsed.isErr()) {
+        std::cerr << parsed.error() << "\ntry --help\n";
+        std::exit(1);
+    }
+    containers::CommandArgs& values = parsed.value();
+    if (values.helpRequested()) {
+        std::cout << parser.help();
+        std::exit(0);
+    }
+
+    Options options;
+    options.topology = values.get<std::string>("topology");
+    // The label is written verbatim into the CSV, so a comma there would shift
+    // every column after it.
+    options.label = values.get<std::string>("label");
+    if (options.label.find(',') != std::string::npos) {
+        std::cerr << "--label must not contain a comma: it is written into the CSV verbatim\n";
+        std::exit(1);
+    }
+
+    options.baseline = values.get<std::string>("baseline");
+    if (options.baseline != "framework" && options.baseline != "raw" && options.baseline != "raw-alloc" &&
+        options.baseline != "raw-message") {
+        std::cerr << "unknown --baseline '" << options.baseline
+                  << "': expected framework, raw, raw-alloc or raw-message\n";
+        std::exit(1);
+    }
+
+    options.observe = values.get<std::string>("observe") == "full";
+    if (values.get<std::string>("observe") != "full" && values.get<std::string>("observe") != "none") {
+        std::cerr << "unknown --observe '" << values.get<std::string>("observe") << "': expected full or none\n";
+        std::exit(1);
+    }
+
+    const std::string payloadName = values.get<std::string>("payload");
+    options.payload = ParsePayload(payloadName);
+    if (NameOf(options.payload) != payloadName) {
+        std::cerr << "unknown --payload '" << payloadName
+                  << "': expected none, 1080p-rgb, 1080p-yuv420, 2k-rgb or 2k-yuv420\n";
+        std::exit(1);
+    }
+
+    const std::string workloadName = values.get<std::string>("workload");
+    options.workload.kind = ParseWorkload(workloadName);
+    if (NameOf(options.workload.kind) != workloadName) {
+        std::cerr << "unknown --workload '" << workloadName
+                  << "': expected none, delay, compute or memory\n";
+        std::exit(1);
+    }
+
+    options.modules = values.get<int>("modules");
+    options.branches = values.get<int>("branches");
+    options.capacity = values.get<int>("capacity");
+    options.durationSeconds = values.get<int>("duration");
+    options.repeat = values.get<int>("repeat");
+    options.maxSpreadPercent = values.get<double>("max-spread");
+    if (options.maxSpreadPercent < 0.0) {
+        std::cerr << "--max-spread expects a non-negative number\n";
+        std::exit(1);
+    }
+    options.microObserver = values.get<int>("micro-observer");
+    options.workload.delayUs = values.get<int>("delay-us");
+    options.workload.computeIterations = values.get<int>("compute-iters");
+    const int memoryBytes = values.get<int>("memory-bytes");
+    if (memoryBytes < 1) {
+        std::cerr << "--memory-bytes " << memoryBytes << ": a copy of zero bytes measures nothing\n";
+        std::exit(1);
+    }
+    options.workload.memoryBytes = static_cast<std::size_t>(memoryBytes);
+    options.cpus = values.get<int>("cpus");
+    options.stragglerUs = values.get<int>("straggler-us");
+
+    options.pushMode = values.get<std::string>("push-mode");
+    if (options.pushMode != "block" && options.pushMode != "try") {
+        std::cerr << "unknown --push-mode '" << options.pushMode << "': expected block or try\n";
+        std::exit(1);
+    }
+
+    options.poolSize = values.get<int>("pool-size");
+    if (options.poolSize < 0) {
+        std::cerr << "--pool-size expects a non-negative number\n";
+        std::exit(1);
+    }
+
+    options.poolMap = values.get<std::string>("pool-map");
+    if (options.poolMap != "contiguous" && options.poolMap != "round-robin") {
+        std::cerr << "unknown --pool-map '" << options.poolMap << "': expected contiguous or round-robin\n";
+        std::exit(1);
+    }
+
+    options.queueFullPolicy = values.get<std::string>("queue-full");
+    if (options.queueFullPolicy != "block" && options.queueFullPolicy != "drop" &&
+        options.queueFullPolicy != "drop-oldest") {
+        std::cerr << "--queue-full expects block, drop or drop-oldest\n";
+        std::exit(1);
+    }
+
+    options.slowStage = values.get<int>("slow-stage");
+    if (values.isSet("slow-stage") && options.slowStage < 0) {
+        std::cerr << "--slow-stage expects a non-negative stage index\n";
+        std::exit(1);
+    }
+    options.slowUs = values.get<int>("slow-us");
+    if (options.slowUs < 0) {
+        std::cerr << "--slow-us expects a non-negative delay in microseconds\n";
+        std::exit(1);
+    }
+
+    options.pacing.fps = values.get<int>("fps");
+    if (options.pacing.fps < 0) {
+        std::cerr << "--fps expects a non-negative rate (0 = unpaced)\n";
+        std::exit(1);
+    }
+    options.pacing.burst = values.get<int>("burst");
+    if (options.pacing.burst < 0) {
+        std::cerr << "--burst expects a non-negative frame count (0 = off)\n";
+        std::exit(1);
+    }
+    options.pacing.burstPeriodMs = values.get<int>("period-ms");
+    if (options.pacing.burstPeriodMs < 0) {
+        std::cerr << "--period-ms expects a non-negative idle gap in milliseconds\n";
+        std::exit(1);
+    }
+
+    options.logLevel = values.get<std::string>("log-level");
+    if (options.logLevel != "trace" && options.logLevel != "debug" && options.logLevel != "info" &&
+        options.logLevel != "warn" && options.logLevel != "err" && options.logLevel != "off") {
+        std::cerr << "unknown --log-level '" << options.logLevel
+                  << "': expected trace, debug, info, warn, err or off\n";
+        std::exit(1);
+    }
+
+    options.timings = values.get<bool>("timings");
+    options.syncInputs = values.get<bool>("sync-inputs");
+    options.freshPayload = values.get<bool>("payload-fresh");
+
     if (options.durationSeconds < 1) {
         options.durationSeconds = 1;
     }
