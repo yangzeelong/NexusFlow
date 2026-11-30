@@ -536,6 +536,49 @@ void Worker::RunJoin() {
         // only drop or only forward, so readers see every recorded number.
         PublishCounters();
     }
+
+    // The loop returns as soon as the stop flag is set, which can happen before
+    // the pass that would have seen every input closed. A normal drain must not
+    // lose a cached incomplete group just because the worker was between passes
+    // at that moment, so flush whatever is left here. Cancel and a plain stop
+    // leave the cache alone: only a drain forwards partial groups.
+    if (m_drainRequested.load()) {
+        std::uint64_t joinDroppedAtExit = 0;
+        for (auto it = messageCache.begin(); it != messageCache.end();) {
+            auto& messageMap = it->second;
+            const std::size_t present = messageMap.size();
+            Message joinedMessage = MakeMessage(std::move(messageMap));
+            const std::size_t missing = expectedInputCount > present ? expectedInputCount - present : 0;
+            try {
+                m_modulePtr->ProcessTimed(joinedMessage);
+                AddProcessed(1);
+            } catch (const std::exception& e) {
+                LOG_ERROR("Module '{}' threw while processing a partially joined batch: {}",
+                          m_modulePtr->GetModuleName(), e.what());
+                AddFailed();
+                m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+            } catch (...) {
+                LOG_ERROR("Module '{}' threw an unknown exception while processing a partially joined batch.",
+                          m_modulePtr->GetModuleName());
+                AddFailed();
+                m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
+            }
+            AddDropped(missing);
+            AddJoinExpired(missing);
+            joinDroppedAtExit += missing;
+            it = messageCache.erase(it);
+        }
+        cacheArrivalMs.clear();
+        if (joinDroppedAtExit > 0 && m_modulePtr->m_dropEventsEnabled) {
+            DropInfo info;
+            info.from = m_modulePtr->GetModuleName();
+            // No single target edge: the group as a whole was abandoned.
+            info.reason = DropReason::kJoinTimeout;
+            info.count = joinDroppedAtExit;
+            m_modulePtr->NotifyDropped(info);
+        }
+        PublishCounters();
+    }
 }
 
 std::size_t Worker::OutputRoom() const {
