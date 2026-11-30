@@ -82,7 +82,7 @@ nothing measurable.
 | implementation | threads / workers | specifics |
 | --- | --- | --- |
 | raw | 6 (producer + 4 stages + sink) | bounded SPSC ring per edge (64), `yield` on full/empty; `--workers` is ignored because one thread per stage is the baseline |
-| Taskflow | 4 (`tf::Executor executor(4)`) | `tf::Pipeline` with 4 lines and 5 serial pipes (frame creation + 4 stages; the last pipe also counts delivery); token stays on its line, no queue between stages, so `--capacity` is unused |
+| Taskflow | 4 (`tf::Executor executor(4)`) | `tf::Pipeline` with 4 lines and 6 serial pipes (frame creation + 4 stages + sink); token stays on its line, no queue between stages, so `--capacity` is unused |
 | TBB `parallel_pipeline` | 4 arena slots (`global_control::max_allowed_parallelism(4)`) | six `serial_in_order` filters (source + 4 stages + sink); `max_live_tokens` = capacity (64) |
 | TBB `flow::graph` | 4 arena slots | one `input_node` source + four serial `function_node` stages + one serial sink node; TBB's node buffers are unbounded, the 64-frame bound is an in-flight counter in the source |
 | NexusFlow (default) | 6 module threads | active source module + 4 stages + sink, one thread per module, capacity 64 per edge; `--workers` is not a NexusFlow flag |

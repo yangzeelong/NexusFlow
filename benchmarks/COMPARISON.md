@@ -36,7 +36,7 @@ whole process):
 | raw (`raw_pipeline.cpp`) | 6: producer + 4 stage threads + sink | one thread per stage is the point of this lower bound, so `--workers` is ignored; one bounded SPSC ring per edge, `--capacity 64` |
 | TBB `flow::graph` (`tbb_graph.cpp`) | 4 (`tbb::global_control::max_allowed_parallelism(4)`) | one `input_node` source + four `function_node<Frame, Frame, serial>` stages + one serial sink; TBB's internal queues are unbounded, the 64-frame bound is an in-flight counter in the source |
 | TBB `parallel_pipeline` (`tbb_pipeline.cpp`) | 4 arena slots (`global_control::max_allowed_parallelism(4)`) | six `serial_in_order` filters (source, four stages, sink); `max_live_tokens` = `--capacity` = 64 |
-| Taskflow master (`tf_pipeline.cpp`) | 4 (`tf::Executor executor(4)`) | `--workers` = number of parallel lines; `tf::Pipeline` has four lines and five serial pipes (frame creation + four stages, the last one also counts delivery); no queues, so `--capacity` is unused |
+| Taskflow master (`tf_pipeline.cpp`) | 4 (`tf::Executor executor(4)`) | `--workers` = number of parallel lines; `tf::Pipeline` has four lines and six serial pipes (frame creation + four stages + sink); no queues, so `--capacity` is unused |
 | FastFlow master (`fastflow_pipeline.cpp`, WSL2 only) | 6: one `ff_node_t` per stage (source + four stages + sink) | `--workers` is ignored (no pool); FastFlow's queues are unbounded unless `FF_BOUNDED_BUFFER` is defined, so the program calls `setXNode{Input,Output}QueueLength(64, true)` itself |
 | NexusFlow default (`--topology linear --modules 6 --capacity 64`) | 6: one thread per module (source + four stages + sink) | `--modules 6` / `--capacity 64`; `--workers` is not a NexusFlow flag |
 | NexusFlow `--pool-size 4` | 4 | same graph; the four non-join modules share four pool threads |
@@ -461,7 +461,7 @@ per-frame numbers are tabulated in the previous section.
 ### Taskflow: what it does not pay for
 
 1. **A token stays on its line.** With `--workers` lines each held by one
-   worker, a frame is processed by the same thread from pipe 1 to pipe 5. No
+   worker, a frame is processed by the same thread from pipe 1 to pipe 6. No
    queue, no wake-up, no cross-core hand-off.
 2. **No per-message allocation or atomics.** Frames live in a per-line
    `std::array` indexed by `Pipeflow::line()`; the steady state touches no heap

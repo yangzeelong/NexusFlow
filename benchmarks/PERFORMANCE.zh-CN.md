@@ -72,7 +72,7 @@ TBB `parallel_pipeline`、FastFlow 显式设定的队列和 raw 的环深度一�
 | 实现 | 线程 / worker | 细节 |
 | --- | --- | --- |
 | raw | 6（producer + 4 stage + sink） | 每条边一个有界 SPSC 环（64），满/空时 `yield`；`--workers` 被忽略，因为这个基线就是“每级一条线程” |
-| Taskflow | 4（`tf::Executor executor(4)`） | `tf::Pipeline` 4 行、5 条 serial pipe（造帧 + 4 级，最后一条同时记交付）；token 留在本行，级间无队列，所以 `--capacity` 不生效 |
+| Taskflow | 4（`tf::Executor executor(4)`） | `tf::Pipeline` 4 行、6 条 serial pipe（造帧 + 4 级 + sink）；token 留在本行，级间无队列，所以 `--capacity` 不生效 |
 | TBB `parallel_pipeline` | 4 个 arena 槽（`global_control::max_allowed_parallelism(4)`） | 6 个 `serial_in_order` filter（source + 4 级 + sink）；`max_live_tokens` = capacity（64） |
 | TBB `flow::graph` | 4 个 arena 槽 | 1 个 `input_node` source + 4 个 serial `function_node` stage + 1 个 serial sink 节点；TBB 节点缓冲无界，64 帧的上限是 source 里的在飞计数 |
 | NexusFlow（默认） | 6 个模块线程 | 活跃 source 模块 + 4 stage + sink，每模块一线程，每条边 capacity 64；`--workers` 不是 NexusFlow 的参数 |
