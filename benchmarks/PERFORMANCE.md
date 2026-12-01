@@ -18,6 +18,12 @@ in [`comparison/results/`](comparison/results/).
 
 The GPU benchmark plan is separate: [`gpu/README.md`](gpu/README.md).
 
+> **Update 2026-12-01:** a hot-path optimization pass moved the empty-chain
+> number from 3.16 to 4.24 M msg/s (+34%). The re-measured comparison is in
+> [`COMPARISON.md`](COMPARISON.md#update-2026-12-01--the-20-hot-path-optimization);
+> raw rows in
+> [`comparison/results/opt-2026-12-01-wsl.csv`](comparison/results/opt-2026-12-01-wsl.csv).
+
 ## Part I — cross-framework comparison (2026-11-26)
 
 ### Compared repositories

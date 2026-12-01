@@ -9,6 +9,63 @@ and rgb payload runs) are in [`comparison/CASES.md`](comparison/CASES.md); this
 file reports the default case: four stages, 64-byte frames, `--workers 4
 --capacity 64`.
 
+## Update 2026-12-01 — the 2.0 hot-path optimization
+
+The tables below are the pre-optimization baseline (2026-11-26). A later pass
+over the framework hot path moved the empty-chain number by a third; this
+section records what changed and the re-measured comparison. Raw rows are in
+[`comparison/results/opt-2026-12-01-wsl.csv`](comparison/results/opt-2026-12-01-wsl.csv).
+
+### What changed
+
+Six commits, all in `include/` and `src/` (the harness is untouched):
+
+| commit | change | why |
+| --- | --- | --- |
+| `122c609` | `Module::ProcessTimed` resets its output slot in place; `Broadcast` stages without a temporary `PendingOutput`; `DispatchOutput` moves instead of copies | one fewer `std::string` + `Message` constructed and destroyed per message |
+| `6a68201` | `SpscQueue` caches the far index on each side (`m_cachedHead` / `m_cachedTail`) | the producer no longer pulls the consumer's `head` line on every push, nor the consumer the producer's `tail` on every pop |
+| `bede635` | `Message::GetCurrentTimestamp()` caches the millisecond value per thread, refreshed every 64 messages | removes a `system_clock::now()` per message |
+| `b43c3b6` | the blocking path's spin budget adapts per side: a successful spin raises it to 200 µs, a timeout drops it to 20 µs | a fixed 20 µs parks too early on a saturated edge; a fixed 100 µs burns a core when idle |
+| `78c1f81` | `MessageMeta::sourceName` becomes a 16-byte `SourceName` wrapper (an immutable string behind a `shared_ptr`, null when empty), so `Message` is 64 bytes instead of 80 | every edge moves a Message per hop; 80 bytes touched a second cache line |
+| `a38ccba` | the worker loop keeps its scratch `Message`s outside the loop; `ProcessTimed` resets in place | removes a default `Message` construction per iteration |
+
+### Re-measured (WSL2, 8 pinned CPUs, 30 s × 3, median)
+
+Empty chain (`--iters 0`), six modules, `--capacity 64`:
+
+| build | M msg/s | vs original |
+| --- | ---: | ---: |
+| NexusFlow original | 3.16 | — |
+| NexusFlow after the first four commits | 3.48 | +10% |
+| NexusFlow current | 4.24 | +34% |
+
+Against Taskflow on the same machine and window:
+
+| implementation | threads | M msg/s |
+| --- | ---: | ---: |
+| Taskflow `--workers 4` | 4 | 4.51 |
+| Taskflow `--workers 6` | 6 | 3.97 |
+| NexusFlow `--modules 6 --capacity 64` | 6 | 4.24 |
+| NexusFlow `--modules 6 --capacity 256` | 6 | 4.38 |
+| NexusFlow `--modules 6 --capacity 1024` | 6 | 4.78 |
+
+At the protocol's `--capacity 64` NexusFlow is 6% behind Taskflow's four-line
+run; at equal thread count (six) it is 7% ahead; with a 256-deep edge it is
+within 3%, and at 1024 it is 6% ahead. The remaining gap at capacity 64 is the
+edge buffer, not the hot path: the ring is full for most of the run, so the
+producer and consumer keep re-reading each other's index line, and a deeper
+ring removes that.
+
+Compute (`--iters 500`):
+
+| implementation | M msg/s |
+| --- | ---: |
+| Taskflow `--workers 4` | 0.321 |
+| NexusFlow `--modules 6 --capacity 64` | 0.350 |
+
+Fixed rate (`--fps 60`, `--iters 500`): NexusFlow holds 0.137 cores and p50
+~104 µs, i.e. the adaptive spin does not turn an idle pipeline into a busy one.
+
 ## What was run
 
 All implementations process the same six-module chain:
