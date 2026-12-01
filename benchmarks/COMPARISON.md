@@ -33,21 +33,21 @@ Six commits, all in `include/` and `src/` (the harness is untouched):
 
 Empty chain (`--iters 0`), six modules, `--capacity 64`:
 
-| build | M msg/s | vs original |
+| build | M msg/s (median, 3-run range) | vs original |
 | --- | ---: | ---: |
-| NexusFlow original | 3.16 | — |
-| NexusFlow after the first four commits | 3.48 | +10% |
-| NexusFlow current | 4.24 | +34% |
+| NexusFlow original | 3.16 (3.16–3.22) | — |
+| NexusFlow after the first four commits | 3.48 (3.42–3.52) | +10% |
+| NexusFlow current | 4.24 (4.13–4.25) | +34% |
 
 Against Taskflow on the same machine and window:
 
-| implementation | threads | M msg/s |
+| implementation | threads | M msg/s (median, 3-run range) |
 | --- | ---: | ---: |
-| Taskflow `--workers 4` | 4 | 4.51 |
-| Taskflow `--workers 6` | 6 | 3.97 |
-| NexusFlow `--modules 6 --capacity 64` | 6 | 4.24 |
-| NexusFlow `--modules 6 --capacity 256` | 6 | 4.38 |
-| NexusFlow `--modules 6 --capacity 1024` | 6 | 4.78 |
+| Taskflow `--workers 4` | 4 | 4.51 (4.42–4.53) |
+| Taskflow `--workers 6` | 6 | 3.97 (3.81–4.12) |
+| NexusFlow `--modules 6 --capacity 64` | 6 | 4.24 (4.13–4.25) |
+| NexusFlow `--modules 6 --capacity 256` | 6 | 4.38 (4.36–4.38) |
+| NexusFlow `--modules 6 --capacity 1024` | 6 | 4.78 (4.72–4.79) |
 
 At the protocol's `--capacity 64` NexusFlow is 6% behind Taskflow's four-line
 run; at equal thread count (six) it is 7% ahead; with a 256-deep edge it is
@@ -58,13 +58,14 @@ ring removes that.
 
 Compute (`--iters 500`):
 
-| implementation | M msg/s |
+| implementation | M msg/s (median, 3-run range) |
 | --- | ---: |
-| Taskflow `--workers 4` | 0.321 |
-| NexusFlow `--modules 6 --capacity 64` | 0.350 |
+| Taskflow `--workers 4` | 0.321 (0.321–0.322) |
+| NexusFlow `--modules 6 --capacity 64` | 0.350 (0.342–0.361) |
 
-Fixed rate (`--fps 60`, `--iters 500`): NexusFlow holds 0.137 cores and p50
-~104 µs, i.e. the adaptive spin does not turn an idle pipeline into a busy one.
+Fixed rate (`--fps 60`, `--iters 500`): NexusFlow holds 0.137 cores
+(0.137–0.138) and p50 ~104 µs (101.5–107.5), i.e. the adaptive spin does not
+turn an idle pipeline into a busy one.
 
 ## What was run
 
