@@ -101,8 +101,9 @@ bool Module::ProcessTimed(Message& inputMessage) {
     const bool produced = m_hasPendingOutput;
     if (m_hasPendingOutput) {
         DispatchOutput(m_pendingOutput, elapsedMs);
-        m_hasPendingOutput = false;
-        m_pendingOutput = PendingOutput();
+        // Reset in place: assigning a temporary PendingOutput would construct and
+        // destroy a std::string and a Message on every message.
+        ClearPendingOutput();
     }
     m_activeInputTimingMs.clear();
     FlushDroppedEvents();
