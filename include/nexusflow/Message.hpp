@@ -2,7 +2,7 @@
 #define NEXUSFLOW_MESSAGE_HPP
 
 #include <atomic>
-#include <chrono> // <-- [新增] 包含 <chrono> 头文件
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <map>
@@ -309,8 +309,22 @@ private:
 
     // --- Static Helpers ---
     static uint64_t GenerateMessageId() {
+        // Hand out ids in blocks of 64 per thread: one relaxed fetch_add per
+        // block instead of one per message. Ids stay unique; cross-thread
+        // ordering was never guaranteed (the counter is relaxed).
+        // Cost: ids are no longer monotonic across threads (still increasing
+        // within one thread). Today a messageId is only the join grouping key
+        // (Worker's messageCache[messageId][inputEdge]) and uniqueness is all
+        // that is required; revisit if it is ever treated as "newer is larger".
+        static constexpr uint64_t kIdBlock = 64;
         static std::atomic<uint64_t> counter{0};
-        return counter.fetch_add(1, std::memory_order_relaxed);
+        static thread_local uint64_t next = 0;
+        static thread_local uint64_t end = 0;
+        if (next == end) {
+            next = counter.fetch_add(kIdBlock, std::memory_order_relaxed);
+            end = next + kIdBlock;
+        }
+        return next++;
     }
 
     static uint64_t GetCurrentTimestamp() {

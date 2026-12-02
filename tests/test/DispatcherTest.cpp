@@ -21,6 +21,20 @@ TEST(DispatcherTest, SendToReportsUnknownOutput) {
     EXPECT_FALSE(dispatcher.SendTo("missing", MakeMessage(1)));
 }
 
+TEST(DispatcherTest, BroadcastWithNoSubscribersIsANoOp) {
+    // A module can broadcast without having a downstream edge. The cached
+    // single-subscriber iterator must compare against end() even when no
+    // AddSubscriber() ever ran; a default-constructed (singular) iterator would
+    // be undefined behaviour in that comparison.
+    Config config;
+    ViewPtr<Config> configView{&config};
+    dispatcher::Dispatcher dispatcher(configView);
+
+    dispatcher.Broadcast(MakeMessage(1));
+
+    EXPECT_EQ(dispatcher.DroppedCount(), static_cast<std::uint64_t>(0));
+}
+
 TEST(DispatcherTest, SendToReportsDeliveredMessage) {
     Config config;
     ViewPtr<Config> configView{&config};

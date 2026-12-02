@@ -23,7 +23,7 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | `include/nexusflow/` | 公开头文件（Message/Module/Pipeline/PipelineBuilder/ModuleFactory/MetricsCollector/Logging…） |
 | `src/` | 框架实现：`base/`（Graph、队列）、`core/`（Worker）、`module/`（ModuleActor）、`dispatcher/`、`pipeline/impl/`、`common/`（MetricsCollector、Logging 实现） |
 | `include/nexusflow/common/` | 公开的 header-only 容器/工具：`Any`、`ConcurrentQueue`、`Optional`、`ViewPtr`（`Nexusflow::nexusflow_common` INTERFACE target） |
-| `tests/test/` | gtest 用例（`nexusflow_tests`，当前 232 个，见 §3）；**全部用例都在这一层**，没有第二处 test 目录 |
+| `tests/test/` | gtest 用例（`nexusflow_tests`，当前 236 个，见 §3）；**全部用例都在这一层**，没有第二处 test 目录 |
 | `examples/` | 3 个纯框架示例：`1-how-to-use`、`2-linear-vision-pipline`、`3-joined-vision-pipline` |
 | `benchmarks/` | 两个基准目标：Google Benchmark 用例（`nexusflow_benchmarks`）与端到端吞吐（`pipeline_benchmark`，`--capacity`）；**全部基准源码都在这一层**；测量规则见 [`benchmarks/README.md` 的「测量协议」节](benchmarks/README.md#测量协议) |
 | `cmake/` | `include.cmake`（第三方依赖 include）、`Summary.cmake`、`3rdparty/*.cmake`（FetchContent 定义） |
@@ -114,8 +114,8 @@ cmake --build build --config Release --parallel 16
 ./build/tests/Release/nexusflow_tests.exe
 ```
 
-实测：`build/src/Release/nexusflow.lib` 编译通过，`nexusflow_tests` **232 tests
-from 34 suites，PASSED 232**（MSVC 19.40）。
+实测：`build/src/Release/nexusflow.lib` 编译通过，`nexusflow_tests` **236 tests
+from 34 suites，PASSED 236**（MSVC 19.40）。
 
 ---
 
@@ -125,7 +125,7 @@ from 34 suites，PASSED 232**（MSVC 19.40）。
 ./build/tests/nexusflow_tests   # Unix（Makefiles 默认布局）；Windows 见上（build/tests/Release/）
 ```
 
-- 当前 232 个用例（34 个 suite）：消息 7、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 4、日志 8、Config 3、MessageMeta 3、SpscQueue 18、SpscMessageStress 1、Timer 2、模块钩子 21、Pipeline 生命周期 6、Pipeline 严格生命周期 5、Pipeline 边模式 10、Pipeline 错误路径 15、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 8、Pipeline 上下文 12、Pipeline 排水 5、Pipeline 取消 7、Pipeline 停机计时 4、Pipeline 停止报告 3、Worker 行为 9、Worker 启动 3、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5。
+- 当前 236 个用例（34 个 suite）：消息 8、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 5、日志 8、Config 3、MessageMeta 3、SpscQueue 19、SpscMessageStress 1、Timer 2、模块钩子 21、Pipeline 生命周期 6、Pipeline 严格生命周期 5、Pipeline 边模式 10、Pipeline 错误路径 15、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 9、Pipeline 上下文 12、Pipeline 排水 5、Pipeline 取消 7、Pipeline 停机计时 4、Pipeline 停止报告 3、Worker 行为 9、Worker 启动 3、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5。
 - 用例数随手改：`./build/tests/Release/nexusflow_tests.exe --gtest_list_tests` 数一遍，别照抄本节。
 - 改框架（Message/Module/Pipeline/Dispatcher/Graph/Timer）**必须**跑；不要为了
   让测试通过而改测试语义。
@@ -173,9 +173,10 @@ from 34 suites，PASSED 232**（MSVC 19.40）。
   一条**带 lock 前缀的 `lock xadd`**（locked RMW），不是普通 `add`；relaxed 省的是环绕的
   屏障，不是 lock 前缀本身。热路径成本以目标编译器生成的汇编与实测为准。
 - 写者每个循环迭代结束调一次 `PublishCounters()` 发布；读者先调
-  `ObserveCounters()`（acquire fence）再读。`Worker::PublishCounters()` 用的是
-  **seq_cst fence**（比 acquire 配对所需的 release 更强），`Dispatcher` 内部用 release
-  fence——两者并不统一，描述时按各自实现写。读者可能读到"从未同时出现"的组合
+  `ObserveCounters()`（acquire fence）再读。`Worker::PublishCounters()` 与
+  `Dispatcher` 内部都用 **release fence**。注意这对 fence 之间没有原子握手，
+  fence-to-fence 并不建立 happens-before；快照的可见性由每个计数器自身的 relaxed
+  原子保证，fence 只影响重排。读者可能读到"从未同时出现"的组合
   （例如 pushed 已经 `+1` 而 popped 还没跟上），所以 `GetSnapshot()` **先填 modules 再填
   edges**：先读模块、后读它写出去的那条边，就不会看到凭空出现的消息。
 - 对外可写的入口（`Worker::RecordDropped` / `RecordFailed`）第一次被第二个线程调用时，

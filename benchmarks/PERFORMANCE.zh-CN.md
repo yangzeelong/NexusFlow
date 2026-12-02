@@ -6,7 +6,7 @@
   （FastFlow 行 2026-11-30 补测，仅 WSL2）；
   另加 2026-11-29 的补充：在同一组用例上分别用 NexusFlow 的两种队列满模式
   （不丢数据的 `block` / 实时的 `drop-oldest`）各测一遍；
-- **第二部分：NexusFlow 自身的参数扫描**（深度、容量、batch（2.0 前历史口径）、载荷、扇出/融合、外部注入、线程池、`--queue-full`、计时归因），2026-11-18 起。
+- **第二部分：NexusFlow 自身的参数扫描**（深度、容量、batch（2.0 前历史口径）、载荷、扇出/融合、外部注入、线程池、`--queue-full`、计时归因、perf/round2 的 A/B），2026-11-18 起。
 
 中文版；英文版见 [`PERFORMANCE.md`](PERFORMANCE.md)。第一部分的成本归因与代码级分析见英文技术附录
 [`COMPARISON.md`](COMPARISON.md)，本文件不重复维护。
@@ -1057,3 +1057,60 @@ perf script -i p0.data > p0.txt
 本身变成可选（`--no-latency`），那是测量成本，不是框架成本。
 
 两条改动都已回退；真正留下的是 16.4 的那一处（关掉计时就不读钟）。
+
+### 17. perf/round2 的优化与 A/B 结果（2026-12-02）
+
+提交为 `perf/round2` 的 perf commit（基于 `8470137`）。本轮只改热路径实现，公开 API
+不变；`m_tail` / `m_head` 与唤醒标志仍为 `seq_cst`。A/B 脚本是本地临时脚本，不随仓库跟踪。
+
+#### 17.1 改动
+
+| # | 文件 | 改动 | 预期作用 |
+| --- | --- | --- | --- |
+| 1 | `common/SpscQueue.hpp` | 容量为 2 的幂时 `SlotIndex()` 用 `& (N-1)` 代替 `% N` | 去掉热路径上的运行期除法（约 30–40 周期）；非 2 的幂仍取模 |
+| 2 | `common/SpscQueue.hpp` | 自旋轮询拆分：进度每 16 tick、时钟与 shutdown 每 128 tick；重试每 4 tick 才重读一次 cached head | 减少自旋期间的读钟与跨核 cache line 争用 |
+| 3 | `Message.hpp` | `GenerateMessageId()` 每线程按 64 个一块领取，线程内自增 | 每条消息一次 `lock xadd` 摊到 64 条一次；id 仍唯一，跨线程不保序 |
+| 4 | `core/Worker.cpp` | 单输入边直接 `tryPop(0)`，跳过 `(cursor+i) % n` | 线性链上省一次取模、分支和 cursor 自增 |
+| 5 | `core/Worker.hpp` | `PublishCounters()` 由 seq_cst fence 改为 release fence | 去掉写端每轮一次的全屏障 |
+| 6 | `dispatcher/Dispatcher.*` | 缓存唯一订阅者，`Broadcast` 两个重载走快路径 | 跳过 `unordered_map` 遍历 |
+
+#### 17.2 口径
+
+m6、capacity 64、`--cpus 8`；每轮 `--duration 10 --repeat 1`，取 `csv,` 第 17 列
+（`delivered/wall`）的逐轮中位数。A = `8470137` 构建，B = 本轮 perf commit 的构建
+（两者源码差异就是 §17.1 这六项；之后只改过文档，源码未变）；同机 WSL2 g++-11，每轮先 A 后 B。
+
+每行是一次对照：`N × 10 s` = N 轮、每轮 10 s；A/B 是这 N 轮的中位吞吐；`变化` =
+(B−A)/A；`逐轮 B>A` = N 轮里 B 更快的轮数。方向看"逐轮 B>A"是否一边倒，幅度看中位差，
+单轮本身的波动（约 2%–7%）比中位差还大时只能当区间。
+
+#### 17.3 结果
+
+| 场景 | A | B | 变化 | 逐轮 B>A |
+| --- | ---: | ---: | ---: | ---: |
+| empty，3 × 10 s（最终提交） | 3.899 M | 4.087 M | +4.8% | 3/3 |
+| empty，7 × 10 s（06:45） | 4.439 M | 4.551 M | +2.5% | 7/7 |
+| empty，5 × 10 s，B 先（反向校验） | 4.440 M | 4.636 M | +4.4% | 5/5 |
+| compute，3 × 10 s（最终提交） | 0.223 M | 0.226 M | +1.3% | 2/3 |
+| compute，7 × 10 s（06:45） | 0.379 M | 0.387 M | +2.1% | 5/7 |
+
+#### 17.4 读法
+
+- empty 方向可信（同会话 12/12 与最终 3/3 同向），幅度落在 **+2.5% ~ +4.8%**；
+  20 s 窗口的中间版本测到过 +5.4%。
+- compute 的符号在 −0.8% ~ +3.2% 之间翻转，**判噪声，不宣称提升**。
+- 跨会话绝对值漂移约 7%（同一 HEAD 的 empty 中位 4.20–4.49 M），跨会话绝对值不可比。
+- 本轮没有逐条改动的单变量对照，只有合并 A/B；表 17.1 的"预期作用"是机理推测，
+  不是单独测得的收益。
+- 同提交下 `nexusflow_tests` 236/236 通过（含 4 个新增回归用例）。
+
+#### 17.5 复现
+
+空链；compute 加 `--workload compute --compute-iters 500`：
+
+```bash
+./pipeline_benchmark --topology linear --modules 6 --capacity 64 \
+    --duration 10 --repeat 1 --cpus 8 --label A
+./pipeline_benchmark --topology linear --modules 6 --capacity 64 \
+    --duration 10 --repeat 1 --cpus 8 --label B
+```
