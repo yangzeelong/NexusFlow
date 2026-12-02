@@ -52,6 +52,21 @@
    孤立提交；rebase 后按 1.2 核对树一致。
 5. 汇报逐条给结论 + 证据（用例名、命令、数字），误报也要写清为什么是误报。
 
+1.7 **分支模型**（trunk-based，短分支）：
+
+- 长期分支只有 `master`（唯一主干，始终可发布）与按需的 `release/x.y`（只为旧大版本发补丁）。
+- 短期分支一律从 `master` 切、PR 回 `master`，前缀固定：`feat/`、`perf/`、`fix/`、
+  `hotfix/x.y.z`（从发布 tag 切）、`refactor/`、`docs/`、`chore/`。
+- 生命周期 ≤ 2 周；每天同步 `master`；合并统一用 merge commit（不 squash，保留 hash）；
+  合并后删除远端分支。
+- 发布：版本号 + CHANGELOG 走 `release/x.y.z` PR → 合并 → 在 `master` head 打 annotated
+  tag `vX.Y.Z` →（可选）GitHub Release。补丁从对应 tag 切 `hotfix/x.y.z`，合回 `master`
+  后打 `vX.Y.Z`。
+- **不设长期 `experimental` / `develop` 分支**：实验功能用短分支 + 默认关闭的编译/配置
+  开关交付；未稳定前用 `vX.Y.Z-alpha.N` / `-rc.N` 预发布 tag 标记，不另起一条主干。
+- `master` 受保护：只接受 PR，要求 Windows/MSVC 与 Linux/GCC 两项检查绿、对话全部
+  resolved，禁止直推与强推。
+
 ## 2. 代码约束
 
 2.1 **计数单写者**：每个模块的 processed / dropped / join-expired / failed 只能有一个写线程
