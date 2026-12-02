@@ -1,8 +1,10 @@
 #include "nexusflow/Message.hpp" // Assumes Message.hpp is in this include path
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <string>
 #include <thread>
 #include <vector>
@@ -215,4 +217,63 @@ TEST_F(MessageTest, Multithreading) {
 
     // If the test completes without crashing, it's a good indication of thread safety.
     SUCCEED();
+}
+
+// --- Message ID Allocation Tests ---
+// GenerateMessageId() now leases ids in blocks of 64 per thread and increments
+// thread-locally inside a block. This pins the two properties that change must
+// keep: ids are unique across threads, and they never go backwards within one
+// thread (a later block always starts above the previous block's end).
+TEST_F(MessageTest, MessageIdsAreUniqueAcrossThreadsAndIncreasingPerThread) {
+    constexpr int kThreads = 8;
+    constexpr int kPerThread = 20000; // spans many 64-id blocks per thread
+
+    std::vector<std::vector<std::uint64_t>> ids(kThreads);
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&ids, t, kPerThread]() {
+            ids[t].reserve(kPerThread);
+            for (int i = 0; i < kPerThread; ++i) {
+                const Message message = MakeMessage(i);
+                ids[t].push_back(message.GetMetaData().messageId);
+            }
+        });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+
+    std::vector<std::uint64_t> all;
+    all.reserve(static_cast<std::size_t>(kThreads) * kPerThread);
+    for (int t = 0; t < kThreads; ++t) {
+        ASSERT_EQ(ids[t].size(), static_cast<std::size_t>(kPerThread));
+        for (std::size_t i = 1; i < ids[t].size(); ++i) {
+            ASSERT_LT(ids[t][i - 1], ids[t][i]) << "thread " << t << " saw a non-increasing id";
+        }
+        all.insert(all.end(), ids[t].begin(), ids[t].end());
+    }
+
+    std::sort(all.begin(), all.end());
+    EXPECT_EQ(std::adjacent_find(all.begin(), all.end()), all.end()) << "two messages got the same id";
+}
+
+// The creation timestamp must follow the clock, not a per-thread message cache.
+// Before the fix the value was refreshed only every 64 messages, so the first
+// message after an idle period could carry a timestamp about a second old.
+TEST_F(MessageTest, TimestampReflectsCreationTimeAfterIdle) {
+    const Message first = MakeMessage(1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const Message second = MakeMessage(2);
+
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+    const auto stamp = static_cast<std::int64_t>(second.GetMetaData().timestamp);
+    // A stale cached value would be ~300 ms behind; allow scheduling jitter.
+    EXPECT_GE(stamp, now - 100) << "timestamp did not follow the clock after idle";
+    EXPECT_LE(stamp, now + 100);
+    EXPECT_GE(static_cast<std::int64_t>(second.GetMetaData().timestamp) -
+                  static_cast<std::int64_t>(first.GetMetaData().timestamp),
+              200);
 }

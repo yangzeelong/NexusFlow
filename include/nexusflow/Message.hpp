@@ -2,11 +2,12 @@
 #define NEXUSFLOW_MESSAGE_HPP
 
 #include <atomic>
-#include <chrono> // <-- [新增] 包含 <chrono> 头文件
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <map>
 #include <mutex>
+#include <ostream>
 #include <sstream>
 #include <stdexcept> // for std::runtime_error
 #include <string>
@@ -15,12 +16,96 @@
 #include <typeinfo>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__linux__)
+#include <time.h>
+#endif
+
 namespace nexusflow {
 
+/**
+ * @brief The source name a message carries.
+ *
+ * Stored out of line (an immutable string behind a shared_ptr) so MessageMeta
+ * stays 48 bytes and a Message fits in one 64-byte cache line. Every edge moves
+ * a Message per hop, and a second cache line per message was measured at ~10% of
+ * the empty-chain throughput. An empty name -- the common case, since the
+ * framework never stamps one -- allocates nothing.
+ *
+ * The interface mirrors the std::string operations a source name needs (assign,
+ * compare, stream, empty/size/c_str), so existing call sites keep working.
+ */
+class SourceName {
+public:
+    SourceName() = default;
+    SourceName(const std::string& value) { Assign(value); }
+    SourceName(const char* value) { Assign(value); }
+
+    SourceName& operator=(const std::string& value) {
+        Assign(value);
+        return *this;
+    }
+    SourceName& operator=(std::string&& value) {
+        if (value.empty()) {
+            m_value.reset();
+        } else {
+            m_value = std::make_shared<const std::string>(std::move(value));
+        }
+        return *this;
+    }
+    SourceName& operator=(const char* value) {
+        Assign(value);
+        return *this;
+    }
+
+    const std::string& str() const {
+        static const std::string kEmpty;
+        return m_value ? *m_value : kEmpty;
+    }
+    const char* c_str() const { return str().c_str(); }
+    bool empty() const { return !m_value || m_value->empty(); }
+    std::size_t size() const { return str().size(); }
+
+    /// Convenience for callers that want a std::string copy.
+    operator std::string() const { return str(); }
+
+    friend bool operator==(const SourceName& lhs, const SourceName& rhs) { return lhs.str() == rhs.str(); }
+    friend bool operator!=(const SourceName& lhs, const SourceName& rhs) { return lhs.str() != rhs.str(); }
+    friend bool operator==(const SourceName& lhs, const char* rhs) { return lhs.str() == rhs; }
+    friend bool operator==(const char* lhs, const SourceName& rhs) { return lhs == rhs.str(); }
+    friend bool operator!=(const SourceName& lhs, const char* rhs) { return lhs.str() != rhs; }
+    friend bool operator!=(const char* lhs, const SourceName& rhs) { return lhs != rhs.str(); }
+    friend bool operator==(const SourceName& lhs, const std::string& rhs) { return lhs.str() == rhs; }
+    friend bool operator==(const std::string& lhs, const SourceName& rhs) { return lhs == rhs.str(); }
+
+    friend std::ostream& operator<<(std::ostream& os, const SourceName& name) { return os << name.str(); }
+
+private:
+    void Assign(const std::string& value) {
+        if (value.empty()) {
+            m_value.reset();
+        } else {
+            m_value = std::make_shared<const std::string>(value);
+        }
+    }
+
+    std::shared_ptr<const std::string> m_value;
+};
+
 struct MessageMeta {
-    uint64_t messageId = 0; // The unique identifier for the message
-    uint64_t timestamp = 0; // The timestamp when the message was created
-    std::string sourceName; // The name of the source of the message
+    // Globally unique correlation id. It is allocated in per-thread blocks and
+    // says nothing about creation order: do not use it to compare ages, and do
+    // not infer a sequence from it. Ordering/replay would need a separate id.
+    uint64_t messageId = 0;
+    uint64_t timestamp = 0; // Wall-clock creation time, milliseconds since epoch
+    SourceName sourceName;  // The name of the source of the message
 
     // Per-stage elapsed time, keyed by module name. The map is shared between
     // copies of one message and only deep-copied when a stage adds its own entry,
@@ -239,13 +324,49 @@ private:
 
     // --- Static Helpers ---
     static uint64_t GenerateMessageId() {
+        // Hand out ids in blocks of 64 per thread: one relaxed fetch_add per
+        // block instead of one per message. Ids stay unique; cross-thread
+        // ordering was never guaranteed (the counter is relaxed).
+        // Cost: ids are no longer monotonic across threads (still increasing
+        // within one thread). Today a messageId is only the join grouping key
+        // (Worker's messageCache[messageId][inputEdge]) and uniqueness is all
+        // that is required; revisit if it is ever treated as "newer is larger".
+        static constexpr uint64_t kIdBlock = 64;
         static std::atomic<uint64_t> counter{0};
-        return counter.fetch_add(1, std::memory_order_relaxed);
+        static thread_local uint64_t next = 0;
+        static thread_local uint64_t end = 0;
+        if (next == end) {
+            next = counter.fetch_add(kIdBlock, std::memory_order_relaxed);
+            end = next + kIdBlock;
+        }
+        return next++;
     }
 
     static uint64_t GetCurrentTimestamp() {
-        auto now = std::chrono::system_clock::now();
-        return std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        // Read the clock per message. A previous per-thread cache refreshed every
+        // 64 messages, which let a message created after an idle period (or at a
+        // low frame rate) carry a stale creation time -- at 60 FPS the cache
+        // spanned about one second. The coarse clocks below are cheap enough for
+        // the hot path and still reflect wall time; their granularity is a few
+        // milliseconds (Windows: the system time tick, about 15.6 ms).
+#if defined(_WIN32)
+        FILETIME fileTime;
+        GetSystemTimeAsFileTime(&fileTime);
+        ULARGE_INTEGER ticks;
+        ticks.LowPart = fileTime.dwLowDateTime;
+        ticks.HighPart = fileTime.dwHighDateTime;
+        // 100 ns units since 1601-01-01; drop the 1970 epoch offset, then to ms.
+        return static_cast<uint64_t>((ticks.QuadPart - 116444736000000000ULL) / 10000ULL);
+#elif defined(__linux__)
+        timespec now;
+        clock_gettime(CLOCK_REALTIME_COARSE, &now);
+        return static_cast<uint64_t>(now.tv_sec) * 1000ULL +
+               static_cast<uint64_t>(now.tv_nsec) / 1000000ULL;
+#else
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::system_clock::now().time_since_epoch())
+                                         .count());
+#endif
     }
 
 private:

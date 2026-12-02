@@ -115,6 +115,14 @@ inline std::shared_ptr<const BenchmarkFrame> MakeBenchmarkFrame(PayloadSpec spec
     return frame;
 }
 
+/// Source pacing for the fixed-rate (C7) and burst (C8) cases. Zero fields mean
+/// "as fast as the pipeline accepts", which is every other case.
+struct SourcePacing {
+    int fps = 0;            ///< 0 = unpaced; otherwise frames per second
+    int burst = 0;          ///< 0 = no bursts; otherwise frames per burst
+    int burstPeriodMs = 0;  ///< idle gap between bursts, milliseconds
+};
+
 /**
  * @class SourceModule
  * @brief Generates one message per invocation, optionally with a frame.
@@ -131,12 +139,14 @@ inline std::shared_ptr<const BenchmarkFrame> MakeBenchmarkFrame(PayloadSpec spec
  */
 class SourceModule : public nexusflow::Module {
 public:
-    SourceModule(std::string name, PayloadSpec spec, bool freshPerMessage, bool measureLatency = true)
+    SourceModule(std::string name, PayloadSpec spec, bool freshPerMessage, bool measureLatency = true,
+                 SourcePacing pacing = SourcePacing{})
         : nexusflow::Module(std::move(name)), m_spec(spec), m_freshPerMessage(freshPerMessage),
-          m_measureLatency(measureLatency) {}
+          m_measureLatency(measureLatency), m_pacing(pacing), m_pacedStart(Clock::now()) {}
 
 protected:
     void Process(nexusflow::Message&) override {
+        Pace();
         BenchmarkPayload payload;
         // `--observe none` drops this read: it is the harness's own cost, and the
         // point of that mode is to measure what the harness costs.
@@ -159,9 +169,28 @@ protected:
 private:
     std::shared_ptr<const BenchmarkFrame> MakeFrame() { return MakeBenchmarkFrame(m_spec); }
 
+    /// Blocks the module's own worker until the next frame is due. The pacing
+    /// lives in the source module so the graph sees the same producer a camera
+    /// or decoder would present: it simply does not emit more often than asked.
+    void Pace() {
+        if (m_pacing.fps > 0) {
+            const auto offset = std::chrono::nanoseconds(
+                static_cast<long long>(m_pacingSeq * 1000000000ull / static_cast<std::uint64_t>(m_pacing.fps)));
+            std::this_thread::sleep_until(m_pacedStart + offset);
+        } else if (m_pacing.burst > 0 && m_pacingSeq > 0 && m_pacing.burstPeriodMs > 0 &&
+                   m_pacingSeq % static_cast<std::uint64_t>(m_pacing.burst) == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(m_pacing.burstPeriodMs));
+            m_pacedStart = Clock::now();
+        }
+        ++m_pacingSeq;
+    }
+
     PayloadSpec m_spec;
     bool m_freshPerMessage = false;
     bool m_measureLatency = true;
+    SourcePacing m_pacing;
+    std::uint64_t m_pacingSeq = 0;
+    Clock::time_point m_pacedStart;
     std::shared_ptr<const BenchmarkFrame> m_sharedFrame;
 };
 

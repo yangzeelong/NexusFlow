@@ -121,6 +121,30 @@ TEST(SpscQueueTest, StatsTrackCountersAndCapacity) {
     EXPECT_EQ(stats.popped, 1u);
 }
 
+TEST(SpscQueueTest, HighWaterMarkDoesNotWrapWhenConsumerImmediatelyPops) {
+    SpscQueue<int> queue(1);
+    for (int i = 0; i < 256; ++i) {
+        // Reset only while the queue is idle, then race the next push against
+        // a consumer already waiting to pop the newly published item.
+        queue.resetHighWaterMark();
+        std::atomic<bool> start{false};
+        std::thread consumer([&queue, &start]() {
+            while (!start.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            int value = 0;
+            while (!queue.tryPop(value)) {
+                std::this_thread::yield();
+            }
+        });
+
+        start.store(true, std::memory_order_release);
+        EXPECT_TRUE(queue.push(i));
+        consumer.join();
+        EXPECT_EQ(queue.GetStats().highWaterMark, 1u) << "iteration " << i;
+    }
+}
+
 TEST(SpscQueueTest, UnboundedCapacityFallsBackToTheLockedQueue) {
     SpscQueue<int> queue(-1);
     EXPECT_FALSE(queue.hasLockFreeStorage());
@@ -373,6 +397,58 @@ TEST(SpscQueueTest, OverwriteOldestIsSafeUnderConcurrentPop) {
     EXPECT_GT(counters.discardedTotal, static_cast<std::uint64_t>(0)) << "the run must have exercised eviction";
     EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.discardedTotal);
     EXPECT_EQ(static_cast<std::uint64_t>(popped), counters.popped);
+}
+
+// A spinning producer no longer re-reads the consumer's head on every retry
+// (PutIfSpace(item, refresh) now skips it except every kSpinRefreshMask+1
+// attempts). This test keeps a one-slot ring full so the producer spends most
+// of its life on that path, then checks that a stale cached head never drops,
+// duplicates or reorders an item.
+TEST(SpscQueueTest, SpinWithStaleCachedHeadStillDeliversEveryItemInOrder) {
+    constexpr int kItems = 2000;
+    SpscQueue<int> queue(1);
+    std::atomic<bool> producerDone{false};
+    std::atomic<bool> pushFailed{false};
+
+    std::thread producer([&queue, &producerDone, &pushFailed, kItems]() {
+        for (int i = 0; i < kItems; ++i) {
+            if (!queue.push(i)) {
+                pushFailed.store(true, std::memory_order_relaxed);
+                return;
+            }
+        }
+        producerDone.store(true, std::memory_order_release);
+    });
+
+    // Let the producer fill the single slot and enter the spin path first.
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+    int expected = 0;
+    int value = 0;
+    while (expected < kItems) {
+        if (!queue.tryPop(value)) {
+            std::this_thread::yield();
+            continue;
+        }
+        // EXPECT, not ASSERT: the producer thread is still running, and a fatal
+        // assertion here would unwind past its join() and terminate the process.
+        EXPECT_EQ(value, expected);
+        ++expected;
+        // Periodically leave the ring full again so most pushes go through the
+        // spin path rather than the immediate PutIfSpace success.
+        if ((expected % 61) == 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+        }
+    }
+    producer.join();
+
+    EXPECT_FALSE(pushFailed.load());
+    EXPECT_TRUE(producerDone.load(std::memory_order_acquire));
+    EXPECT_TRUE(queue.isEmpty());
+    const auto counters = queue.GetStats();
+    EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(kItems));
+    EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(kItems));
+    EXPECT_EQ(counters.discardedTotal, static_cast<std::uint64_t>(0));
 }
 
 }    // namespace
