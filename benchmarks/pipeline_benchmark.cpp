@@ -395,6 +395,11 @@ Options ParseOptions(int argc, char* argv[]) {
         std::cerr << "--fps/--burst pace the active source; topology inject has a passive source\n";
         std::exit(1);
     }
+    if ((options.pacing.fps > 0 || options.pacing.burst > 0) && IsRawBaseline(options)) {
+        std::cerr << "--fps/--burst pace the framework source; baseline " << options.baseline
+                  << " has no source to pace\n";
+        std::exit(1);
+    }
     return options;
 }
 
