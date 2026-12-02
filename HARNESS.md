@@ -52,20 +52,8 @@
    孤立提交；rebase 后按 1.2 核对树一致。
 5. 汇报逐条给结论 + 证据（用例名、命令、数字），误报也要写清为什么是误报。
 
-1.7 **分支模型**（trunk-based，短分支）：
-
-- 长期分支只有 `master`（唯一主干，始终可发布）与按需的 `release/x.y`（只为旧大版本发补丁）。
-- 短期分支一律从 `master` 切、PR 回 `master`，前缀固定：`feat/`、`perf/`、`fix/`、
-  `hotfix/x.y.z`（从发布 tag 切）、`refactor/`、`docs/`、`chore/`。
-- 生命周期 ≤ 2 周；每天同步 `master`；合并统一用 merge commit（不 squash，保留 hash）；
-  合并后删除远端分支。
-- 发布：版本号 + CHANGELOG 走 `release/x.y.z` PR → 合并 → 在 `master` head 打 annotated
-  tag `vX.Y.Z` →（可选）GitHub Release。补丁从对应 tag 切 `hotfix/x.y.z`，合回 `master`
-  后打 `vX.Y.Z`。
-- **不设长期 `experimental` / `develop` 分支**：实验功能用短分支 + 默认关闭的编译/配置
-  开关交付；未稳定前用 `vX.Y.Z-alpha.N` / `-rc.N` 预发布 tag 标记，不另起一条主干。
-- `master` 受保护：只接受 PR，要求 Windows/MSVC 与 Linux/GCC 两项检查绿、对话全部
-  resolved，禁止直推与强推。
+1.7 **分支模型**：采用 GitHub Flow，长期分支只有 `master`；所有改动走短分支 + PR，发布用
+tag 标识。完整规则（命名、生命周期、发布与维护分支）见 §6。
 
 ## 2. 代码约束
 
@@ -119,3 +107,52 @@
 - 不在两处写同一段事实
 - 不用 C++17 语法
 - 不改没有复现的缺陷；不拿工作区代码替已提交的 head 辩护
+
+## 6. Git 分支策略
+
+### 6.1 分支模型
+
+采用 GitHub Flow，只有 `master` 一条长期分支。
+
+- `master` 是唯一长期开发分支。
+- 功能、修复、性能、文档改动一律使用短分支。
+- 不引入长期 `develop` 分支。
+- 发布版本用 Git tag 标识，不用长期 release 分支。
+- 仅当某个已发布旧版本确实需要持续维护时，才创建 `support/<major.minor>`。
+
+### 6.2 分支命名
+
+统一 `<type>/<short-description>`，小写、描述性、用连字符：
+
+- `feat/*` 新功能
+- `fix/*` 缺陷修复
+- `perf/*` 性能优化
+- `refactor/*` 内部重构
+- `docs/*` 文档
+- `test/*` 测试
+- `build/*` 构建系统与 CI
+- `experiment/*` 临时实验
+
+### 6.3 生命周期
+
+1. 常规开发分支从最新 `master` 切出。
+2. 每个分支只做一件独立的事。
+3. ready 后开 PR，目标 `master`。
+4. 合并前跑通构建、测试与 CI。
+5. 合并后删除远端与本地分支。
+6. 不复用已合并的旧分支做无关改动。
+
+### 6.4 分支维护
+
+- 常规开发分支以天计，不以月计。
+- 不把已完成的功能分支当历史存档。
+- 历史由 PR 记录与 Git tag 保存。
+- 含未合并提交的分支，在内容评审前不删除。
+- 实验分支结束后必须删除，或明确转正为常规开发。
+
+### 6.5 发布管理
+
+- 使用 annotated tag `v<major>.<minor>.<patch>`。
+- tag 必须指向 `master` 上已验证的提交。
+- 常规发布不创建 `release/*` 分支。
+- 只有多个已发布版本需要各自修 bug 时，才使用维护分支。
