@@ -13,9 +13,8 @@ cl /nologo /O2 /DNDEBUG /std:c++20 /EHsc /I "%TF%" "%SRC%tf_pipeline.cpp" /Fe:"%
 cl /nologo /O2 /DNDEBUG /std:c++20 /EHsc /I "%TBB%\include" "%SRC%tbb_pipeline.cpp" ^
    /Fe:"%SRC%cmp_tbbpipe.exe" /link /LIBPATH:"%TBB%\lib\intel64\vc14" tbb12.lib || exit /b 1
 cl /nologo /O2 /DNDEBUG /std:c++20 /EHsc "%SRC%raw_pipeline.cpp" /Fe:"%SRC%cmp_raw.exe" || exit /b 1
-rem ai-pipe: public headers only (src/api); the library is the prebuilt static lib
-rem (built with the DLL runtime, so /MD is required to match its RuntimeLibrary).
-cl /nologo /O2 /DNDEBUG /std:c++20 /EHsc /MD /I "C:\Code\ai-pipe-ref\src\api" "%SRC%ai_pipeline.cpp" ^
-   /Fe:"%SRC%cmp_ai.exe" /link /LIBPATH:"C:\Code\ai-pipe-ref\build-msvc\AMD64\lib\Release" ai_pipe.lib || exit /b 1
+rem FastFlow and RaftLib are WSL2-only: FastFlow's MSVC shim lacks
+rem pthread_cond_timedwait, and RaftLib master's typed class ports do not compile
+rem with the GCC 9/11 toolchain either. See build_wsl.sh.
 copy /y "%TBB%\redist\intel64\vc14\tbb12.dll" "%SRC%tbb12.dll" >nul
 echo build-ok

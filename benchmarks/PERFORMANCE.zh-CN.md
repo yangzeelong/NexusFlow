@@ -2,10 +2,11 @@
 
 本文件是基准台式机（i7-14700KF）上的正式实测记录，分两部分：
 
-- **第一部分：跨框架横评**（NexusFlow / raw / TBB ×2 / Taskflow / ai-pipe），2026-11-26；
+- **第一部分：跨框架横评**（NexusFlow / raw / TBB ×2 / Taskflow / FastFlow），2026-11-26
+  （FastFlow 行 2026-11-30 补测，仅 WSL2）；
   另加 2026-11-29 的补充：在同一组用例上分别用 NexusFlow 的两种队列满模式
   （不丢数据的 `block` / 实时的 `drop-oldest`）各测一遍；
-- **第二部分：NexusFlow 自身的参数扫描**（深度、容量、batch、载荷、扇出/融合、外部注入、线程池、`--queue-full`、计时归因），2026-11-18 起。
+- **第二部分：NexusFlow 自身的参数扫描**（深度、容量、batch（2.0 前历史口径）、载荷、扇出/融合、外部注入、线程池、`--queue-full`、计时归因），2026-11-18 起。
 
 中文版；英文版见 [`PERFORMANCE.md`](PERFORMANCE.md)。第一部分的成本归因与代码级分析见英文技术附录
 [`COMPARISON.md`](COMPARISON.md)，本文件不重复维护。
@@ -22,7 +23,7 @@ GPU benchmark 是另一份计划：[`gpu/README.md`](gpu/README.md)。
 | NexusFlow | https://github.com/yangzeelong/Nexusflow | `2f2d021` + passive-source 修复 `2593711`（本地，未提交） |
 | oneTBB | https://github.com/uxlfoundation/oneTBB | tag `v2021.13.0` |
 | Taskflow | https://github.com/taskflow/taskflow | `9d9cea0`（2026-10-14），header-only，C++20 |
-| ai-pipe | https://github.com/yangzeelong/ai-pipe | `c33edf1`（2026-02-12），静态库 |
+| FastFlow | https://github.com/fastflow/fastflow | master `2026-11-30`，header-only；仅 WSL2（MSVC 的 pthread shim 缺 `pthread_cond_timedwait`） |
 
 ### 测试机（基准台式机）
 
@@ -47,8 +48,7 @@ GPU benchmark 是另一份计划：[`gpu/README.md`](gpu/README.md)。
 | NexusFlow（WSL2） | g++-11 11.4.0，CMake `Release` | `-O3 -DNDEBUG` |
 | raw / TBB / Taskflow（Windows） | MSVC 14.40 | `/O2 /DNDEBUG /std:c++20` |
 | raw / TBB / Taskflow（WSL2） | g++-11 11.4.0 | `-O3 -DNDEBUG -std=c++17`（Taskflow `-std:c++20`） |
-| ai-pipe（Windows） | MSVC 14.40，静态 `ai_pipe.lib` | `/O2 /Ob2 /DNDEBUG /std:c++20`，`/MD` |
-| ai-pipe（WSL2） | g++-11 11.4.0，静态 `libai_pipe.a` | `-O3 -DNDEBUG -std=c++20` |
+| FastFlow（WSL2） | g++-11 11.4.0，header-only | `-O3 -DNDEBUG -std=c++17` |
 
 两侧都按各自平台 CMake `Release` 给 NexusFlow 用的那套 flags 编译。MSVC 没有
 `-O3`，`/O2` 就是它的“最大化速度”开关。
@@ -62,22 +62,22 @@ GPU benchmark 是另一份计划：[`gpu/README.md`](gpu/README.md)。
 | empty | 6（source + 4 stage + sink） | 5 | 无（`--iters 0`） | 30 s × 3 次 |
 | compute | 6（source + 4 stage + sink） | 5 | 每帧 500 次 `sin(x)*cos(x)` | 60 s × 3 次 |
 
-公共参数：每条边容量 64（`--capacity 64`），4 个 worker，绑定 8 个逻辑 CPU；对比
+公共参数：每条边容量 64（`--capacity 64`），4 个并发的 stage worker（各实现实际用的线程数见下表），绑定 8 个逻辑 CPU；对比
 程序丢弃 1 s warm-up，NexusFlow 丢弃一整次重复；只统计窗口内到达 sink 的帧，排水
 不计；结束时采 RSS。`cycles/帧` = CPU 秒 × 3.4176 GHz。NexusFlow 的边也支持无界队列
 （capacity ≤ 0 时回落到 `ConcurrentQueue`），横评统一用 64 是为了让 NexusFlow、
-TBB `parallel_pipeline`、ai-pipe 和 raw 的环深度一致；Part II §4 已证明容量 ≥4 后
+TBB `parallel_pipeline`、FastFlow 显式设定的队列和 raw 的环深度一致；Part II §4 已证明容量 ≥4 后
 吞吐就平了，这个上限不产生可测成本。
 
 | 实现 | 线程 / worker | 细节 |
 | --- | --- | --- |
-| raw | 6（producer + 4 stage + sink） | 每条边一个有界 SPSC 环（64），满/空时 `yield` |
-| Taskflow | 4 worker，5 条 serial pipe | token 留在本行，级间无队列 |
-| TBB `parallel_pipeline` | 4 个 arena 线程 | `max_live_tokens` = capacity（64），`global_control` 限制 arena |
-| TBB `flow::graph` | 4（arena） | 4 个 `function_node<Frame, Frame, serial>`，节点缓冲无界 |
-| NexusFlow（默认） | 6 个模块线程 | 活跃 source 模块 + 4 stage + sink，每模块一线程，每条边 capacity 64，batch 4 |
+| raw | 6（producer + 4 stage + sink） | 每条边一个有界 SPSC 环（64），满/空时 `yield`；`--workers` 被忽略，因为这个基线就是“每级一条线程” |
+| Taskflow | 4（`tf::Executor executor(4)`） | `tf::Pipeline` 4 行、6 条 serial pipe（造帧 + 4 级 + sink）；token 留在本行，级间无队列，所以 `--capacity` 不生效 |
+| TBB `parallel_pipeline` | 4 个 arena 槽（`global_control::max_allowed_parallelism(4)`） | 6 个 `serial_in_order` filter（source + 4 级 + sink）；`max_live_tokens` = capacity（64） |
+| TBB `flow::graph` | 4 个 arena 槽 | 1 个 `input_node` source + 4 个 serial `function_node` stage + 1 个 serial sink 节点；TBB 节点缓冲无界，64 帧的上限是 source 里的在飞计数 |
+| NexusFlow（默认） | 6 个模块线程 | 活跃 source 模块 + 4 stage + sink，每模块一线程，每条边 capacity 64；`--workers` 不是 NexusFlow 的参数 |
 | NexusFlow（pool 4） | 4 个池槽 | 同图，`--pool-size 4`（source 也在池里） |
-| ai-pipe | 4 worker | `EngineConfig::stream(4, 64)`，统计开、同步协调关、满则丢最旧 |
+| FastFlow（WSL2） | 6 个节点线程 | 每级一个 `ff_node_t`（source + 4 级 + sink），`--workers` 被忽略；队列默认无界，程序自己调 `setXNode{Input,Output}QueueLength(64, true)` |
 
 ### 结果 —— empty（只算框架成本）
 
@@ -98,8 +98,7 @@ TBB `parallel_pipeline`、ai-pipe 和 raw 的环深度一致；Part II §4 已�
 | NexusFlow（默认） | WSL2 | 3.459 | 103.8 | 0.29 | 1.66 | 5.75 | 5,662 | 32/78/161 | 0 | 155 | 4.7 |
 | NexusFlow（pool 4） | Windows | 2.368 | 71.1 | 0.42 | 1.67 | 3.95 | 5,724 | 76/106/131 | 0 | 8 | 5.3 |
 | NexusFlow（pool 4） | WSL2 | 2.962 | 88.9 | 0.34 | 1.35 | 4.00 | 4,616 | 66/80/118 | 0 | 16 | 4.7 |
-| ai-pipe | Windows | 0.055 | 1.6 | 18.27 | 85.52 | 4.69 | 292,285 | 1,639/2,172/2,388 | 6,116,669 | 0 | 7.3 |
-| ai-pipe | WSL2 | 0.342 | 10.2 | 2.93 | 11.65 | 4.00 | 39,803 | 339/483/566 | 1,203,976 | 0 | 4.9 |
+| FastFlow | WSL2 | 7.729 | 231.9 | 0.13 | 0.78 | 6.00 | 2,653 | 1/38/54 | 0 | 0 | 4.7 |
 
 ### 结果 —— compute（每级 500 次迭代）
 
@@ -117,13 +116,13 @@ TBB `parallel_pipeline`、ai-pipe 和 raw 的环深度一致；Part II §4 已�
 | NexusFlow（默认） | WSL2 | 0.403 | 24.2 | 2.48 | 14.69 | 5.91 | 50,194 | 470/716/1,020 | 0 | 96 | 5.5 |
 | NexusFlow（pool 4） | Windows | 0.282 | 16.9 | 3.55 | 13.96 | 3.93 | 47,696 | 684/1,020/1,176 | 0 | 0 | 5.8 |
 | NexusFlow（pool 4） | WSL2 | 0.221 | 13.2 | 4.53 | 18.14 | 4.00 | 61,997 | 948/1,096/1,576 | 0 | 0 | 5.4 |
-| ai-pipe | Windows | 0.054 | 3.3 | 18.42 | 88.80 | 4.78 | 303,482 | 1,319/1,761/1,940 | 17,482,136 | 0 | 7.2 |
-| ai-pipe | WSL2 | 0.105 | 6.3 | 9.52 | 45.71 | 4.81 | 156,214 | 720/918/1,050 | 29,675,773 | 0 | 5.0 |
+| FastFlow | WSL2 | 0.382 | 22.9 | 2.62 | 15.73 | 6.00 | 53,744 | 386/901/1,136 | 0 | 0 | 4.8 |
 
 ### 结果 —— NexusFlow 的两种队列满模式（2026-11-29）
 
 上面的 NexusFlow 行是默认 `block` 策略：一条都不丢。同一个框架还有 `drop-oldest`，所以在当前 HEAD
-上用两种策略重跑了这两个用例——同样的 6 模块 / 5 条边、capacity 64、batch 4、8 个固定 CPU，
+上用两种策略重跑了这两个用例——同样的 6 模块 / 5 条边、capacity 64、batch 4（2.0 前的消息
+契约）、8 个固定 CPU，
 一次完整预热丢弃 + 3 次取中位，empty 30 s、compute 60 s。其余实现没有改动，沿用 2026-11-26 的行。
 
 | 用例 | 平台 | 策略 | 吞吐（M 帧/秒） | 交付（M 帧） | µs/帧 | µs CPU/帧 | 核 | cycles/帧 | p50/p95/p99 µs | 丢弃占比 | RSS MiB |
@@ -175,14 +174,15 @@ build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --
 * empty 档的“µs CPU/帧”包含等待策略：raw 在循环里 `yield`，NexusFlow 先自旋后
   park，TBB 阻塞。compute 档线程基本饱和，它是真实工作量。
 * `dropped (running)` 是运行期丢帧（harness 的 `midDropped`）：24 次 NF 运行全为 0；
-  四个阻塞型对比程序按定义也是 0。`droppedAtStop` 是窗口结束调 `Stop()` 时还在流水线
+  其余对比程序按定义也是 0。`droppedAtStop` 是窗口结束调 `Stop()` 时还在流水线
   里、没到 sink 的帧（停机残留，三次合计 0–155 帧），不是稳态丢帧。上面模式表里的
   `drop-oldest` 行是另一种策略：丢失记在边的 `discardedTotal` 上，不是模块丢帧，所以那张表
   给的是 `丢弃占比`。
-* ai-pipe 按设计丢帧（满则丢最旧），全部计入 `dropped (running)`：empty 档 WSL2 丢
-  4%、Windows 丢 54%，满载时两侧都在 60% 左右。吞吐仍只计到 sink 的帧。
-* ai-pipe 在 Windows 比 WSL2 慢 6.2×；厂商自带的 `ai_pipe_match.exe` 在同一台机器
-  复现了该差距，所以这是库在该平台的表现，不是探针问题。
+* FastFlow 只在 WSL2 测：它的 MSVC 端（`pthread_minport_windows.h`）没有
+  `pthread_cond_timedwait`，`build_win.bat` 不构建它。它的队列默认无界
+  （`ff/config.hpp` 只有定义了 `FF_BOUNDED_BUFFER` 才置 `FF_FIXED_SIZE`）；用默认
+  配置时该程序在 2 s 窗口内涨到 1.8 GB 常驻、p50 100 ms，所以表里这一行是显式把两个
+  方向都限到 64 的版本。
 * 运行间波动：raw 单程序三次 Windows 为 11.09–12.00 M fps，三次 WSL2 为
   9.72–11.81 M。只在同一会话内比较行。
 * Windows 的 compute 表有一部分是 codegen 差异：MSVC 内联了 Taskflow 的 lambda
@@ -197,8 +197,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 16
 
 # 对比程序
-benchmarks/comparison/build_win.bat          # Windows：cmp_raw、cmp_tbb、cmp_tbbpipe、cmp_tf、cmp_ai
-benchmarks/comparison/build_wsl.sh           # WSL2：/root/cmp_*
+benchmarks/comparison/build_win.bat          # Windows：cmp_raw、cmp_tbb、cmp_tbbpipe、cmp_tf
+benchmarks/comparison/build_wsl.sh           # WSL2：/root/cmp_*（多一个 cmp_ff）
 
 # 各跑一格
 build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 \
@@ -208,8 +208,8 @@ benchmarks/comparison/cmp_raw.exe --workers 4 --capacity 64 --cpus 8 \
 ```
 
 逐次 CSV：`comparison/results/windows.csv`、`comparison/results/wsl.csv`
-（头部记录本次会话条件；`cmp,`/`csv,` 是测量行，`rss,` 是常驻内存，`drop,` 只有
-ai-pipe 会输出）。
+（头部记录本次会话条件；`cmp,`/`csv,` 是测量行，`rss,` 是常驻内存，本部分所有程序
+都阻塞而不丢弃）。
 
 ---
 
@@ -237,13 +237,45 @@ ai-pipe 会输出）。
 
 本部分覆盖 **116 个 stat 档 / 489 条覆盖率断言**（`cov,` 行全部 ok，没有任何一次运行中出现丢弃）。
 
-三个同构基线（`--baseline`，都不分批，所以框架侧用 `--batch 1` 对照）：
+三个同构基线（`--baseline`，都不分批，与 2.0 的框架侧同口径）：
 
 | 口径 | 消息长什么样 | 用途 |
 | --- | --- | --- |
 | `raw` | 普通结构体，**不分配** | 任何框架成本的下界 |
 | `raw-alloc` | 每消息 `make_shared` 一个 payload 包装 | 扣掉「分配」这一项 |
 | `raw-message` | 直接用框架的 `nexusflow::Message` | 扣掉「Message 自身」这一项 |
+
+#### 0.0 2.0 单消息基线（2026-11-30，commit `8b0e115`，PR #47）
+
+2.0 删除了框架攒批，`--batch` 参数也已从 harness 删除（下表的数据是在它还只在 1 时跑的）。下表用与 §1 相同的口径重跑（linear、cap 8、空载荷、
+5 s × 3、`--observe full`、不绑核），用于确认去掉攒批后的基线：
+
+| 模块数 | 吞吐 (M msg/s) | CPU/消息 (µs) | 比上一档多花 (µs) | spread |
+| --- | --- | --- | --- | --- |
+| 2 | 2.766 | 0.719 | — | 3.3% |
+| 3 | 2.808 | 1.054 | +0.335 | 8.7% |
+| 4 | 2.606 | 1.511 | +0.457 | 6.9% |
+| 5 | 2.627 | 1.879 | +0.368 | 2.4% |
+| 6 | 2.585 | 2.256 | +0.377 | 3.1% |
+| 8 | 2.409 | 3.265 | +0.505/模块 | 1.8% |
+| 10 | 2.280 | 4.184 | +0.459/模块 | 3.0% |
+| 12 | 2.215 | 5.272 | +0.544/模块 | 4.8% |
+| 16 | 2.197 | 5.923 | +0.163/模块 | 1.7% |
+
+与 §1 的 1.0 batch1 同口径对比：3 模块 2.05 → 2.81 M msg/s（+37%），16 模块 1.76 → 2.20 M
+（+25%），16 模块 CPU/消息 8.755 → 5.923 µs（−32%）。拐点仍在 16 附近（16 模块 2.20 M，
+未跨到 18），与 §1 的结论一致。
+
+外部注入（`--topology inject`，cap 8，5 s × 3）：
+
+| 配置 | 吞吐 (M msg/s) | CPU/消息 (µs) | spread |
+| --- | --- | --- | --- |
+| inject 3, block | 2.984 | 0.993 | 2.3% |
+| inject 3, try | 2.934 | 1.003 | 2.0% |
+| inject 6, block | 2.465 | 2.343 | 5.6% |
+| inject 6, try | 2.540 | 2.321 | 5.1% |
+
+所有 `cov,` 行 `ok=1`，跑动中无丢弃/失败。历史 batch4 列只属于 1.0，不能与本节混读。
 
 #### 0.1 术语速查（先看这个再看表）
 
@@ -255,7 +287,7 @@ ai-pipe 会输出）。
 | **分配** | 每产生一条消息的那一次堆分配。算 `raw-alloc − raw`，按**每消息**计，与模块数无关。 |
 | **Message** | 消息被复制一次的开销（shared_ptr + 元数据）。算 `raw-message − raw-alloc`，按**每多一个模块**计。 |
 | **调度** | 框架把消息从上游搬到下游那一圈的额外开销。算 `框架 − raw-message`，按**每多一个模块**计。 |
-| **batch** | 一个 worker 一次取几条消息再处理（`maxBatchSize`，默认 4）。`batch1` = 一次一条，和裸基线同口径。 |
+| **batch** | 历史口径：1.0 允许一个 worker 一次取几条消息再处理（`maxBatchSize`，默认 4）。2.0 起一次 `Process()` 只处理一条消息，`--batch` 参数已删除；下文的 `batch4` 列是 2.0 之前的记录。 |
 | **高精度定时器** | delay 负载在 Windows 上用 `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`，不用 `sleep_for`；后者在长跑里会被合并到 15.6 ms tick（§8 末）。 |
 
 ### 1. 线性深度阶梯（CPU，µs/消息，中位数）
@@ -388,6 +420,9 @@ ai-pipe 会输出）。
 2. **再开大只买到尾部延迟**：p50 从 capacity 4 的 2 µs 涨到 64 的 7 µs、256 的 46 µs；p99 从 5 µs 涨到 112 µs，且 256 这一档 spread 21.9%，标 `unstable`。
 
 ### 5. 批大小（linear 3 模块，capacity 8）
+
+> 2.0 起该维度不存在：一次 `Process()` 只处理一条消息，`--batch` 参数也已删除。下表是 1.0 的历史
+> 记录，不能与 §0.0 的 2.0 结果混读。
 
 | batch | 吞吐 (msg/s) | CPU/消息 (µs) | 比上一档多花 (µs) | p50 (µs) | p99 (µs) | 稳定 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -813,13 +848,13 @@ build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 16 -
 
 #### 15.1 它做什么
 
-`--queue-full drop` 打开 `QueueFullPolicy::kDrop`：模块在广播前先看所有输出队列，
+`--queue-full drop` 打开 `QueueFullPolicy::kDropCurrent`：模块在广播前先看所有输出队列，
 **只要有一条满了就整条消息丢掉**并计数（计入 `ModuleSnapshot::droppedTotal`），而不是阻塞在
 `queue->push()` 上。默认 `block` 保持历史行为：阻塞，慢下游给上游施加背压。
 
 丢弃点不在队列里，而在模块的发送路径：`Dispatcher::Broadcast` 先读 `queue->capacity()/getSize()`，
-发现满就 `return`，消息**根本没有入队**。队列中已有的消息不会被驱逐（这是与 ai-pipe 的
-DropHead/DropTail 的本质区别：那边是队列内部 evict，这里是入队前拒收）。`drop-oldest`
+发现满就 `return`，消息**根本没有入队**。队列中已有的消息不会被驱逐（DropHead/DropTail 式
+的策略是队列内部 evict，这里是入队前拒收）。`drop-oldest`
 （§15.4）是它的反面：发送路径不阻塞，改为驱逐队首。
 
 全有或全无是刻意的：如果一条消息只进了部分输出队列，join 组就永远等不到另一半，下游会挂到
@@ -861,7 +896,7 @@ DropHead/DropTail 的本质区别：那边是队列内部 evict，这里是入�
 不施加配额，发送路径就是“push，满了就覆盖最旧的一条”。
 
 容量 64 的均衡链根本填不满边，所以策略必须在**过载**形状上测：`linear`，6 模块 / 5 条边，
-capacity 64，batch 1，8 个固定 CPU，stage 1 每帧延迟 2 ms，源不限速，30 s × 3 次取中位。
+capacity 64，8 个固定 CPU，stage 1 每帧延迟 2 ms，源不限速，30 s × 3 次取中位。
 此时吞吐对所有策略都被瓶颈钉住，有信息量的是延迟与丢弃占比两列。
 
 | 平台 | 策略 | 交付/秒 | p50 | p95 | p99 | 丢弃占比 | 核 |
@@ -897,14 +932,14 @@ capacity 64，batch 1，8 个固定 CPU，stage 1 每帧延迟 2 ms，源不限�
 ```bash
 # Windows
 build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
-    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full block \
+    --cpus 8 --duration 30 --repeat 3 --queue-full block \
     --slow-stage 1 --slow-us 2000 --label overload-block
 build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
-    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
+    --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
     --slow-stage 1 --slow-us 2000 --label overload-drop-oldest
 # WSL2（g++-11 构建，同一份源码）
 /tmp/nf-wsl-build-g11/benchmarks/pipeline_benchmark --topology linear --modules 6 --capacity 64 \
-    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
+    --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
     --slow-stage 1 --slow-us 2000 --label overload-drop-oldest
 ```
 

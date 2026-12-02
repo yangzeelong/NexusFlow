@@ -241,6 +241,12 @@ void Worker::WorkLoop() {
         const std::string moduleName = m_modulePtr->GetModuleName();
         // A source module never blocks on an input queue. When an invocation
         // produced no output, yield briefly instead of spinning a core at 100%.
+        //
+        // Both scratch messages live outside the loop: PullMessage() overwrites
+        // the input one and a source ignores the empty one, so constructing them
+        // per iteration would only zero 64 bytes that the next call replaces.
+        Message emptyMessage;
+        Message inputMessage;
 
         while (!m_stopFlag.load()) {
             // Queue plumbing sits outside the module calls; a stray exception here
@@ -248,7 +254,6 @@ void Worker::WorkLoop() {
             try {
                 if (isSourceModule) {
                     // Source Module Loop
-                    Message emptyMessage;
                     bool produced = false;
                     try {
                         OptionalScopeTimer processTimer(m_profileTimers, Profiler(), m_processTimer, 5000,
@@ -288,7 +293,6 @@ void Worker::WorkLoop() {
                 } else {
                     // Sink or Filter/Transformer Module Loop: one input message,
                     // one invocation. There is no framework batched call.
-                    Message inputMessage;
                     bool hasMessage = false;
                     {
                         OptionalScopeTimer waitTimer(m_profileTimers, Profiler(), m_waitTimer, 5000,

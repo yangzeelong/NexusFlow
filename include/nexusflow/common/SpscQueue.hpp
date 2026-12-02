@@ -156,7 +156,7 @@ public:
         // free slot. The producer therefore retries the very same object after
         // every wake-up instead of re-publishing a moved-from one.
         const int spun = SpinAttempt([this, &item]() { return PutIfSpace(item); },
-                                     [this]() { return m_head.load(std::memory_order_acquire); });
+                                     [this]() { return m_head.load(std::memory_order_acquire); }, m_producerSpinBudgetMicros);
         if (spun > 0) {
             WakeConsumer();
             return true;
@@ -301,10 +301,10 @@ public:
         // The spin comes out of the caller's timeout, not on top of it, and it is
         // skipped entirely when the timeout is shorter than the spin budget, so a
         // short timeout is never stretched into a long busy wait.
-        const int spun = timeout < std::chrono::microseconds(kSpinBudgetMicros)
+        const int spun = timeout < std::chrono::microseconds(m_producerSpinBudgetMicros)
                              ? 0
                              : SpinAttempt([this, &item]() { return PutIfSpace(item); },
-                                           [this]() { return m_head.load(std::memory_order_acquire); });
+                                           [this]() { return m_head.load(std::memory_order_acquire); }, m_producerSpinBudgetMicros);
         if (spun > 0) {
             WakeConsumer();
             return true;
@@ -380,7 +380,7 @@ public:
             return true;
         }
         const int spun = SpinAttempt([this, &itemRef]() { return PopIfAvailable(itemRef); },
-                                     [this]() { return m_tail.load(std::memory_order_acquire); });
+                                     [this]() { return m_tail.load(std::memory_order_acquire); }, m_consumerSpinBudgetMicros);
         if (spun > 0) {
             WakeProducer();
             return true;
@@ -427,10 +427,10 @@ public:
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         // The spin comes out of the caller's timeout, not on top of it, and it is
         // skipped entirely when the timeout is shorter than the spin budget.
-        const int spun = timeout < std::chrono::microseconds(kSpinBudgetMicros)
+        const int spun = timeout < std::chrono::microseconds(m_consumerSpinBudgetMicros)
                              ? 0
                              : SpinAttempt([this, &itemRef]() { return PopIfAvailable(itemRef); },
-                                           [this]() { return m_tail.load(std::memory_order_acquire); });
+                                           [this]() { return m_tail.load(std::memory_order_acquire); }, m_consumerSpinBudgetMicros);
         if (spun > 0) {
             WakeProducer();
             return true;
@@ -553,6 +553,10 @@ public:
         m_shutdown.store(false, std::memory_order_release);
         m_consumerWaiting.store(false, std::memory_order_release);
         m_producerWaiting.store(false, std::memory_order_release);
+        // A new run starts from the saturated assumption again; an idle run
+        // settles back to the idle budget on its first timed-out spin.
+        m_producerSpinBudgetMicros = kSpinBudgetBusyMicros;
+        m_consumerSpinBudgetMicros = kSpinBudgetBusyMicros;
     }
 
     /**
@@ -662,7 +666,7 @@ public:
             return true;
         }
         const int spun = SpinAttempt([this]() { return !Full(); },
-                                     [this]() { return m_head.load(std::memory_order_acquire); });
+                                     [this]() { return m_head.load(std::memory_order_acquire); }, m_producerSpinBudgetMicros);
         if (spun > 0) {
             return true;
         }
@@ -765,13 +769,33 @@ private:
     /// How long a blocking path re-checks the ring before it parks on the
     /// condition variable. Both ends of an edge are usually only a processing
     /// batch apart, while parking costs a round trip through the OS scheduler:
-    /// measured on a saturated 3-stage pipeline with a small (single-digit) edge capacity
-    /// the wake round trip dominates and caps throughput at ~480k msg/s with a
-    /// 2 us budget, at ~1.06M with 8 us, ~1.63M with 20 us and ~1.71M with 24 us
-    /// (average latency dropping from ~34 us to ~10 us on the way). 20 us is the
-    /// flat part of that curve, so it is the default; the budget is a bound, not
-    /// a promise, so a genuinely idle stage still parks and sleeps.
-    static constexpr int kSpinBudgetMicros = 20;
+    /// measured on a saturated 3-stage pipeline with a small (single-digit) edge
+    /// capacity the wake round trip dominates and caps throughput at ~480k msg/s
+    /// with a 2 us budget, at ~1.06M with 8 us, ~1.63M with 20 us and ~1.71M with
+    /// 24 us (average latency dropping from ~34 us to ~10 us on the way).
+    ///
+    /// A single fixed budget cannot serve both ends of that trade-off: a
+    /// saturated pipeline wants a long spin to ride out the peer's scheduling
+    /// gap instead of paying a park/wake-up round trip, while an idle pipeline
+    /// (a 60 fps source, say) wants to park almost immediately so it does not
+    /// burn a core. Each side therefore keeps its own budget and adapts it from
+    /// its own history (see m_producerSpinBudgetMicros): a spin that succeeds
+    /// means the peer is keeping up, so the next wait may spin longer; a spin
+    /// that times out means the edge is genuinely idle, so the next wait parks
+    /// quickly. The budget is a bound, not a promise, so a genuinely idle stage
+    /// still parks and sleeps.
+    static constexpr int kSpinBudgetBusyMicros = 200;
+    static constexpr int kSpinBudgetIdleMicros = 20;
+    /// Per-side adaptive budget: the value the owning thread uses on its next
+    /// blocking wait. A spin that succeeds means the peer is keeping up, so the
+    /// next wait may spin longer; a spin that times out means the edge is
+    /// genuinely idle, so the next wait parks quickly. Each is touched only by
+    /// its own thread (the producer for m_producerSpinBudgetMicros, the consumer
+    /// for m_consumerSpinBudgetMicros), so no synchronization is needed. Both
+    /// start busy: a saturated pipeline is the common case, and an idle one
+    /// settles to the idle budget after its first timed-out spin.
+    int m_producerSpinBudgetMicros = kSpinBudgetBusyMicros;
+    int m_consumerSpinBudgetMicros = kSpinBudgetBusyMicros;
     /// The clock is only read every kSpinClockMask+1 pauses: a steady_clock
     /// read costs about as much as a dozen pauses.
     static constexpr int kSpinClockMask = 15;
@@ -806,18 +830,24 @@ private:
      * scheduler (microseconds), while re-checking the ring costs nanoseconds, so
      * a thread spins as long as the other end is actually moving: every change
      * of @p progress (the far index) renews the budget. A stage whose peer is
-     * idle never renews it and parks after kSpinBudgetMicros, so an idle
-     * pipeline still sleeps instead of burning a core.
+     * idle never renews it and parks after @p budgetMicros, so an idle pipeline
+     * still sleeps instead of burning a core.
+     *
+     * @p budgetMicros is the caller's own adaptive budget (see
+     * kSpinBudgetBusyMicros): it is read on entry and rewritten on exit -- busy
+     * after a success, idle after a timeout -- so the next wait on this side
+     * starts from what this one learned about the peer.
      *
      * @return 1 on success, 0 when the budget expired, -1 on shutdown.
      */
     template <typename Attempt, typename Progress>
-    int SpinAttempt(Attempt attempt, Progress progress) {
-        const auto budget    = std::chrono::microseconds(kSpinBudgetMicros);
+    int SpinAttempt(Attempt attempt, Progress progress, int& budgetMicros) {
+        const auto budget    = std::chrono::microseconds(budgetMicros);
         std::size_t observed = progress();
         auto deadline        = std::chrono::steady_clock::now() + budget;
         for (int tick = 0;; ++tick) {
             if (attempt()) {
+                budgetMicros = kSpinBudgetBusyMicros;
                 return 1;
             }
             if (m_shutdown.load(std::memory_order_acquire)) {
@@ -830,6 +860,7 @@ private:
                     observed = current;
                     deadline = now + budget;
                 } else if (now >= deadline) {
+                    budgetMicros = kSpinBudgetIdleMicros;
                     return 0;
                 }
             }
@@ -892,6 +923,11 @@ private:
         m_evictedTotal.store(0, std::memory_order_relaxed);
         m_head.store(0, std::memory_order_release);
         m_tail.store(0, std::memory_order_release);
+        // The cached indices are lower bounds on the real ones; after a rewind
+        // they would be larger than the new head/tail and underflow the size
+        // arithmetic, so they are rewound with them.
+        m_cachedHead = 0;
+        m_cachedTail = 0;
         // Rewind the per-slot tags so the next run's writer starts from a clean
         // generation. Only safe here because no thread is using the queue.
         for (std::size_t index = 0; index < m_slotCount; ++index) {
@@ -918,12 +954,18 @@ private:
      * object. The caller must be the single producer.
      */
     bool PutIfSpace(T& item) {
-        const std::size_t head = m_head.load(std::memory_order_acquire);
         const std::size_t tail = m_tail.load(std::memory_order_relaxed);
-        const std::size_t size = tail - head;
-        if (size >= m_slotCount) {
-            return false;
+        // The consumer only ever advances head, so the cached value is a lower
+        // bound: reload it only when the ring looks full. Without this the
+        // producer pulls the consumer's head line on every push, which is a
+        // cross-core transfer per message.
+        if (tail - m_cachedHead >= m_slotCount) {
+            m_cachedHead = m_head.load(std::memory_order_acquire);
+            if (tail - m_cachedHead >= m_slotCount) {
+                return false;
+            }
         }
+        const std::size_t size = tail - m_cachedHead;
         const std::size_t index = tail % m_slotCount;
         new (ElementAt(index)) T(std::move(item));
         if (m_overwriteOldest) {
@@ -939,7 +981,12 @@ private:
         // the class comment.
         m_tail.store(tail + 1, m_localMode ? std::memory_order_relaxed : std::memory_order_seq_cst);
         if (size + 1 > m_highWaterMark.load(std::memory_order_relaxed)) {
-            m_highWaterMark.store(size + 1, std::memory_order_relaxed);
+            // `size` is an upper bound (the cached head may be stale), so confirm
+            // against the real head before recording a new water mark.
+            const std::size_t trueSize = tail - m_head.load(std::memory_order_acquire);
+            if (trueSize + 1 > m_highWaterMark.load(std::memory_order_relaxed)) {
+                m_highWaterMark.store(trueSize + 1, std::memory_order_relaxed);
+            }
         }
         return true;
     }
@@ -1016,9 +1063,14 @@ private:
             return PopIfAvailableOverwrite(itemRef);
         }
         const std::size_t head = m_head.load(std::memory_order_relaxed);
-        const std::size_t tail = m_tail.load(std::memory_order_acquire);    // sees the item
-        if (head == tail) {
-            return false;
+        // The producer only ever advances tail, so the cached value is a lower
+        // bound: reload it only when the ring looks empty. This keeps the
+        // consumer from pulling the producer's tail line on every pop.
+        if (head == m_cachedTail) {
+            m_cachedTail = m_tail.load(std::memory_order_acquire);    // sees the item
+            if (head == m_cachedTail) {
+                return false;
+            }
         }
         T* slot = ElementAt(head % m_slotCount);
         itemRef = std::move(*slot);
@@ -1106,6 +1158,12 @@ private:
     // Producer-owned hot line: tail moves on every push, the high-water mark is
     // only ever written by the producer (read by observers via GetStats()).
     std::atomic<std::size_t> m_tail{0};
+    /// Producer-local lower bound on m_head; reloaded only when the ring looks
+    /// full. Plain (not atomic): only the single producer touches it.
+    std::size_t m_cachedHead = 0;
+    /// Consumer-local lower bound on m_tail; reloaded only when the ring looks
+    /// empty. Plain (not atomic): only the single consumer touches it.
+    std::size_t m_cachedTail = 0;
 
     /// Set before any worker thread starts; read on both hot paths.
     bool m_localMode = false;

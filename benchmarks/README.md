@@ -2,7 +2,8 @@
 
 CPU 横评的正式结果（测试机配置、编译选项、用例细节、各仓库 commit）：
 [中文](PERFORMANCE.zh-CN.md) / [English](PERFORMANCE.md)；
-完整叙述与成本归因见 [`COMPARISON.md`](COMPARISON.md)。
+完整叙述与成本归因见 [`COMPARISON.md`](COMPARISON.md)，C1–C8 用例定义与逐条命令见
+[`comparison/CASES.md`](comparison/CASES.md)。
 
 ### 目录内容
 
@@ -11,10 +12,11 @@ CPU 横评的正式结果（测试机配置、编译选项、用例细节、各�
 | 文件 | 目标 | 说明 |
 | --- | --- | --- |
 | `BenchmarkMessage.cpp` + `benchmark_main.cpp` | `nexusflow_benchmarks` | Google Benchmark 微基准：消息创建/广播（拷贝）/数据访问两种实现对比 |
-| `pipeline_benchmark.cpp` | `pipeline_benchmark` | 端到端吞吐与延迟扫描：`--topology diamond|linear|inject`、`--baseline`、`--batch`、`--observe`、`--modules`、`--branches`、`--capacity`、`--payload`、`--payload-fresh`、`--sync-inputs`、`--workload`、`--cpus`、`--push-mode`、`--straggler-us`、`--pool-size`、`--queue-full`、`--timings`、`--duration`、`--repeat`；自己带 `main()`。框架自身的参数扫描与跨框架横评见 [`PERFORMANCE.md`](PERFORMANCE.md)（中文 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md)） |
+| `pipeline_benchmark.cpp` | `pipeline_benchmark` | 端到端吞吐与延迟扫描：`--topology diamond|linear|inject`、`--baseline`、`--observe`、`--modules`、`--branches`、`--capacity`、`--payload`、`--payload-fresh`、`--sync-inputs`、`--workload`、`--cpus`、`--push-mode`、`--straggler-us`、`--pool-size`、`--queue-full`、`--timings`、`--fps` / `--burst --period-ms`（源端定速/突发，diamond|linear）、`--duration`、`--repeat`；自己带 `main()`。框架自身的参数扫描与跨框架横评见 [`PERFORMANCE.md`](PERFORMANCE.md)（中文 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md)） |
 | `LatencyHistogram.hpp` / `ProcessCpuTime.hpp` / `ProcessMemory.hpp` | — | 对数桶直方图（P50/P99）、CPU 时间与常驻内存采集 |
 | `BenchmarkNodes.hpp` / `BenchmarkTopology.hpp` | — | 基准用的模块与拓扑构造器（线性 / 扇出扇入 / 外部注入）；`WorkloadModule` 提供 delay / compute / memory 三种负载 |
 | `RawPipeline.hpp` | — | 裸线程 + 裸 `SpscQueue` 的同构基线，用于把框架成本拆成三层 |
+| `comparison/` | — | 跨框架横评的独立程序（raw / TBB ×2 / Taskflow / FastFlow），自带构建脚本、不参与 CMake；用例与命令见 [`comparison/CASES.md`](comparison/CASES.md) |
 
 ```powershell
 # 微基准
@@ -54,9 +56,10 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 - `raw-message`：消息直接用框架的 `nexusflow::Message`（`MakeMessage` 建、`BorrowPtr` 读时间戳），**队列与消息层和框架完全同构**。
 
 于是：`raw→raw-alloc` = 每消息分配成本；`raw-alloc→raw-message` = Message 自身（元数据/类型擦除/COW）；`raw-message→框架` = Module/Worker/Dispatcher 调度成本。
-三者都不分批，所以和它们对比时框架侧用 `--batch 1`。
+三者都不分批，所以和它们对比时框架侧也是每条消息一次调用。
 
-`--batch N` 设每个非 source 模块的 `maxBatchSize`（默认 4，保持历史口径）；深度阶梯的对照口径用 `--batch 1`。
+2.0 起框架不再攒批，`--batch` 参数已从 harness 删除：一次 `Process()` 只处理一条消息。
+历史 `batch=N` 结果保留原口径，不能与 2.0 的单消息结果直接比较。
 
 `--observe none` 关掉 harness 自己的观测（source 的时钟读、sink 的时钟读 + 直方图采样），用来量观测开销；`--micro-observer N` 单独跑 N 次"两次时钟读 + 一次直方图采样"并退出，直接给 ns/消息。
 
@@ -64,11 +67,11 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 `--pool-size N` 走 v1.1 的线程池模型（`PipelineContext::WithThreadPoolSize`）：非融合模块固定绑定到 N 个共享线程，融合模块仍独占线程。池模式用精确配额背压（`OutputRoom()`），不丢帧，`cov` 应为 `ok`；代价是浅队列深链上吞吐下降，实测见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §14。
 
-`--queue-full block|drop|drop-oldest` 选择输出队列满时的行为：`block`（默认）阻塞等待，慢下游给上游施加背压；`drop` 丢掉这条消息并计数（`QueueFullPolicy::kDrop`），只在允许丢帧的流水线上有意义。丢弃发生在模块的发送路径（`Dispatcher::Broadcast`），不是队列内部：队列里的旧消息一条都不会被赶走，**被拒收的是正要入队的新消息**。策略是**全有或全无**：一条消息要么进所有输出队列、要么一条都不进，否则 join 组会永远凑不齐。实测见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §15：它买到的是活性，不是吞吐。
+`--queue-full block|drop|drop-oldest` 选择输出队列满时的行为：`block`（默认）阻塞等待，慢下游给上游施加背压；`drop` 丢掉这条消息并计数（`QueueFullPolicy::kDropCurrent`），只在允许丢帧的流水线上有意义。丢弃发生在模块的发送路径（`Dispatcher::Broadcast`），不是队列内部：队列里的旧消息一条都不会被赶走，**被拒收的是正要入队的新消息**。策略是**全有或全无**：一条消息要么进所有输出队列、要么一条都不进，否则 join 组会永远凑不齐。实测见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §15：它买到的是活性，不是吞吐。
 
 `drop-oldest`（`QueueFullPolicy::kDropOldest`）同样不阻塞，但保最新帧：边队列满时**驱逐队首**（最旧、消费端还没取走的那条），新消息立刻占据它的位置。被驱逐的消息计入该边的 `EdgeSnapshot::discardedTotal`（不是模块的 `droppedTotal`——生产者已经把它算进 processed/pushed），因此 `pushed == popped + size + discarded` 不变。语义上它是"实时处理"：消费者再慢，拿到的也是最新的那一帧，而不是越拖越旧的一摞积压。仅当边有界（`capacity > 0`）时才有意义；无界边永不触发。
 
-`--slow-stage N --slow-us X` 只给第 N 个中间模块额外加 X 微秒延迟（覆盖/叠加 `--workload`），用来构造**单点瓶颈**：上游每条边必然被压满，于是队列满策略真正生效。过载用例的形状：`--modules 6 --capacity 64 --batch 1`，`--slow-stage 1 --slow-us 2000`，源不限速。此时吞吐对所有策略都≈瓶颈速率（500 msg/s），比较项是 **p50/p99 延迟**与 **discarded 占比**，不是吞吐。
+`--slow-stage N --slow-us X` 只给第 N 个中间模块额外加 X 微秒延迟（覆盖/叠加 `--workload`），用来构造**单点瓶颈**：上游每条边必然被压满，于是队列满策略真正生效。过载用例的形状：`--modules 6 --capacity 64`，`--slow-stage 1 --slow-us 2000`，源不限速。此时吞吐对所有策略都≈瓶颈速率（500 msg/s），比较项是 **p50/p99 延迟**与 **discarded 占比**，不是吞吐。
 
 `--workload none|delay|compute|memory` 给每个中间 stage 加负载：`--delay-us`（等待；Windows 上用高精度 waitable timer，因为系统的 `Sleep` 在进程跑几秒后会被合并到 15.6 ms tick，`sleep_for` 不再可信；这个维度用 ≥2 ms 档）、`--compute-iters`（sin/cos 串行链）、`--memory-bytes`（每消息两次半区 memcpy）。`work_param` 记录实际参数。
 
@@ -142,15 +145,17 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 | 深度（linear） | `--modules` | 2,3,4,5,6,8,10,12,16 | **2**（source 直连 sink） |
 | 扇出（diamond） | `--branches` | 1,2,3,4,6,8 | **1**（有边不分支） |
 | 队列容量 | `--capacity` | 1,2,4,8,16,64,256 | — |
-| 批大小 | `--batch` | 1,2,4,8 | **1** |
 | 载荷 | `--payload` | none,1080p-yuv,1080p-rgb,2k-yuv,2k-rgb | **none** |
 | 观测 | `--observe` | none,full | **none** |
+
+批大小不再是维度：2.0 起一次 `Process()` 只处理一条消息，`--batch` 参数已删除；历史 batch 数据
+见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §5（1.0 口径）。
 
 ### 3. 两条基线
 
 1. **裸线程 + 裸 SPSC 队列**（`std::thread` + `SpscQueue`，同容量、同拓扑，先只做 linear）：跑同一套阶梯。
    一直不贵 ⇒ 框架没问题；也变贵 ⇒ 是机器/队列模式，不是框架。
-   三个口味：`raw`（普通结构体、零分配，下界）、`raw-alloc`（每消息 `make_shared` 一个 payload 包装）、`raw-message`（直接用框架的 `Message`，队列与消息层同构）。三层拆分：`raw→raw-alloc` = 分配，`raw-alloc→raw-message` = Message 自身，`raw-message→框架` = Module/Worker/Dispatcher 调度。三者都不分批，对比时框架侧用 `--batch 1`。
+   三个口味：`raw`（普通结构体、零分配，下界）、`raw-alloc`（每消息 `make_shared` 一个 payload 包装）、`raw-message`（直接用框架的 `Message`，队列与消息层同构）。三层拆分：`raw→raw-alloc` = 分配，`raw-alloc→raw-message` = Message 自身，`raw-message→框架` = Module/Worker/Dispatcher 调度。三者都不分批，与 2.0 的框架侧同口径。
 2. **无观测重跑**：同一配置加 `--observe none`，差值就是观测开销。本机实测这个差值落在批次噪声以下（测不出来），所以另有微基准 `--micro-observer N`，直接给「两次时钟读 + 一次直方图采样」的 ns/消息（本机约 40 ns）。
 
 ### 4. 四个数字，别混用
@@ -183,9 +188,10 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 | 文件 | 内容 |
 | --- | --- |
-| `PERFORMANCE.md` / `PERFORMANCE.zh-CN.md` | 基准机（i7-14700KF，8 P + 12 E，28 逻辑核）：第一部分跨框架横评（raw / TBB ×2 / Taskflow / NexusFlow / ai-pipe），第二部分 NexusFlow 自身参数扫描 |
+| `PERFORMANCE.md` / `PERFORMANCE.zh-CN.md` | 基准机（i7-14700KF，8 P + 12 E，28 逻辑核）：第一部分跨框架横评（raw / TBB ×2 / Taskflow / FastFlow / NexusFlow），第二部分 NexusFlow 自身参数扫描 |
+| `comparison/CASES.md` | 横评的 C1–C8 用例定义、每个实现的支持矩阵与完整命令；结果里的每个数都必须来自这里的某条命令 |
 
-基准机固定为这台台式机；换机器就新开一份 `PERFORMANCE-<machine>.md`，跨机器**只比趋势**，不比绝对值。台式机数据的方向（细节见 PERFORMANCE 第二部分）：深度阶梯在模块线程数接近 P 核线程容量（16→18）时出现拐点，之后成本跳升；batch 甜点在 4–8，16 明显回撤；队列容量在个位数饱和，再大只买到尾部延迟。
+基准机固定为这台台式机；换机器就新开一份 `PERFORMANCE-<machine>.md`，跨机器**只比趋势**，不比绝对值。台式机数据的方向（细节见 PERFORMANCE 第二部分）：深度阶梯在模块线程数接近 P 核线程容量（16→18）时出现拐点，之后成本跳升；队列容量在个位数饱和，再大只买到尾部延迟。2.0 去掉攒批后同口径重测（§0.0）：3 模块 2.81 M msg/s、16 模块 2.20 M，CPU/消息比 1.0 batch1 低 32%。
 
 ---
 
