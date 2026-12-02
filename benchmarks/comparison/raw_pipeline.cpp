@@ -253,13 +253,23 @@ int main(int argc, char** argv)
                 {
                     break;
                 }
+                bool complete = true;
                 for (int b = 1; b < branches; ++b)
                 {
                     cmp::Frame discard;
                     if (!PopBlocking(*branchOut[b], discard, stop))
                     {
+                        complete = false;
                         break;
                     }
+                }
+                if (!complete)
+                {
+                    // A branch ended before the others (shutdown): do not hand a
+                    // half-filled group to the sink. All branch copies share the
+                    // same payload, so release it once here.
+                    cmp::ReleasePayload(keep);
+                    break;
                 }
                 PushBlocking(*merged, keep);
             }
