@@ -24,9 +24,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <containers/cli/CommandParser.hpp>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -325,80 +328,63 @@ inline void PinToLogicalCpus(int count)
 
 inline Options ParseOptions(int argc, char** argv)
 {
-    Options opt;
-    for (int i = 1; i + 1 < argc; i += 2)
+    containers::CommandParser parser("comparison", "NexusFlow cross-framework comparison");
+    parser.addArgument<int>("--workers").defaultValue(4).help("concurrency: threads / pool size");
+    parser.addArgument<std::size_t>("--capacity").defaultValue(64).help("per-edge queue capacity (0 = unbounded)");
+    parser.addArgument<double>("--seconds").defaultValue(5.0).help("measured window");
+    parser.addArgument<int>("--warmup-ms").defaultValue(1000).help("unmeasured run-in before the window opens");
+    parser.addArgument<int>("--iters").defaultValue(500).help("integer work per message per stage");
+    parser.addArgument<int>("--cpus").defaultValue(0).help("pin to the first N logical CPUs (0 = no pinning)");
+    parser.addArgument<int>("--slow-ms").defaultValue(0).help("extra sleep in every work stage");
+    parser.addArgument<int>("--stages").defaultValue(4).help("processing stages between source and sink");
+    parser.addArgument<int>("--slow-stage").defaultValue(-1).help("0-based stage that also sleeps (-1 = none)");
+    parser.addArgument<double>("--slow-us").defaultValue(0.0).help("that stage's extra sleep in microseconds");
+    parser.addArgument<std::string>("--payload")
+        .defaultValue("")
+        .help("yuv420-1080p | rgb24-1080p | yuv420-2k | rgb24-2k");
+    parser.addArgument<int>("--fps").defaultValue(0).help("source pacing: frames per second (0 = unpaced)");
+    parser.addArgument<int>("--burst").defaultValue(0).help("source pacing: frames per burst (0 = off)");
+    parser.addArgument<int>("--period-ms").defaultValue(0).help("source pacing: idle gap between bursts, ms");
+    parser.addArgument<int>("--branches").defaultValue(0).help("parallel branches (0 = linear chain)");
+    parser.addArgument<std::string>("--label").defaultValue("").help("tag written into every CSV row");
+
+    auto parsed = parser.parseArgs(argc, argv);
+    if (parsed.isErr())
     {
-        const std::string key = argv[i];
-        const std::string value = argv[i + 1];
-        if (key == "--workers")
+        std::fprintf(stderr, "%s\ntry --help\n", parsed.error().c_str());
+        std::exit(1);
+    }
+    containers::CommandArgs& values = parsed.value();
+    if (values.helpRequested())
+    {
+        std::cout << parser.help();
+        std::exit(0);
+    }
+
+    Options opt;
+    opt.workers = values.get<int>("workers");
+    opt.capacity = values.get<std::size_t>("capacity");
+    opt.seconds = values.get<double>("seconds");
+    opt.warmupMs = values.get<int>("warmup-ms");
+    opt.iters = values.get<int>("iters");
+    opt.cpus = values.get<int>("cpus");
+    opt.slowMs = values.get<int>("slow-ms");
+    opt.stages = values.get<int>("stages");
+    opt.slowStage = values.get<int>("slow-stage");
+    opt.slowUs = values.get<double>("slow-us");
+    opt.fps = values.get<int>("fps");
+    opt.burst = values.get<int>("burst");
+    opt.burstPeriodMs = values.get<int>("period-ms");
+    opt.branches = values.get<int>("branches");
+    opt.label = values.get<std::string>("label");
+    opt.payload = values.get<std::string>("payload");
+    if (!opt.payload.empty())
+    {
+        opt.payloadBytes = PayloadBytesFor(opt.payload);
+        if (opt.payloadBytes == 0)
         {
-            opt.workers = std::atoi(value.c_str());
-        }
-        else if (key == "--capacity")
-        {
-            opt.capacity = static_cast<std::size_t>(std::strtoull(value.c_str(), nullptr, 10));
-        }
-        else if (key == "--seconds")
-        {
-            opt.seconds = std::atof(value.c_str());
-        }
-        else if (key == "--slow-ms")
-        {
-            opt.slowMs = std::atoi(value.c_str());
-        }
-        else if (key == "--warmup-ms")
-        {
-            opt.warmupMs = std::atoi(value.c_str());
-        }
-        else if (key == "--iters")
-        {
-            opt.iters = std::atoi(value.c_str());
-        }
-        else if (key == "--cpus")
-        {
-            opt.cpus = std::atoi(value.c_str());
-        }
-        else if (key == "--stages")
-        {
-            opt.stages = std::atoi(value.c_str());
-        }
-        else if (key == "--slow-stage")
-        {
-            opt.slowStage = std::atoi(value.c_str());
-        }
-        else if (key == "--slow-us")
-        {
-            opt.slowUs = std::atof(value.c_str());
-        }
-        else if (key == "--payload")
-        {
-            opt.payload = value;
-            opt.payloadBytes = PayloadBytesFor(value);
-            if (opt.payloadBytes == 0)
-            {
-                std::fprintf(stderr, "unknown payload '%s' (yuv420-1080p | rgb24-1080p | yuv420-2k | rgb24-2k)\n",
-                             value.c_str());
-            }
-        }
-        else if (key == "--fps")
-        {
-            opt.fps = std::atoi(value.c_str());
-        }
-        else if (key == "--burst")
-        {
-            opt.burst = std::atoi(value.c_str());
-        }
-        else if (key == "--period-ms")
-        {
-            opt.burstPeriodMs = std::atoi(value.c_str());
-        }
-        else if (key == "--branches")
-        {
-            opt.branches = std::atoi(value.c_str());
-        }
-        else if (key == "--label")
-        {
-            opt.label = value;
+            std::fprintf(stderr, "unknown payload '%s' (yuv420-1080p | rgb24-1080p | yuv420-2k | rgb24-2k)\n",
+                         opt.payload.c_str());
         }
     }
     return opt;
