@@ -19,6 +19,11 @@
 - **breaking**：删除从未发布的 `PipelineContext::WithMaxOutputsPerInvocation()`；输出上限由单输出
   契约固定为 1。
 - 基准侧删除 `--batch` 参数（框架已无攒批，历史 `batch=N` 结果保留旧口径）。
+- **breaking**：`MessageMeta::sourceName` 的类型由 `std::string` 改为 `SourceName`
+  （共享只读字符串，用来把 `Message` 压到 64 字节）。`SourceName` 只覆盖 assign、比较、
+  `str()`、`c_str()`、`empty()`、`size()`、流输出与到 `std::string` 的隐式转换；
+  依赖 `find`、`substr`、`clear`、`append` 等 string 成员的下游代码，需要先取 `str()`
+  或 `std::string(sourceName)` 再操作。
 
 ### Added
 
@@ -54,6 +59,8 @@
 
 ### Fixed
 
+- 修复消息时间戳可能过期：`MessageMeta::timestamp` 改为每条消息读一次系统时钟。此前按线程
+  每 64 条刷新一次，低频流或空闲后的首条消息会沿用旧时间戳（60 FPS 下可偏差约 1 秒）。
 - 启动前校验所有模块的旧 batch 配置和池化停止钩子限制，避免上游已开始工作后才拒绝下游；
   启动失败回滚先通知取消并唤醒队列，再等待线程退出，清理所有 actor 的线程池关联，允许修正配置后重试。
 - 修复 `SendTo()` 丢弃通知的目标边名引用：暂存输出清空后，`OnDropped()` 仍收到正确的 `to`。

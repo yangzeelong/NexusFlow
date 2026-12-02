@@ -16,6 +16,18 @@
 #include <typeinfo>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__linux__)
+#include <time.h>
+#endif
+
 namespace nexusflow {
 
 /**
@@ -88,8 +100,11 @@ private:
 };
 
 struct MessageMeta {
-    uint64_t messageId = 0; // The unique identifier for the message
-    uint64_t timestamp = 0; // The timestamp when the message was created
+    // Globally unique correlation id. It is allocated in per-thread blocks and
+    // says nothing about creation order: do not use it to compare ages, and do
+    // not infer a sequence from it. Ordering/replay would need a separate id.
+    uint64_t messageId = 0;
+    uint64_t timestamp = 0; // Wall-clock creation time, milliseconds since epoch
     SourceName sourceName;  // The name of the source of the message
 
     // Per-stage elapsed time, keyed by module name. The map is shared between
@@ -328,20 +343,30 @@ private:
     }
 
     static uint64_t GetCurrentTimestamp() {
-        // The value is truncated to milliseconds, so a per-thread cache refreshed
-        // every kTimestampRefreshMessages messages keeps the error far below the
-        // resolution while avoiding a clock read on every message. At a few
-        // million messages per second the refresh interval is tens of
-        // microseconds, i.e. still inside the same millisecond most of the time.
-        static constexpr unsigned kTimestampRefreshMessages = 64;
-        static thread_local uint64_t cached = 0;
-        static thread_local unsigned tick = 0;
-        if (cached == 0 || (tick++ & (kTimestampRefreshMessages - 1)) == 0) {
-            cached = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                               std::chrono::system_clock::now().time_since_epoch())
-                                               .count());
-        }
-        return cached;
+        // Read the clock per message. A previous per-thread cache refreshed every
+        // 64 messages, which let a message created after an idle period (or at a
+        // low frame rate) carry a stale creation time -- at 60 FPS the cache
+        // spanned about one second. The coarse clocks below are cheap enough for
+        // the hot path and still reflect wall time; their granularity is a few
+        // milliseconds (Windows: the system time tick, about 15.6 ms).
+#if defined(_WIN32)
+        FILETIME fileTime;
+        GetSystemTimeAsFileTime(&fileTime);
+        ULARGE_INTEGER ticks;
+        ticks.LowPart = fileTime.dwLowDateTime;
+        ticks.HighPart = fileTime.dwHighDateTime;
+        // 100 ns units since 1601-01-01; drop the 1970 epoch offset, then to ms.
+        return static_cast<uint64_t>((ticks.QuadPart - 116444736000000000ULL) / 10000ULL);
+#elif defined(__linux__)
+        timespec now;
+        clock_gettime(CLOCK_REALTIME_COARSE, &now);
+        return static_cast<uint64_t>(now.tv_sec) * 1000ULL +
+               static_cast<uint64_t>(now.tv_nsec) / 1000000ULL;
+#else
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::system_clock::now().time_since_epoch())
+                                         .count());
+#endif
     }
 
 private:
