@@ -1,8 +1,9 @@
 # Vendored dependencies
 
-Build-time and tooling dependencies are checked in here so that configuring the
-project does not need network access or `-DFETCHCONTENT_SOURCE_DIR_*` paths.
-Runtime dependencies (spdlog, yaml-cpp) still use FetchContent.
+Build-time and tooling dependencies are checked in here, so these three need
+neither network access nor `-DFETCHCONTENT_SOURCE_DIR_*` paths. The remaining
+FetchContent dependencies (spdlog, yaml-cpp) still have to be fetched or
+supplied from a local source directory.
 
 | Directory | Project | Version | Commit | License | Used by |
 | --- | --- | --- | --- | --- | --- |
