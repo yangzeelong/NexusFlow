@@ -1,5 +1,5 @@
-#ifndef NEXUSFLOW_BENCHMARKS_PROCESS_MEMORY_HPP
-#define NEXUSFLOW_BENCHMARKS_PROCESS_MEMORY_HPP
+#ifndef CSFLOW_BENCHMARKS_PROCESS_MEMORY_HPP
+#define CSFLOW_BENCHMARKS_PROCESS_MEMORY_HPP
 
 // Resident memory of this process, for the memory questions no counter answers.
 //
@@ -27,7 +27,7 @@
 
 #include <cstddef>
 
-namespace nexusflow_bench {
+namespace csflow_bench {
 
 /// Resident bytes right now; 0 when the platform cannot report it.
 inline std::size_t ResidentBytes() {
@@ -58,6 +58,6 @@ inline std::size_t ResidentBytes() {
 #endif
 }
 
-} // namespace nexusflow_bench
+} // namespace csflow_bench
 
-#endif // NEXUSFLOW_BENCHMARKS_PROCESS_MEMORY_HPP
+#endif // CSFLOW_BENCHMARKS_PROCESS_MEMORY_HPP

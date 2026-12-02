@@ -6,10 +6,10 @@
 #include "runtime/Sink.hpp"
 
 #include "base/GraphUtils.hpp"
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/ModuleFactory.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/ModuleFactory.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineBuilder.hpp>
 
 #include <yaml-cpp/yaml.h>
 
@@ -44,7 +44,7 @@ bool IsOfflineModule(const std::string& className) {
 void RegisterBuiltInModules() {
     static std::once_flag once;
     std::call_once(once, [] {
-        auto& factory = nexusflow::ModuleFactory::GetInstance();
+        auto& factory = csflow::ModuleFactory::GetInstance();
         factory.Register<RFDetrDetector>("RFDetrDetector");
         factory.Register<ByteTracker>("ByteTracker");
         factory.Register<HRNetPoseEstimator>("HRNetPoseEstimator");
@@ -56,7 +56,7 @@ void RegisterBuiltInModules() {
 struct ModuleSpec {
     std::string name;
     std::string className;
-    nexusflow::Config config;
+    csflow::Config config;
 };
 
 std::vector<ModuleSpec> LoadAlgorithmSpecs(const std::string& configPath,
@@ -76,7 +76,7 @@ std::vector<ModuleSpec> LoadAlgorithmSpecs(const std::string& configPath,
         }
         if (IsOfflineModule(className)) continue;
 
-        ModuleSpec spec{name, className, nexusflow::Config()};
+        ModuleSpec spec{name, className, csflow::Config()};
         const YAML::Node config = module["config"];
         if (config && config.IsMap()) {
             for (const auto& entry : config) {
@@ -91,10 +91,10 @@ std::vector<ModuleSpec> LoadAlgorithmSpecs(const std::string& configPath,
             spec.config.Add("roiEnabled", context.roi.enabled);
             spec.config.Add("roiWidth", context.roi.width);
             spec.config.Add("roiHeight", context.roi.height);
-            std::vector<nexusflow::Any> points;
+            std::vector<csflow::Any> points;
             points.reserve(context.roi.points.size());
             for (const auto& point : context.roi.points) {
-                std::vector<nexusflow::Any> pair;
+                std::vector<csflow::Any> pair;
                 pair.emplace_back(point.x);
                 pair.emplace_back(point.y);
                 points.emplace_back(std::move(pair));
@@ -214,7 +214,7 @@ ProcessResult ConvertResult(const ResultPacket& packet) {
     return output;
 }
 
-ProcessFuture ReadyFuture(nexusflow::ErrorCode status) {
+ProcessFuture ReadyFuture(csflow::ErrorCode status) {
     Promise<ProcessFutureResult> promise;
     auto future = promise.GetFuture();
     ProcessFutureResult result;
@@ -247,30 +247,30 @@ public:
         if (initialized || pipeline || frameSource || resultSink) DeInit();
     }
 
-    nexusflow::ErrorCode DeInit() {
+    csflow::ErrorCode DeInit() {
         if (!initialized && !pipeline && !frameSource && !resultSink) {
-            return nexusflow::SUCCESS;
+            return csflow::SUCCESS;
         }
         if (frameSource) frameSource->Close();
         if (resultSink) resultSink->Close();
 
-        nexusflow::ErrorCode result = nexusflow::SUCCESS;
+        csflow::ErrorCode result = csflow::SUCCESS;
         if (pipeline) {
             const auto stopResult = pipeline->Stop();
-            if (stopResult != nexusflow::SUCCESS) result = stopResult;
+            if (stopResult != csflow::SUCCESS) result = stopResult;
             const auto deinitResult = pipeline->DeInit();
-            if (deinitResult != nexusflow::SUCCESS) result = deinitResult;
+            if (deinitResult != csflow::SUCCESS) result = deinitResult;
         }
         pipeline.reset();
         frameSource.reset();
         resultSink.reset();
         initialized = false;
-        CompleteAllPending(nexusflow::FAILURE);
+        CompleteAllPending(csflow::FAILURE);
         return result;
     }
 
     AIFootballContext context;
-    std::unique_ptr<nexusflow::Pipeline> pipeline;
+    std::unique_ptr<csflow::Pipeline> pipeline;
     std::shared_ptr<Source> frameSource;
     std::shared_ptr<Sink> resultSink;
     // Serializes submission and Drain so frame order matches caller order.
@@ -294,7 +294,7 @@ public:
         return inserted.second;
     }
 
-    void CompletePending(uint64_t frameId, nexusflow::ErrorCode status,
+    void CompletePending(uint64_t frameId, csflow::ErrorCode status,
                          ProcessResult result = ProcessResult{}) {
         Promise<ProcessFutureResult> promise;
         {
@@ -313,7 +313,7 @@ public:
         promise.TrySetValue(std::move(value));
     }
 
-    void CompleteAllPending(nexusflow::ErrorCode status) {
+    void CompleteAllPending(csflow::ErrorCode status) {
         std::vector<Promise<ProcessFutureResult>> promises;
         {
             std::lock_guard<std::mutex> lock(promiseMutex);
@@ -333,7 +333,7 @@ public:
     void Deliver(ResultPacket packet) {
         ProcessResult result = ConvertResult(packet);
         const uint64_t frameId = result.frameId;
-        CompletePending(frameId, nexusflow::SUCCESS, std::move(result));
+        CompletePending(frameId, csflow::SUCCESS, std::move(result));
     }
 };
 
@@ -348,12 +348,12 @@ std::unique_ptr<AIFootballPipeline> AIFootballPipeline::Create(
         new AIFootballPipeline(context));
 }
 
-nexusflow::ErrorCode AIFootballPipeline::Init() {
-    if (!m_impl) return nexusflow::UNINITIALIZED_ERROR;
-    if (m_impl->initialized) return nexusflow::SUCCESS;
+csflow::ErrorCode AIFootballPipeline::Init() {
+    if (!m_impl) return csflow::UNINITIALIZED_ERROR;
+    if (m_impl->initialized) return csflow::SUCCESS;
     if (m_impl->context.configPath.empty()) {
         LOG_ERROR("AI-Football SDK: configPath is empty");
-        return nexusflow::FAILURE;
+        return csflow::FAILURE;
     }
 
 #ifdef WITH_CUDA
@@ -361,7 +361,7 @@ nexusflow::ErrorCode AIFootballPipeline::Init() {
         cudaSetDevice(m_impl->context.deviceId) != cudaSuccess) {
         LOG_ERROR("AI-Football SDK: failed to select CUDA device {}",
                   m_impl->context.deviceId);
-        return nexusflow::FAILURE;
+        return csflow::FAILURE;
     }
 #endif
 
@@ -379,16 +379,16 @@ nexusflow::ErrorCode AIFootballPipeline::Init() {
             impl->Deliver(std::move(packet));
         });
 
-        nexusflow::PipelineBuilder builder;
+        csflow::PipelineBuilder builder;
         builder.AddModule(m_impl->frameSource);
         std::string previous = kInputModuleName;
         for (const auto& spec : specs) {
-            auto module = nexusflow::ModuleFactory::GetInstance().CreateModule(
+            auto module = csflow::ModuleFactory::GetInstance().CreateModule(
                 spec.className, spec.name, spec.config);
             if (!module) {
                 LOG_ERROR("AI-Football SDK: failed to create module '{}' ({})",
                           spec.name, spec.className);
-                return nexusflow::FAILURE;
+                return csflow::FAILURE;
             }
             // Timers and messages are labelled with the configured module name,
             // so state the mapping once at startup. It is normally identical to
@@ -403,12 +403,12 @@ nexusflow::ErrorCode AIFootballPipeline::Init() {
         m_impl->pipeline = builder.Build(8);
         if (!m_impl->pipeline) {
             LOG_ERROR("AI-Football SDK: failed to build algorithm pipeline");
-            return nexusflow::FAILURE;
+            return csflow::FAILURE;
         }
         auto result = m_impl->pipeline->Init();
-        if (result != nexusflow::SUCCESS) return result;
+        if (result != csflow::SUCCESS) return result;
         result = m_impl->pipeline->Start();
-        if (result != nexusflow::SUCCESS) {
+        if (result != csflow::SUCCESS) {
             m_impl->pipeline->DeInit();
             m_impl->pipeline.reset();
             return result;
@@ -416,34 +416,34 @@ nexusflow::ErrorCode AIFootballPipeline::Init() {
         m_impl->initialized = true;
         LOG_INFO("AI-Football SDK: initialized algorithm-only pipeline, roi={}, modules={}",
                  m_impl->context.roi.enabled, specs.size());
-        return nexusflow::SUCCESS;
+        return csflow::SUCCESS;
     } catch (const YAML::Exception& error) {
         LOG_ERROR("AI-Football SDK: failed to load config '{}': {}",
                   m_impl->context.configPath, error.what());
     } catch (const std::exception& error) {
         LOG_ERROR("AI-Football SDK: initialization failed: {}", error.what());
     }
-    return nexusflow::FAILURE;
+    return csflow::FAILURE;
 }
 
 ProcessFuture AIFootballPipeline::ProcessAsync(
     const DecodedFrameView& frame) {
     if (!m_impl || !m_impl->initialized || !m_impl->frameSource ||
         !m_impl->resultSink) {
-        return ReadyFuture(nexusflow::UNINITIALIZED_ERROR);
+        return ReadyFuture(csflow::UNINITIALIZED_ERROR);
     }
     if (!IsValidFrame(frame)) {
         LOG_ERROR("AI-Football SDK: invalid RGB24 frame id={}, size={}x{}, stride={}, bytes={}",
                   frame.frameId, frame.width, frame.height,
                   frame.strideBytes, frame.dataBytes);
-        return ReadyFuture(nexusflow::FAILURE);
+        return ReadyFuture(csflow::FAILURE);
     }
 
     std::lock_guard<std::mutex> processLock(m_impl->processMutex);
     ProcessFuture future;
     if (!m_impl->RegisterPending(frame.frameId, future)) {
         LOG_ERROR("AI-Football SDK: duplicate pending frame id={}", frame.frameId);
-        return ReadyFuture(nexusflow::FAILURE);
+        return ReadyFuture(csflow::FAILURE);
     }
 
     auto videoFrame = std::make_shared<VideoFrame>();
@@ -465,19 +465,19 @@ ProcessFuture AIFootballPipeline::ProcessAsync(
     message.timestampSec = frame.timestampSec;
     FrameMessage droppedMessage;
     if (!m_impl->frameSource->Submit(std::move(message), &droppedMessage)) {
-        m_impl->CompletePending(frame.frameId, nexusflow::FAILURE);
+        m_impl->CompletePending(frame.frameId, csflow::FAILURE);
         return future;
     }
     if (droppedMessage.videoFrame) {
-        m_impl->CompletePending(FrameIdOf(droppedMessage), nexusflow::FAILURE);
+        m_impl->CompletePending(FrameIdOf(droppedMessage), csflow::FAILURE);
     }
     return future;
 }
 
-nexusflow::ErrorCode AIFootballPipeline::Drain() {
+csflow::ErrorCode AIFootballPipeline::Drain() {
     if (!m_impl || !m_impl->initialized || !m_impl->frameSource ||
         !m_impl->resultSink) {
-        return nexusflow::UNINITIALIZED_ERROR;
+        return csflow::UNINITIALIZED_ERROR;
     }
 
     std::lock_guard<std::mutex> processLock(m_impl->processMutex);
@@ -485,18 +485,18 @@ nexusflow::ErrorCode AIFootballPipeline::Drain() {
     FrameMessage endMessage;
     endMessage.isEnd = true;
     if (!m_impl->frameSource->Submit(std::move(endMessage))) {
-        m_impl->CompleteAllPending(nexusflow::FAILURE);
-        return nexusflow::FAILURE;
+        m_impl->CompleteAllPending(csflow::FAILURE);
+        return csflow::FAILURE;
     }
     if (!m_impl->resultSink->WaitForEnd(std::chrono::minutes(5))) {
-        m_impl->CompleteAllPending(nexusflow::FAILURE);
-        return nexusflow::FAILURE;
+        m_impl->CompleteAllPending(csflow::FAILURE);
+        return csflow::FAILURE;
     }
-    return nexusflow::SUCCESS;
+    return csflow::SUCCESS;
 }
 
-nexusflow::ErrorCode AIFootballPipeline::DeInit() {
-    if (!m_impl) return nexusflow::SUCCESS;
+csflow::ErrorCode AIFootballPipeline::DeInit() {
+    if (!m_impl) return csflow::SUCCESS;
     std::lock_guard<std::mutex> processLock(m_impl->processMutex);
     return m_impl->DeInit();
 }

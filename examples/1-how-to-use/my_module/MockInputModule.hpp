@@ -1,19 +1,19 @@
 #pragma once
 
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
 
-class MockInputModule : public nexusflow::Module {
+class MockInputModule : public csflow::Module {
     
 
 public:
     MockInputModule(const std::string& name);
     ~MockInputModule() override;
 
-    nexusflow::ErrorCode Configure(const nexusflow::Config& config) override;
+    csflow::ErrorCode Configure(const csflow::Config& config) override;
 
 protected:
-    void Process(nexusflow::Message& inputMessage) override;
+    void Process(csflow::Message& inputMessage) override;
 
 private:
     int m_sendIntervalMs = 1000 / 5; // 5fps

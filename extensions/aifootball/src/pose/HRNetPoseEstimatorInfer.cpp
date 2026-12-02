@@ -1,8 +1,8 @@
 #include "HRNetPoseEstimatorInfer.hpp"
 #include "inference/TensorRTEngine.hpp"
 
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/MetricsCollector.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/MetricsCollector.hpp>
 
 #ifdef WITH_CUDA
 #include <cuda_runtime_api.h>

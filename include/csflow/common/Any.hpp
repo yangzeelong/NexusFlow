@@ -1,5 +1,5 @@
-#ifndef NEXUSFLOW_COMMON_ANY_HPP
-#define NEXUSFLOW_COMMON_ANY_HPP
+#ifndef CSFLOW_COMMON_ANY_HPP
+#define CSFLOW_COMMON_ANY_HPP
 
 #include <memory>
 #include <stdexcept>
@@ -8,7 +8,7 @@
 #include <typeinfo>
 #include <utility>
 
-namespace nexusflow {
+namespace csflow {
 
 /**
  * @class Any
@@ -96,6 +96,6 @@ private:
     std::unique_ptr<Concept> m_content;
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
 #endif

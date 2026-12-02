@@ -1,5 +1,5 @@
-#ifndef NEXUSFLOW_BENCHMARKS_LATENCY_HISTOGRAM_HPP
-#define NEXUSFLOW_BENCHMARKS_LATENCY_HISTOGRAM_HPP
+#ifndef CSFLOW_BENCHMARKS_LATENCY_HISTOGRAM_HPP
+#define CSFLOW_BENCHMARKS_LATENCY_HISTOGRAM_HPP
 
 #include <algorithm>
 #include <cmath>
@@ -8,7 +8,7 @@
 #include <limits>
 #include <vector>
 
-namespace nexusflow_bench {
+namespace csflow_bench {
 
 /**
  * @class LatencyHistogram
@@ -121,6 +121,6 @@ private:
     std::uint64_t m_minNs = std::numeric_limits<std::uint64_t>::max();
 };
 
-} // namespace nexusflow_bench
+} // namespace csflow_bench
 
-#endif // NEXUSFLOW_BENCHMARKS_LATENCY_HISTOGRAM_HPP
+#endif // CSFLOW_BENCHMARKS_LATENCY_HISTOGRAM_HPP

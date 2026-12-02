@@ -1,17 +1,17 @@
-#ifndef NEXUSFLOW_MODULE_ACTOR_HPP
-#define NEXUSFLOW_MODULE_ACTOR_HPP
+#ifndef CSFLOW_MODULE_ACTOR_HPP
+#define CSFLOW_MODULE_ACTOR_HPP
 
 #include "core/ThreadPool.hpp"
 #include "core/Worker.hpp"
 #include "dispatcher/Dispatcher.hpp"
-#include "nexusflow/ErrorCode.hpp"
-#include <nexusflow/Module.hpp>
+#include "csflow/ErrorCode.hpp"
+#include <csflow/Module.hpp>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <thread>
 
-namespace nexusflow {
+namespace csflow {
 
 class ModuleActor {
 public:
@@ -232,6 +232,6 @@ private:
     std::atomic<std::uint64_t> m_lastDrainInputsMs{0};
     std::atomic<std::uint64_t> m_lastExitLoopMs{0};
 };
-} // namespace nexusflow
+} // namespace csflow
 
 #endif

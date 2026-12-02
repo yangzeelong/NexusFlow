@@ -17,12 +17,12 @@ not the case anywhere today.
 | --- | --- |
 | Machine | i7-14700KF, 28 logical CPUs |
 | Affinity | `--cpus 8` (first 8 logical CPUs) on both sides |
-| Warm-up | 1 s per run (`--warmup-ms 1000`; NexusFlow: one discarded repetition) |
+| Warm-up | 1 s per run (`--warmup-ms 1000`; CSFlow: one discarded repetition) |
 | Measured window | 30 s for the `--iters 0` cases (C1–C4), 60 s for the loaded ones (C5–C8) |
 | Repetitions | 3, median reported |
 | Machine state | idle: raw's six threads spin on the pinned cores, so a co-scheduled process costs it throughput (its C1 spread is ~19%, the other rows 1–7%) |
 | Toolchain | WSL2, g++-11 `-O3 -DNDEBUG` (FastFlow only builds there) |
-| NexusFlow side | `build/benchmarks/pipeline_benchmark`, same duration + `--repeat 3` |
+| CSFlow side | `build/benchmarks/pipeline_benchmark`, same duration + `--repeat 3` |
 
 Binaries are produced by `build_wsl.sh` (all five `cmp_*` under `/root`) and by
 CMake (`pipeline_benchmark`). `build_win.bat` builds the four MSVC-able ones;
@@ -30,7 +30,7 @@ FastFlow is WSL2-only (see `COMPARISON.md`).
 
 ```bash
 CMP=/root
-NF=/mnt/c/Code/Nexusflow/build/benchmarks/pipeline_benchmark
+NF=/mnt/c/Code/CSFlow/build/benchmarks/pipeline_benchmark
 COMMON="--seconds 30 --warmup-ms 1000 --cpus 8"
 COMMON_L="$COMMON --seconds 60"
 ```
@@ -55,7 +55,7 @@ Every `cmp_*` run prints one `cmp,` row plus `rss,` and `rsspeak,`:
 | — | `rss,<MiB>` | whole-process resident set at the end of the run |
 | — | `rsspeak,<MiB>` | maximum resident set, sampled every 50 ms |
 
-NexusFlow's harness prints its own `csv,` row: shape (`topology`, `modules`,
+CSFlow's harness prints its own `csv,` row: shape (`topology`, `modules`,
 `branches`), `capacity`, payload name, fresh flag, repetition, `delivered`,
 throughput, `cpuSeconds`, `cores` (CPU/wall), latency avg/p50/p95/p99/min/max,
 `rssStart`/`rssPeak`/`rssEnd`, `edgeDepthMax`, `stopMs`, `cyclesPerMsg`,
@@ -68,7 +68,7 @@ RSS as whole-process resident memory (end and peak).
 
 `✓` = measured by this harness; `—` = not available, with the reason below.
 
-| Case | raw | tbb-flow | tbb-pipeline | taskflow | fastflow | NexusFlow |
+| Case | raw | tbb-flow | tbb-pipeline | taskflow | fastflow | CSFlow |
 | --- | --- | --- | --- | --- | --- | --- |
 | C1 stage depth | ✓ | ✓ | ✓ (2/4/8/16) | ✓ (2/4/8/16) | ✓ (8/16 pinned: see note) | ✓ |
 | C2 one slow stage | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -84,7 +84,7 @@ Why the gaps exist:
 - **tbb-flow / tbb-pipeline / taskflow / fastflow, C4.** `--branches` is rejected
   at startup. TBB's `flow::graph` needs a fixed-width `join_node`, and
   `parallel_pipeline` / `tf::Pipeline` / `ff_pipeline` have no per-token
-  fan-out/fan-in at all. raw (hand-written joiner) and NexusFlow
+  fan-out/fan-in at all. raw (hand-written joiner) and CSFlow
   (`--topology diamond --sync-inputs`) are the two implementations of C4.
 - **raw / fastflow, C5.** One thread per stage; `--workers` is accepted but
   ignored, so there is no row to report.
@@ -99,7 +99,7 @@ Why the gaps exist:
   8-core budget; the unpinned run is the evidence for the cause.
 - **taskflow, C6.** `tf::Pipeline` has no user-visible queue; `--capacity` does
   nothing.
-- **NexusFlow, C7/C8.** `pipeline_benchmark` paces its active source module
+- **CSFlow, C7/C8.** `pipeline_benchmark` paces its active source module
   (`SourceModule`) with `--fps` or `--burst N --period-ms N`, so the source emits
   at a fixed rate exactly like the comparison harness. Pacing is rejected for
   `--topology inject`, which has a passive source (the caller is the producer).
@@ -107,7 +107,7 @@ Why the gaps exist:
   per-stage work matches `--iters 500` on the comparison side.
 - **C6 with `--capacity 0`** means "each implementation's own default": raw
   4096 frames, tbb-flow 1,048,576 in flight, tbb-pipeline 1,024 tokens, fastflow
-  unbounded, NexusFlow derives the depth from the payload. Rows with `0` are not
+  unbounded, CSFlow derives the depth from the payload. Rows with `0` are not
   comparable across implementations; use 4/64/256 for comparisons.
 
 ## C1 — stage depth
@@ -126,7 +126,7 @@ for s in 2 4 8 16; do
   $CMP/cmp_tbbpipe $COMMON --stages $s --iters 0 --label C1-s$s
   $CMP/cmp_tf      $COMMON --stages $s --iters 0 --label C1-s$s
   $CMP/cmp_ff      $COMMON --stages $s --iters 0 --label C1-s$s
-  # NexusFlow --modules counts source and sink too: stages + 2.
+  # CSFlow --modules counts source and sink too: stages + 2.
   $NF --topology linear --modules $((s + 2)) --capacity 64 \
       --duration 30 --repeat 3 --cpus 8 --label C1-s$s
 done
@@ -154,7 +154,7 @@ done
 `benchmarks/BenchmarkNodes.hpp` (`2k-rgb`, `2k-yuv420`). yuv420p is 1.5 B/px,
 rgb24 is 3 B/px.
 
-| Name (cmp) | Name (NexusFlow) | Bytes/frame |
+| Name (cmp) | Name (CSFlow) | Bytes/frame |
 | --- | --- | --- |
 | `yuv420-1080p` | `1080p-yuv420` | 3,110,400 |
 | `rgb24-1080p` | `1080p-rgb` | 6,220,800 |
@@ -163,8 +163,8 @@ rgb24 is 3 B/px.
 
 Scope: one fresh buffer per frame (allocation + zero fill), carried by pointer
 through every stage, freed at the sink. **No stage reads the pixels** — the
-NexusFlow harness carries the payload without touching it, so scanning pixels
-here would compare a bandwidth-bound stage against a pointer-only one. NexusFlow
+CSFlow harness carries the payload without touching it, so scanning pixels
+here would compare a bandwidth-bound stage against a pointer-only one. CSFlow
 must be run with `--payload-fresh`; without it one buffer is reused and the run
 measures pointer passing only. `--capacity 8` keeps the queue-resident frame
 count realistic (64 slots × 11 MB × several edges is gigabytes of noise).
@@ -188,7 +188,7 @@ $NF --topology linear --modules 6 --capacity 8 --workload none \
 ## C4 — fan-out diamond
 
 Source copies each frame to `--branches` parallel stages, then joins. raw keeps
-one copy per group; NexusFlow joins with `--sync-inputs` (otherwise every branch
+one copy per group; CSFlow joins with `--sync-inputs` (otherwise every branch
 message is counted and the two sides are not comparable).
 
 ```bash
@@ -200,7 +200,7 @@ $NF --topology diamond --branches 3 --sync-inputs --capacity 64 \
 ## C5 — worker count
 
 `--iters 500` makes scaling visible. TBB programs size the arena, Taskflow sizes
-the number of lines, NexusFlow uses the module pool. raw and FastFlow have one
+the number of lines, CSFlow uses the module pool. raw and FastFlow have one
 thread per stage and are not part of this case. TBB `flow::graph` is measured at
 4 and 8 workers only: at 1–2 arena slots the graph does not advance, so those
 cells are `—` rather than 0.

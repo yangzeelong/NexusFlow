@@ -3,7 +3,7 @@
 
 #include <type_traits>
 
-namespace nexusflow {
+namespace csflow {
 
 template <typename T, typename... Ts>
 struct is_any_of : std::false_type {};
@@ -11,6 +11,6 @@ struct is_any_of : std::false_type {};
 template <typename T, typename First, typename... Rest>
 struct is_any_of<T, First, Rest...> : std::conditional<std::is_same<T, First>::value, std::true_type, is_any_of<T, Rest...>>::type {};
 
-} // namespace nexusflow
+} // namespace csflow
 
 #endif

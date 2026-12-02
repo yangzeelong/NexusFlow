@@ -1,8 +1,8 @@
 #pragma once
 
 #include "common/MyMessage.hpp"
-#include "nexusflow/ErrorCode.hpp"
-#include <nexusflow/Nexusflow.hpp>
+#include "csflow/ErrorCode.hpp"
+#include <csflow/CSFlow.hpp>
 
 #include <array>
 #include <cstdint>
@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-namespace ns = nexusflow;
+namespace ns = csflow;
 
 /**
  * @brief ByteTracker - multi-object tracker using Kalman filter + IoU Hungarian
@@ -131,4 +131,4 @@ private:
                                const std::vector<std::pair<float, float>>& polygon);
 };
 
-NEXUSFLOW_REGISTER_MODULE(ByteTracker);
+CSFLOW_REGISTER_MODULE(ByteTracker);

@@ -18,7 +18,7 @@ struct Detection {
     int   classId;
 };
 
-/// Pre/post-processing + inference for RF-DETR, decoupled from Nexusflow Module.
+/// Pre/post-processing + inference for RF-DETR, decoupled from CSFlow Module.
 class RFDetrDetectorInfer {
 public:
     struct Param {

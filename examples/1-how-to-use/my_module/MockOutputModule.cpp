@@ -1,6 +1,6 @@
 
 #include "MockOutputModule.hpp"
-#include  <nexusflow/Logging.hpp>
+#include  <csflow/Logging.hpp>
 #include "MyMessage.hpp"
 
 MockOutputModule::MockOutputModule(const std::string& name) : Module(name) {
@@ -9,7 +9,7 @@ MockOutputModule::MockOutputModule(const std::string& name) : Module(name) {
 
 MockOutputModule::~MockOutputModule() { LOG_TRACE("MockOutputModule destructor, name={}", GetModuleName()); }
 
-void MockOutputModule::Process(nexusflow::Message& inputMessage) {
+void MockOutputModule::Process(csflow::Message& inputMessage) {
     if (auto seqMsg = inputMessage.Borrow<std::shared_ptr<SeqMessage>>()) {
         LOG_INFO(GetModuleName() + " received message: {}", seqMsg->toString());
     }

@@ -2,11 +2,11 @@
 
 本文件是基准台式机（i7-14700KF）上的正式实测记录，分两部分：
 
-- **第一部分：跨框架横评**（NexusFlow / raw / TBB ×2 / Taskflow / FastFlow），2026-11-26
+- **第一部分：跨框架横评**（CSFlow / raw / TBB ×2 / Taskflow / FastFlow），2026-11-26
   （FastFlow 行 2026-11-30 补测，仅 WSL2）；
-  另加 2026-11-29 的补充：在同一组用例上分别用 NexusFlow 的两种队列满模式
+  另加 2026-11-29 的补充：在同一组用例上分别用 CSFlow 的两种队列满模式
   （不丢数据的 `block` / 实时的 `drop-oldest`）各测一遍；
-- **第二部分：NexusFlow 自身的参数扫描**（深度、容量、batch（2.0 前历史口径）、载荷、扇出/融合、外部注入、线程池、`--queue-full`、计时归因、perf/round2 的 A/B），2026-11-18 起。
+- **第二部分：CSFlow 自身的参数扫描**（深度、容量、batch（2.0 前历史口径）、载荷、扇出/融合、外部注入、线程池、`--queue-full`、计时归因、perf/round2 的 A/B），2026-11-18 起。
 
 中文版；英文版见 [`PERFORMANCE.md`](PERFORMANCE.md)。第一部分的成本归因与代码级分析见英文技术附录
 [`COMPARISON.md`](COMPARISON.md)，本文件不重复维护。
@@ -14,13 +14,16 @@
 
 GPU benchmark 是另一份计划：[`gpu/README.md`](gpu/README.md)。
 
+> **命名说明**：以下实测发生在 2.0.0 改名之前。项目现名 **CSFlow**，但仓库地址与
+> commit 链接仍沿用历史名称 `yangzeelong/Nexusflow`。
+
 ## 第一部分：跨框架横评（2026-11-26）
 
 ### 对比的仓库
 
 | 项目 | 仓库地址 | 受测版本 |
 | --- | --- | --- |
-| NexusFlow | https://github.com/yangzeelong/Nexusflow | `2f2d021` + passive-source 修复 `2593711`（本地，未提交） |
+| CSFlow | https://github.com/yangzeelong/Nexusflow | `2f2d021` + passive-source 修复 `2593711`（本地，未提交） |
 | oneTBB | https://github.com/uxlfoundation/oneTBB | tag `v2021.13.0` |
 | Taskflow | https://github.com/taskflow/taskflow | `9d9cea0`（2026-10-14），header-only，C++20 |
 | FastFlow | https://github.com/fastflow/fastflow | master `2026-11-30`，header-only；仅 WSL2（MSVC 的 pthread shim 缺 `pthread_cond_timedwait`） |
@@ -44,13 +47,13 @@ GPU benchmark 是另一份计划：[`gpu/README.md`](gpu/README.md)。
 
 | 侧 | 编译器 | 选项 |
 | --- | --- | --- |
-| NexusFlow（Windows） | MSVC 14.40（VS 17.10），CMake `Release` | `/MD /O2 /Ob2 /DNDEBUG` |
-| NexusFlow（WSL2） | g++-11 11.4.0，CMake `Release` | `-O3 -DNDEBUG` |
+| CSFlow（Windows） | MSVC 14.40（VS 17.10），CMake `Release` | `/MD /O2 /Ob2 /DNDEBUG` |
+| CSFlow（WSL2） | g++-11 11.4.0，CMake `Release` | `-O3 -DNDEBUG` |
 | raw / TBB / Taskflow（Windows） | MSVC 14.40 | `/O2 /DNDEBUG /std:c++20` |
 | raw / TBB / Taskflow（WSL2） | g++-11 11.4.0 | `-O3 -DNDEBUG -std=c++17`（Taskflow `-std:c++20`） |
 | FastFlow（WSL2） | g++-11 11.4.0，header-only | `-O3 -DNDEBUG -std=c++17` |
 
-两侧都按各自平台 CMake `Release` 给 NexusFlow 用的那套 flags 编译。MSVC 没有
+两侧都按各自平台 CMake `Release` 给 CSFlow 用的那套 flags 编译。MSVC 没有
 `-O3`，`/O2` 就是它的“最大化速度”开关。
 
 ### 测试用例
@@ -63,9 +66,9 @@ GPU benchmark 是另一份计划：[`gpu/README.md`](gpu/README.md)。
 | compute | 6（source + 4 stage + sink） | 5 | 每帧 500 次 `sin(x)*cos(x)` | 60 s × 3 次 |
 
 公共参数：每条边容量 64（`--capacity 64`），4 个并发的 stage worker（各实现实际用的线程数见下表），绑定 8 个逻辑 CPU；对比
-程序丢弃 1 s warm-up，NexusFlow 丢弃一整次重复；只统计窗口内到达 sink 的帧，排水
-不计；结束时采 RSS。`cycles/帧` = CPU 秒 × 3.4176 GHz。NexusFlow 的边也支持无界队列
-（capacity ≤ 0 时回落到 `ConcurrentQueue`），横评统一用 64 是为了让 NexusFlow、
+程序丢弃 1 s warm-up，CSFlow 丢弃一整次重复；只统计窗口内到达 sink 的帧，排水
+不计；结束时采 RSS。`cycles/帧` = CPU 秒 × 3.4176 GHz。CSFlow 的边也支持无界队列
+（capacity ≤ 0 时回落到 `ConcurrentQueue`），横评统一用 64 是为了让 CSFlow、
 TBB `parallel_pipeline`、FastFlow 显式设定的队列和 raw 的环深度一致；Part II §4 已证明容量 ≥4 后
 吞吐就平了，这个上限不产生可测成本。
 
@@ -75,8 +78,8 @@ TBB `parallel_pipeline`、FastFlow 显式设定的队列和 raw 的环深度一�
 | Taskflow | 4（`tf::Executor executor(4)`） | `tf::Pipeline` 4 行、6 条 serial pipe（造帧 + 4 级 + sink）；token 留在本行，级间无队列，所以 `--capacity` 不生效 |
 | TBB `parallel_pipeline` | 4 个 arena 槽（`global_control::max_allowed_parallelism(4)`） | 6 个 `serial_in_order` filter（source + 4 级 + sink）；`max_live_tokens` = capacity（64） |
 | TBB `flow::graph` | 4 个 arena 槽 | 1 个 `input_node` source + 4 个 serial `function_node` stage + 1 个 serial sink 节点；TBB 节点缓冲无界，64 帧的上限是 source 里的在飞计数 |
-| NexusFlow（默认） | 6 个模块线程 | 活跃 source 模块 + 4 stage + sink，每模块一线程，每条边 capacity 64；`--workers` 不是 NexusFlow 的参数 |
-| NexusFlow（pool 4） | 4 个池槽 | 同图，`--pool-size 4`（source 也在池里） |
+| CSFlow（默认） | 6 个模块线程 | 活跃 source 模块 + 4 stage + sink，每模块一线程，每条边 capacity 64；`--workers` 不是 CSFlow 的参数 |
+| CSFlow（pool 4） | 4 个池槽 | 同图，`--pool-size 4`（source 也在池里） |
 | FastFlow（WSL2） | 6 个节点线程 | 每级一个 `ff_node_t`（source + 4 级 + sink），`--workers` 被忽略；队列默认无界，程序自己调 `setXNode{Input,Output}QueueLength(64, true)` |
 
 ### 结果 —— empty（只算框架成本）
@@ -94,10 +97,10 @@ TBB `parallel_pipeline`、FastFlow 显式设定的队列和 raw 的环深度一�
 | TBB parallel_pipeline | WSL2 | 3.093 | 92.8 | 0.32 | 1.29 | 4.00 | 4,420 | 0/24/30 | 0 | 0 | 5.3 |
 | TBB flow::graph | Windows | 1.115 | 33.4 | 0.90 | 2.66 | 2.95 | 9,081 | 45/60/70 | 0 | 0 | 6.8 |
 | TBB flow::graph | WSL2 | 1.107 | 33.2 | 0.90 | 2.71 | 3.00 | 9,263 | 3/64/75 | 0 | 0 | 5.4 |
-| NexusFlow（默认） | Windows | 2.967 | 89.0 | 0.34 | 1.97 | 5.80 | 6,723 | 62/94/141 | 0 | 51 | 5.3 |
-| NexusFlow（默认） | WSL2 | 3.459 | 103.8 | 0.29 | 1.66 | 5.75 | 5,662 | 32/78/161 | 0 | 155 | 4.7 |
-| NexusFlow（pool 4） | Windows | 2.368 | 71.1 | 0.42 | 1.67 | 3.95 | 5,724 | 76/106/131 | 0 | 8 | 5.3 |
-| NexusFlow（pool 4） | WSL2 | 2.962 | 88.9 | 0.34 | 1.35 | 4.00 | 4,616 | 66/80/118 | 0 | 16 | 4.7 |
+| CSFlow（默认） | Windows | 2.967 | 89.0 | 0.34 | 1.97 | 5.80 | 6,723 | 62/94/141 | 0 | 51 | 5.3 |
+| CSFlow（默认） | WSL2 | 3.459 | 103.8 | 0.29 | 1.66 | 5.75 | 5,662 | 32/78/161 | 0 | 155 | 4.7 |
+| CSFlow（pool 4） | Windows | 2.368 | 71.1 | 0.42 | 1.67 | 3.95 | 5,724 | 76/106/131 | 0 | 8 | 5.3 |
+| CSFlow（pool 4） | WSL2 | 2.962 | 88.9 | 0.34 | 1.35 | 4.00 | 4,616 | 66/80/118 | 0 | 16 | 4.7 |
 | FastFlow | WSL2 | 7.729 | 231.9 | 0.13 | 0.78 | 6.00 | 2,653 | 1/38/54 | 0 | 0 | 4.7 |
 
 ### 结果 —— compute（每级 500 次迭代）
@@ -112,15 +115,15 @@ TBB `parallel_pipeline`、FastFlow 显式设定的队列和 raw 的环深度一�
 | TBB parallel_pipeline | WSL2 | 0.335 | 20.1 | 2.98 | 11.94 | 4.00 | 40,799 | 197/232/279 | 0 | 0 | 5.5 |
 | TBB flow::graph | Windows | 0.301 | 18.1 | 3.32 | 9.80 | 2.95 | 33,505 | 178/309/341 | 0 | 0 | 6.7 |
 | TBB flow::graph | WSL2 | 0.217 | 13.0 | 4.62 | 13.85 | 3.00 | 47,320 | 286/359/497 | 0 | 0 | 5.6 |
-| NexusFlow（默认） | Windows | 0.415 | 24.9 | 2.41 | 14.28 | 5.90 | 48,798 | 498/692/748 | 0 | 126 | 5.9 |
-| NexusFlow（默认） | WSL2 | 0.403 | 24.2 | 2.48 | 14.69 | 5.91 | 50,194 | 470/716/1,020 | 0 | 96 | 5.5 |
-| NexusFlow（pool 4） | Windows | 0.282 | 16.9 | 3.55 | 13.96 | 3.93 | 47,696 | 684/1,020/1,176 | 0 | 0 | 5.8 |
-| NexusFlow（pool 4） | WSL2 | 0.221 | 13.2 | 4.53 | 18.14 | 4.00 | 61,997 | 948/1,096/1,576 | 0 | 0 | 5.4 |
+| CSFlow（默认） | Windows | 0.415 | 24.9 | 2.41 | 14.28 | 5.90 | 48,798 | 498/692/748 | 0 | 126 | 5.9 |
+| CSFlow（默认） | WSL2 | 0.403 | 24.2 | 2.48 | 14.69 | 5.91 | 50,194 | 470/716/1,020 | 0 | 96 | 5.5 |
+| CSFlow（pool 4） | Windows | 0.282 | 16.9 | 3.55 | 13.96 | 3.93 | 47,696 | 684/1,020/1,176 | 0 | 0 | 5.8 |
+| CSFlow（pool 4） | WSL2 | 0.221 | 13.2 | 4.53 | 18.14 | 4.00 | 61,997 | 948/1,096/1,576 | 0 | 0 | 5.4 |
 | FastFlow | WSL2 | 0.382 | 22.9 | 2.62 | 15.73 | 6.00 | 53,744 | 386/901/1,136 | 0 | 0 | 4.8 |
 
-### 结果 —— NexusFlow 的两种队列满模式（2026-11-29）
+### 结果 —— CSFlow 的两种队列满模式（2026-11-29）
 
-上面的 NexusFlow 行是默认 `block` 策略：一条都不丢。同一个框架还有 `drop-oldest`，所以在当前 HEAD
+上面的 CSFlow 行是默认 `block` 策略：一条都不丢。同一个框架还有 `drop-oldest`，所以在当前 HEAD
 上用两种策略重跑了这两个用例——同样的 6 模块 / 5 条边、capacity 64、batch 4（2.0 前的消息
 契约）、8 个固定 CPU，
 一次完整预热丢弃 + 3 次取中位，empty 30 s、compute 60 s。其余实现没有改动，沿用 2026-11-26 的行。
@@ -171,7 +174,7 @@ build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --
 
 ### 备注
 
-* empty 档的“µs CPU/帧”包含等待策略：raw 在循环里 `yield`，NexusFlow 先自旋后
+* empty 档的“µs CPU/帧”包含等待策略：raw 在循环里 `yield`，CSFlow 先自旋后
   park，TBB 阻塞。compute 档线程基本饱和，它是真实工作量。
 * `dropped (running)` 是运行期丢帧（harness 的 `midDropped`）：24 次 NF 运行全为 0；
   其余对比程序按定义也是 0。`droppedAtStop` 是窗口结束调 `Stop()` 时还在流水线
@@ -186,13 +189,13 @@ build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --
 * 运行间波动：raw 单程序三次 Windows 为 11.09–12.00 M fps，三次 WSL2 为
   9.72–11.81 M。只在同一会话内比较行。
 * Windows 的 compute 表有一部分是 codegen 差异：MSVC 内联了 Taskflow 的 lambda
-  （7.97 µs CPU/帧），但没有内联 NexusFlow 的 `RunCompute`（14.28 µs）；WSL2 上
+  （7.97 µs CPU/帧），但没有内联 CSFlow 的 `RunCompute`（14.28 µs）；WSL2 上
   同一对是 12.14 vs 14.69 µs。
 
 ### 复现
 
 ```bash
-# NexusFlow 库与 harness（两侧都适用）
+# CSFlow 库与 harness（两侧都适用）
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 16
 
@@ -213,9 +216,9 @@ benchmarks/comparison/cmp_raw.exe --workers 4 --capacity 64 --cpus 8 \
 
 ---
 
-## 第二部分：NexusFlow 自身参数扫描（同一台基准机）
+## 第二部分：CSFlow 自身参数扫描（同一台基准机）
 
-以下 0–16 节是 NexusFlow 自身的参数扫描。机器与第一部分相同（i7-14700KF，20 物理 / 28 逻辑核），
+以下 0–16 节是 CSFlow 自身的参数扫描。机器与第一部分相同（i7-14700KF，20 物理 / 28 逻辑核），
 但工具参数、commit 与测量日期在各节注明；数字只对这台机器、这个 commit 有效，跨机器只比趋势。
 
 ### 0. 环境与口径
@@ -243,7 +246,7 @@ benchmarks/comparison/cmp_raw.exe --workers 4 --capacity 64 --cpus 8 \
 | --- | --- | --- |
 | `raw` | 普通结构体，**不分配** | 任何框架成本的下界 |
 | `raw-alloc` | 每消息 `make_shared` 一个 payload 包装 | 扣掉「分配」这一项 |
-| `raw-message` | 直接用框架的 `nexusflow::Message` | 扣掉「Message 自身」这一项 |
+| `raw-message` | 直接用框架的 `csflow::Message` | 扣掉「Message 自身」这一项 |
 
 #### 0.0 2.0 单消息基线（2026-11-30，commit `8b0e115`，PR #47）
 
@@ -1102,7 +1105,7 @@ m6、capacity 64、`--cpus 8`；每轮 `--duration 10 --repeat 1`，取 `csv,` �
 - 跨会话绝对值漂移约 7%（同一 HEAD 的 empty 中位 4.20–4.49 M），跨会话绝对值不可比。
 - 本轮没有逐条改动的单变量对照，只有合并 A/B；表 17.1 的"预期作用"是机理推测，
   不是单独测得的收益。
-- 同提交下 `nexusflow_tests` 236/236 通过（含 4 个新增回归用例）。
+- 同提交下 `csflow_tests` 236/236 通过（含 4 个新增回归用例）。
 
 #### 17.5 复现
 

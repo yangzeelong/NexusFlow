@@ -1,6 +1,6 @@
 # AI-Football extension
 
-AI-Football 是跑在 NexusFlow 上的一条足球视频分析流水线，作为本仓库的可选扩展
+AI-Football 是跑在 CSFlow 上的一条足球视频分析流水线，作为本仓库的可选扩展
 提供。扩展包含算法 SDK（`aifootball_sdk`）、离线 demo app、回放/批量工具，以及
 触球判定与评估的 Python 工具链。
 
@@ -37,7 +37,7 @@ AI-Football 是跑在 NexusFlow 上的一条足球视频分析流水线，作为
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-      -DNEXUSFLOW_EXTENSIONS=aifootball
+      -DCSFLOW_EXTENSIONS=aifootball
 cmake --build build --parallel 16
 ```
 
@@ -102,7 +102,7 @@ context.roi.points = {{1579.0f, 1067.0f}, {56.0f, 733.0f},
                      {950.0f, 416.0f}, {1796.0f, 493.0f}};
 
 auto pipeline = aifootball::AIFootballPipeline::Create(context);
-if (pipeline->Init() != nexusflow::SUCCESS) return false;
+if (pipeline->Init() != csflow::SUCCESS) return false;
 
 aifootball::DecodedFrameView frame;
 frame.frameId = frameIndex;
@@ -119,7 +119,7 @@ if (!resultFuture.WaitFor(std::chrono::milliseconds(30))) {
 }
 pipeline->Drain();                       // 仅流结束时调用
 const auto output = resultFuture.Get();
-if (output.status == nexusflow::SUCCESS) {
+if (output.status == csflow::SUCCESS) {
     // 消费 output.result
 }
 pipeline->DeInit();
@@ -160,6 +160,6 @@ uv run touch-eval --observations ../../../../output/<run>/observations.jsonl \
 
 ## 与框架的关系
 
-`aifootball_sdk` 只依赖框架公开头（`include/nexusflow/`）与 `nexusflow` 目标；框架
-核心不含任何 aifootball 代码。把 `NEXUSFLOW_EXTENSIONS` 置空（或直接删除本目录）
+`aifootball_sdk` 只依赖框架公开头（`include/csflow/`）与 `csflow` 目标；框架
+核心不含任何 aifootball 代码。把 `CSFLOW_EXTENSIONS` 置空（或直接删除本目录）
 不影响框架的配置、构建与单测。

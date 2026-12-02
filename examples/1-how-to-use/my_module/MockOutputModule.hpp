@@ -1,13 +1,13 @@
 
 #pragma once
-#include "nexusflow/Message.hpp"
-#include <nexusflow/Module.hpp>
+#include "csflow/Message.hpp"
+#include <csflow/Module.hpp>
 
-class MockOutputModule : public nexusflow::Module {
+class MockOutputModule : public csflow::Module {
 public:
     MockOutputModule(const std::string& name);
     ~MockOutputModule() override;
 
 protected:
-    void Process(nexusflow::Message& inputMessage) override;
+    void Process(csflow::Message& inputMessage) override;
 };

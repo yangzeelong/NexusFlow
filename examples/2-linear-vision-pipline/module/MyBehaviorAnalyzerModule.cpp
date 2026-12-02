@@ -1,9 +1,9 @@
 
 #include "MyBehaviorAnalyzerModule.hpp"
-#include <nexusflow/Logging.hpp>
+#include <csflow/Logging.hpp>
 #include "MyMessage.hpp"
-#include "nexusflow/ErrorCode.hpp"
-#include "nexusflow/Message.hpp"
+#include "csflow/ErrorCode.hpp"
+#include "csflow/Message.hpp"
 
 MyBehaviorAnalyzerModule::MyBehaviorAnalyzerModule(const std::string& name) : Module(name) {
     LOG_TRACE("MyBehaviorAnalyzerModule constructor, name={}", name);
@@ -11,21 +11,21 @@ MyBehaviorAnalyzerModule::MyBehaviorAnalyzerModule(const std::string& name) : Mo
 
 MyBehaviorAnalyzerModule::~MyBehaviorAnalyzerModule() { LOG_TRACE("MyBehaviorAnalyzerModule destructor, name={}", GetModuleName()); }
 
-nexusflow::ErrorCode MyBehaviorAnalyzerModule::Configure(const nexusflow::Config& config) {
+csflow::ErrorCode MyBehaviorAnalyzerModule::Configure(const csflow::Config& config) {
     m_modelPath = config.GetValueOrDefault("modelPath", std::string(""));
     LOG_INFO("MyBehaviorAnalyzerModule::Configure, name={}, modelPath={}", GetModuleName(), m_modelPath);
 
-    return nexusflow::ErrorCode::SUCCESS;
+    return csflow::ErrorCode::SUCCESS;
 }
 
-nexusflow::ErrorCode MyBehaviorAnalyzerModule::Init() {
+csflow::ErrorCode MyBehaviorAnalyzerModule::Init() {
     LOG_INFO("Tring to load model from {}", m_modelPath);
 
     LOG_INFO("MyBehaviorAnalyzerModule::Init, name={}, modelPath={}", GetModuleName(), m_modelPath);
-    return nexusflow::ErrorCode::SUCCESS;
+    return csflow::ErrorCode::SUCCESS;
 }
 
-void MyBehaviorAnalyzerModule::Process(nexusflow::Message& inputMessage) {
+void MyBehaviorAnalyzerModule::Process(csflow::Message& inputMessage) {
     if (auto* msg = inputMessage.MutPtr<InferenceMessage>()) {
         for (auto& box : msg->boxes) {
             box.clsLabel = 999;

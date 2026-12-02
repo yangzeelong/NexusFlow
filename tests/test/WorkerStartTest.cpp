@@ -1,8 +1,8 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/common/ViewPtr.hpp>
+#include <csflow/Config.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/common/ViewPtr.hpp>
 
 #include "../../src/base/Define.hpp"
 #include "../../src/core/Worker.hpp"
@@ -18,7 +18,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 class CountingStartStopModule : public Module {
 public:

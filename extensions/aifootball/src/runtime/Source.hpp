@@ -3,7 +3,7 @@
 #include <aifootball/AIFootball.hpp>
 
 #include "common/MyMessage.hpp"
-#include <nexusflow/Module.hpp>
+#include <csflow/Module.hpp>
 
 #include <condition_variable>
 #include <deque>
@@ -12,7 +12,7 @@
 namespace aifootball {
 
 /** Internal source used to bridge caller-owned decoded frames into the graph. */
-class Source final : public nexusflow::Module {
+class Source final : public csflow::Module {
 public:
     explicit Source(const std::string& name, std::size_t maxPendingFrames,
                     QueuePolicy queuePolicy);
@@ -21,7 +21,7 @@ public:
     void Close();
 
 protected:
-    void Process(nexusflow::Message& inputMessage) override;
+    void Process(csflow::Message& inputMessage) override;
 
 private:
     std::mutex m_mutex;

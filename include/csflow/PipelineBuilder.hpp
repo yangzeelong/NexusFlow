@@ -1,14 +1,14 @@
-#ifndef NEXUSFLOW_PIPELINE_BUILDER_HPP
-#define NEXUSFLOW_PIPELINE_BUILDER_HPP
+#ifndef CSFLOW_PIPELINE_BUILDER_HPP
+#define CSFLOW_PIPELINE_BUILDER_HPP
 
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Module.hpp>
+#include <csflow/Config.hpp>
+#include <csflow/Module.hpp>
 
 #include <memory>
 #include <string>
 #include <vector>
 
-namespace nexusflow {
+namespace csflow {
 
 // Forward declaration
 class Pipeline;
@@ -83,6 +83,6 @@ private:
     std::unique_ptr<Impl> m_pImpl;
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
 #endif

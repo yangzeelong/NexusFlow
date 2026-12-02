@@ -1,12 +1,12 @@
-#ifndef NEXUSFLOW_MODULE_TYPES_HPP
-#define NEXUSFLOW_MODULE_TYPES_HPP
+#ifndef CSFLOW_MODULE_TYPES_HPP
+#define CSFLOW_MODULE_TYPES_HPP
 
-#include <nexusflow/ErrorCode.hpp>
+#include <csflow/ErrorCode.hpp>
 
 #include <cstdint>
 #include <string>
 
-namespace nexusflow {
+namespace csflow {
 
 /// Why a module receives Module::OnStop().
 enum class ModuleStopKind {
@@ -54,6 +54,6 @@ struct DropInfo {
     }
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
-#endif // NEXUSFLOW_MODULE_TYPES_HPP
+#endif // CSFLOW_MODULE_TYPES_HPP

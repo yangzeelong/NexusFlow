@@ -1,4 +1,4 @@
-#include <nexusflow/Logging.hpp>
+#include <csflow/Logging.hpp>
 
 #include <spdlog/sinks/daily_file_sink.h>
 #include <spdlog/spdlog.h>
@@ -26,7 +26,7 @@
 #endif
 #endif
 
-namespace nexusflow {
+namespace csflow {
 namespace log {
 
 namespace {
@@ -310,7 +310,7 @@ std::mutex& SinkMutex() {
 // File backend stays on spdlog (daily rotation, retention); the payload is
 // already a complete plain-text line, so the pattern is just the message.
 std::shared_ptr<spdlog::logger> MakeFileLogger(const LoggerParam& param) {
-    const std::string name = param.logName.empty() ? std::string("nexusflow") : param.logName;
+    const std::string name = param.logName.empty() ? std::string("csflow") : param.logName;
     std::string path = param.logDir + PathSeparator() + name;
     // daily_file_sink appends "_YYYY-MM-DD" before the extension; give the file an
     // explicit .log extension when the caller did not provide one.
@@ -334,7 +334,7 @@ std::shared_ptr<spdlog::logger> SafeMakeFileLogger(const LoggerParam& param) {
     try {
         return MakeFileLogger(param);
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "nexusflow: cannot open the log file in '%s': %s\n", param.logDir.c_str(), e.what());
+        std::fprintf(stderr, "csflow: cannot open the log file in '%s': %s\n", param.logDir.c_str(), e.what());
         return nullptr;
     }
 }
@@ -472,4 +472,4 @@ void ResetThreadSink() { t_threadSink.reset(); }
 
 }  // namespace detail
 }  // namespace log
-}  // namespace nexusflow
+}  // namespace csflow

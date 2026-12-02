@@ -2,7 +2,7 @@
 //
 // Graph: input_node -> [queue -> serial stage] x N -> sink
 // Each stage is `serial` (one message at a time), so the chain buys concurrency
-// from the stages only, exactly like NexusFlow's per-module-thread build.
+// from the stages only, exactly like CSFlow's per-module-thread build.
 //
 // Note on fairness: TBB's queue_node is unbounded, so `--capacity` is enforced
 // on the first edge with an in-flight counter (the standard TBB backpressure
@@ -34,7 +34,7 @@ int main(int argc, char** argv)
     const cmp::Options opt = cmp::ParseOptions(argc, argv);
     if (opt.branches > 0)
     {
-        std::fprintf(stderr, "tbb-flow: --branches is not supported (runtime-width join); use raw/taskflow/nexusflow\n");
+        std::fprintf(stderr, "tbb-flow: --branches is not supported (runtime-width join); use raw/taskflow/csflow\n");
         return 2;
     }
     const cmp::TimerResolutionGuard timerGuard;

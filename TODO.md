@@ -1,6 +1,6 @@
-# NexusFlow 开发路线图与待办事项
+# CSFlow 开发路线图与待办事项
 
-本文档记录 NexusFlow 框架的**长期路线图**：已完成的历史、待办事项，以及踩过的坑。
+本文档记录 CSFlow 框架的**长期路线图**：已完成的历史、待办事项，以及踩过的坑。
 
 - 下一版怎么落地（工作项、要先拍板的决策、验收口径）→ [`NEXT-VERSION.md`](NEXT-VERSION.md)
 - 基准数字、测量协议与测量机器 → [`benchmarks/README.md`](benchmarks/README.md)
@@ -10,7 +10,7 @@
 大量 `C4819`（源文件含 UTF-8 中文注释，MSVC 按 936 代码页读取）。想要干净构建，
 给目标加 `/utf-8`；在加上之前不要在本文件里声称"无 warning"。
 
-> 改框架后必须跑：构建 + `nexusflow_tests` + `git diff --stat` 与 `git diff --stat --ignore-cr-at-eol` 比对。
+> 改框架后必须跑：构建 + `csflow_tests` + `git diff --stat` 与 `git diff --stat --ignore-cr-at-eol` 比对。
 > 用例数以 `AGENTS.md` §3 为准（这里不再复述，免得两处数字打架）。
 > 细则见 `AGENTS.md`，尤其 §5（计数器与快照的命名/并发规则）。
 
@@ -28,7 +28,7 @@
 
 ### ~~抽象监控与状态报告机制~~ ✅ PR #16 / #17
 
-- `include/nexusflow/Stats.hpp`：`EdgeSnapshot` / `ModuleSnapshot` / `PipelineSnapshot`，
+- `include/csflow/Stats.hpp`：`EdgeSnapshot` / `ModuleSnapshot` / `PipelineSnapshot`，
   `Pipeline::GetSnapshot()` / `ResetMetrics()`。
 - `MetricsCollector`（原 `TimerRegistry`）：`Intern` 句柄 + `Record`，`MetricSamples`（含 p95/p99 + 窗口）。
 - 计数器单写者化：普通 `uint64_t` + `PublishCounters()`/`ObserveCounters()` 栅栏配对，
@@ -36,7 +36,7 @@
 
 ### ~~导出日志模块 API~~ ✅ PR #12
 
-- `include/nexusflow/Logging.hpp` 公开门面（Level/LoggerParam/LogRecord/LogSink/SetSink），
+- `include/csflow/Logging.hpp` 公开门面（Level/LoggerParam/LogRecord/LogSink/SetSink），
   不 include spdlog；后端在 `src/common/Logging.cpp`。
 
 ### 其他已完成
@@ -55,7 +55,7 @@
 ### 1. `build/perf-probe` 的 `perf_probe` 目标编译失败
 
 ```
-error LNK2019: 无法解析的外部符号 "nexusflow::profiling::TimerRegistry::Intern(...)"
+error LNK2019: 无法解析的外部符号 "csflow::profiling::TimerRegistry::Intern(...)"
 ```
 
 该探针源码（`build/perf-probe/`，不入库）仍在用已删除的 `TimerRegistry`。
@@ -131,7 +131,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 仓库目前没有 CI（PR 显示无 checks）。
 
-- [ ] 加 Linux + Windows 的 build + `nexusflow_tests`
+- [ ] 加 Linux + Windows 的 build + `csflow_tests`
 
 ### 8. 用例数自动校验
 
@@ -155,7 +155,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
   嵌套 FetchContent 下条件恒假，`set(... CACHE FORCE)` 被 dependent option 覆盖，于是没有
   export set，`cmake -S . -B build` 在 generate 阶段直接失败（干净 cache 可复现）。
   0.8.0 用普通 `option()` 且 `install(EXPORT ... NAMESPACE yaml-cpp::)`，正好对上
-  `NexusflowConfig.cmake.in` 要找的 `yaml-cpp::yaml-cpp`。
+  `CSFlowConfig.cmake.in` 要找的 `yaml-cpp::yaml-cpp`。
 - **`SpscQueue::restart()`**：先把 `[head, tail)` 的残留元素析构掉再归零索引（原先直接归零，
   残留 `Message` 泄漏，且下一轮 push 会 placement new 覆盖活对象），并把上一轮的索引折进
   `m_pushedBase`/`m_poppedBase`，让 `*Total` 不再回退。
@@ -192,13 +192,13 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
    - **这是破坏性变更**：这些方法现在返回 `ErrorCode`，换签名要走 major 版本，并同步改
      `PipelineBuilder`、`examples/`、扩展与全部测试。
    - 1.0.0 **不引入**：放进 `include/` 即使不宣传，也会随
-     `install(DIRECTORY include/nexusflow ...)` 一起被装出去，"不对外"不成立；放进 `src/`
+     `install(DIRECTORY include/csflow ...)` 一起被装出去，"不对外"不成立；放进 `src/`
      又不改造现有接口，就是死代码。
 2. **选型岔路（动手前先定）**
    - (a) **源码内化**：把 Containers 的 `Result`/`Optional`/队列实现拷进
-     `include/nexusflow/common/` 并改成 `nexusflow` 命名空间。无外部依赖，但与上游脱钩，
+     `include/csflow/common/` 并改成 `csflow` 命名空间。无外部依赖，但与上游脱钩，
      后续同步靠人。
-   - (b) **外部依赖**：Containers 走 FetchContent，`nexusflow::common` 变成转发层/别名。
+   - (b) **外部依赖**：Containers 走 FetchContent，`csflow::common` 变成转发层/别名。
      单一事实源，但要额外维护它的 install/export —— 本项目刚在 1.0.0 修好导出，
      不建议同一版本再叠一层。
 3. **顺带要做**
@@ -338,10 +338,10 @@ Pipeline drained in 125 ms of waiting, slowest stage 'timing-sink' at addad ms; 
 
 | 文件 | 改什么 |
 | --- | --- |
-| `include/nexusflow/Pipeline.hpp` | `Stop()` 文档改写；新增 `Cancel()` |
-| `include/nexusflow/Stats.hpp` | `EdgeSnapshot::discardedTotal`；`ModuleSnapshot::drainInputsMs`/`exitLoopMs`；`PipelineSnapshot::stopPipelineMs` |
-| `include/nexusflow/common/SpscQueue.hpp` | `clear()`；`QueueCounters::discardedTotal`；`DiscardBufferedLocked()`；`waitUntilEmpty()` 去掉超时参数 |
-| `include/nexusflow/common/ConcurrentQueue.hpp` | 同上（fallback 路径） |
+| `include/csflow/Pipeline.hpp` | `Stop()` 文档改写；新增 `Cancel()` |
+| `include/csflow/Stats.hpp` | `EdgeSnapshot::discardedTotal`；`ModuleSnapshot::drainInputsMs`/`exitLoopMs`；`PipelineSnapshot::stopPipelineMs` |
+| `include/csflow/common/SpscQueue.hpp` | `clear()`；`QueueCounters::discardedTotal`；`DiscardBufferedLocked()`；`waitUntilEmpty()` 去掉超时参数 |
+| `include/csflow/common/ConcurrentQueue.hpp` | 同上（fallback 路径） |
 | `src/pipeline/Pipeline.cpp` | `Stop()` 去掉预算；新增 `Cancel()`；`GetSnapshot()` 透传 `discardedTotal` 与停机计时；`Stop()`/`Cancel()` 逐阶段计时并发布 `lastStopPipelineMs` |
 | `src/pipeline/impl/PipelineImpl.hpp` | 删除 `drainTimeout` / `stopTimeout`；新增 `lastStopPipelineMs` |
 | `src/module/ModuleActor.{hpp,cpp}` | 删除 `StopAndJoinWithin` / `IsStopOverdue` / `BlockingTime`；`WaitForInputsDrained()` 去掉参数；新增 `RecordStopTiming()` / `LastDrainInputsMs()` / `LastExitLoopMs()` / `ResetStopTiming()` |
@@ -370,7 +370,7 @@ Pipeline drained in 125 ms of waiting, slowest stage 'timing-sink' at addad ms; 
 | 坑 | 表现 | 处理 |
 | --- | --- | --- |
 | 陈旧 MSBuild 节点 | 构建显示 exit 0，但改动没进二进制 | `Get-Process MSBuild \| Stop-Process -Force` |
-| 陈旧 `.obj` | 改了测试，exe 还是旧断言 | `Remove-Item build\tests\nexusflow_tests.dir\Release\<File>.obj -Force` 后重建 |
+| 陈旧 `.obj` | 改了测试，exe 还是旧断言 | `Remove-Item build\tests\csflow_tests.dir\Release\<File>.obj -Force` 后重建 |
 | `Copy-Item` 还原源码 | 文件 mtime 跟着备份一起回退，MSBuild 认为源码比 `.obj` 旧 → **静默不重编**，测出来的还是上一版 | 还原后 `(Get-Item <file>).LastWriteTime = Get-Date`，并删掉对应 `.obj` 再 build |
 | `--parallel` 参数写错 | 构建 exit 1 且**什么都没编** | 永远 `--parallel 16` |
 | PowerShell 改写文件 | UTF-8 被转 GBK，出现 U+FFFD / U+00BE | 用 `[System.IO.File]::ReadAllBytes` + `UTF8Encoding($false,$true)`；改完扫 `[char]0x00BE` |

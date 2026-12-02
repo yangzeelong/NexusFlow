@@ -1,6 +1,6 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/common/ViewPtr.hpp>
+#include <csflow/Config.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/common/ViewPtr.hpp>
 
 #include "../../src/base/Define.hpp"
 #include "../../src/dispatcher/Dispatcher.hpp"
@@ -9,7 +9,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 } // namespace
 

@@ -1,7 +1,7 @@
 #include "VideoReader.hpp"
 
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/MetricsCollector.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/MetricsCollector.hpp>
 
 extern "C" {
 #include <libavcodec/avcodec.h>

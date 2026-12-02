@@ -1,8 +1,8 @@
 #include "HRNetPoseEstimator.hpp"
 #include "common/MyMessage.hpp"
 
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/Message.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/Message.hpp>
 
 #include <algorithm>
 #include <future>
@@ -113,7 +113,7 @@ void HRNetPoseEstimator::Process(ns::Message& inputMessage) {
         out.isEnd = true;
         out.timestamp = trkMsg->timestamp;
         out.timestampSec = trkMsg->timestampSec;
-        Broadcast(nexusflow::Message(std::move(out)));
+        Broadcast(csflow::Message(std::move(out)));
         return;
     }
 
@@ -214,7 +214,7 @@ void HRNetPoseEstimator::DrainPending() {
             }
         }
 
-        nexusflow::Message output(std::move(out));
+        csflow::Message output(std::move(out));
         output.MetaData() = pending[frameIndex].metadata;
         Broadcast(output);
         LOG_DEBUG("HRNetPoseEstimator: frame={} persons={}",

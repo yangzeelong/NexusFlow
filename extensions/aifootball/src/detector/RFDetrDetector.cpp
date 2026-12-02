@@ -2,8 +2,8 @@
 #include "common/Defer.hpp"
 #include "common/MyMessage.hpp"
 
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/Message.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/Message.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -46,8 +46,8 @@ ns::ErrorCode RFDetrDetector::Configure(const ns::Config& config) {
 
     // GraphUtils stores YAML sequences as vector<Any>. Convert the integer
     // class ids explicitly instead of silently falling back to an empty set.
-    auto classValues = config.GetValueOrDefault<std::vector<nexusflow::Any>>(
-        "targetClasses", std::vector<nexusflow::Any>{});
+    auto classValues = config.GetValueOrDefault<std::vector<csflow::Any>>(
+        "targetClasses", std::vector<csflow::Any>{});
     m_inferParam.targetClasses.clear();
     for (const auto& value : classValues) {
         if (const auto* id = value.get<int>()) {
@@ -191,7 +191,7 @@ void RFDetrDetector::DrainBatch() {
 
         LOG_DEBUG("RFDetrDetector: frame {} -> {} detections",
                   bf.videoFrame ? bf.videoFrame->frameId : 0, out.detections.size());
-        Broadcast(nexusflow::Message(std::move(out)));
+        Broadcast(csflow::Message(std::move(out)));
     }
 }
 
@@ -327,7 +327,7 @@ void RFDetrDetector::Process(ns::Message& inputMessage) {
         out.isEnd        = true;
         out.timestamp    = frameMsg->timestamp;
         out.timestampSec = frameMsg->timestampSec;
-        Broadcast(nexusflow::Message(std::move(out)));
+        Broadcast(csflow::Message(std::move(out)));
         return;
     }
 

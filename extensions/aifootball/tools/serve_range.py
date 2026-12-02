@@ -42,7 +42,7 @@ CHUNK_BYTES = 256 * 1024
 
 
 class RangeRequestHandler(BaseHTTPRequestHandler):
-    server_version = "nexusflow-range/1.0"
+    server_version = "csflow-range/1.0"
     protocol_version = "HTTP/1.1"
     directory = "."
 

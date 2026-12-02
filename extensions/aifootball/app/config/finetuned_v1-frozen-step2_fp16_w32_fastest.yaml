@@ -25,7 +25,7 @@
 #       `$PY rollout.py cpp-config --version v1-frozen-step2 --pose-profile fastest --keep-roi`
 #
 # 复测：
-#   cd /home/hx1/yzl/Work/Nexusflow && ./build/bin/aifootball_app \
+#   cd /home/hx1/yzl/Work/CSFlow && ./build/bin/aifootball_app \
 #     extensions/aifootball/app/config/finetuned_v1-frozen-step2_fp16_w32_fastest.yaml \
 #     --video_path /home/hx1/yzl/Work/data/射门1-1080p60.mov --output_dir /tmp/fps --max_frames 2000
 # ============================================================================

@@ -1,4 +1,4 @@
-#include "nexusflow/MetricsCollector.hpp"
+#include "csflow/MetricsCollector.hpp"
 
 #include "gtest/gtest.h"
 
@@ -7,9 +7,9 @@
 #include <thread>
 #include <vector>
 
-using nexusflow::profiling::TimerPrintPolicy;
-using nexusflow::profiling::MetricsCollector;
-using nexusflow::profiling::MetricSamples;
+using csflow::profiling::TimerPrintPolicy;
+using csflow::profiling::MetricsCollector;
+using csflow::profiling::MetricSamples;
 
 TEST(MetricsCollectorTest, CountsOneItemPerMeasurementByDefault) {
     auto& registry = MetricsCollector::Instance();

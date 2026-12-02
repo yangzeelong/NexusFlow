@@ -1,12 +1,12 @@
-#ifndef NEXUSFLOW_WORKER_HPP
-#define NEXUSFLOW_WORKER_HPP
+#ifndef CSFLOW_WORKER_HPP
+#define CSFLOW_WORKER_HPP
 
 #include "base/Define.hpp"
-#include <nexusflow/common/ViewPtr.hpp>
-#include "nexusflow/ErrorCode.hpp"
-#include "nexusflow/Logging.hpp"
-#include "nexusflow/Module.hpp"
-#include "nexusflow/MetricsCollector.hpp"
+#include <csflow/common/ViewPtr.hpp>
+#include "csflow/ErrorCode.hpp"
+#include "csflow/Logging.hpp"
+#include "csflow/Module.hpp"
+#include "csflow/MetricsCollector.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -17,12 +17,12 @@
 #include <string>
 #include <unordered_map>
 
-namespace nexusflow {
+namespace csflow {
 class PipelineContext;
 namespace profiling { class MetricsCollector; }
-}  // namespace nexusflow
+}  // namespace csflow
 
-namespace nexusflow { namespace core {
+namespace csflow { namespace core {
 
 /**
  * @class Worker
@@ -471,6 +471,6 @@ private:
     profiling::MetricsCollector::TimerHandle m_waitTimer = 0;
 };
 
-}} // namespace nexusflow::core
+}} // namespace csflow::core
 
-#endif // NEXUSFLOW_WORKER_HPP
+#endif // CSFLOW_WORKER_HPP

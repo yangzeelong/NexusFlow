@@ -1,8 +1,8 @@
 #include "base/Graph.hpp" // Required to create the Graph object
-#include "nexusflow/Logging.hpp"
+#include "csflow/Logging.hpp"
 
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineBuilder.hpp>
 
 #include "pipeline/impl/PipelineImpl.hpp"
 
@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace nexusflow {
+namespace csflow {
 
 // --- PipelineBuilder's Private Implementation (m_pImpl) ---
 // This class is now extremely simple. It's just a data-holding struct
@@ -170,4 +170,4 @@ std::unique_ptr<Pipeline> PipelineBuilder::Build(int edgeQueueCapacity) {
     return pipeline;
 }
 
-} // namespace nexusflow
+} // namespace csflow

@@ -1,9 +1,9 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/MetricsCollector.hpp>
-#include <nexusflow/common/ViewPtr.hpp>
+#include <csflow/Config.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/MetricsCollector.hpp>
+#include <csflow/common/ViewPtr.hpp>
 
 #include "../../src/base/Define.hpp"
 #include "../../src/core/Worker.hpp"
@@ -18,7 +18,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 /// Emits one message per call, so a profiled source worker stays busy.
 class ProfiledSourceModule : public Module {

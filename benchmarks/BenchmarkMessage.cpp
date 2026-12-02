@@ -3,7 +3,7 @@
 #include <vector>
 
 // --- Assume these headers are available ---
-#include <nexusflow/Message.hpp> // Our final, optimized Message
+#include <csflow/Message.hpp> // Our final, optimized Message
 
 // --- Scenario 1: Inheritance-based approach ---
 namespace inheritance {
@@ -22,7 +22,7 @@ struct DoubleMessage : MessageBase {
 
 // --- Scenario 2: Type-erasure approach ---
 namespace type_erasure {
-using Message = nexusflow::Message;
+using Message = csflow::Message;
 } // namespace type_erasure
 
 // ========================================================================

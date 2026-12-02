@@ -1,7 +1,7 @@
 #pragma once
 
 #include <aifootball/Future.hpp>
-#include <nexusflow/ErrorCode.hpp>
+#include <csflow/ErrorCode.hpp>
 
 #include <array>
 #include <cstddef>
@@ -162,7 +162,7 @@ struct ProcessResult {
 
 /** Future value returned for one submitted frame. */
 struct ProcessFutureResult {
-    nexusflow::ErrorCode status = nexusflow::FAILURE;
+    csflow::ErrorCode status = csflow::FAILURE;
     ProcessResult result;
 };
 
@@ -199,7 +199,7 @@ public:
     AIFootballPipeline(const AIFootballPipeline&) = delete;
     AIFootballPipeline& operator=(const AIFootballPipeline&) = delete;
 
-    nexusflow::ErrorCode Init();
+    csflow::ErrorCode Init();
     /// Enqueue one decoded frame without waiting for inference. May block when
     /// the bounded input queue is full and inputQueuePolicy is Block. The
     /// returned future becomes ready when this frame's result is available, or
@@ -207,8 +207,8 @@ public:
     ProcessFuture ProcessAsync(const DecodedFrameView& frame);
     /// Drain all frames submitted before this call, including a partial model
     /// batch. Results are delivered through their ProcessAsync futures.
-    nexusflow::ErrorCode Drain();
-    nexusflow::ErrorCode DeInit();
+    csflow::ErrorCode Drain();
+    csflow::ErrorCode DeInit();
 
 private:
     explicit AIFootballPipeline(AIFootballContext context);

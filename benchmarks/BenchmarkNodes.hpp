@@ -1,10 +1,10 @@
-#ifndef NEXUSFLOW_BENCHMARKS_BENCHMARK_NODES_HPP
-#define NEXUSFLOW_BENCHMARKS_BENCHMARK_NODES_HPP
+#ifndef CSFLOW_BENCHMARKS_BENCHMARK_NODES_HPP
+#define CSFLOW_BENCHMARKS_BENCHMARK_NODES_HPP
 
 #include "LatencyHistogram.hpp"
 
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -31,7 +31,7 @@
 #include <utility>
 #include <vector>
 
-namespace nexusflow_bench {
+namespace csflow_bench {
 
 using Clock = std::chrono::steady_clock;
 
@@ -137,15 +137,15 @@ struct SourcePacing {
  *    over a fresh picture. This measures allocation and fill cost instead of
  *    framework cost, and is dominated by page faults on any real size.
  */
-class SourceModule : public nexusflow::Module {
+class SourceModule : public csflow::Module {
 public:
     SourceModule(std::string name, PayloadSpec spec, bool freshPerMessage, bool measureLatency = true,
                  SourcePacing pacing = SourcePacing{})
-        : nexusflow::Module(std::move(name)), m_spec(spec), m_freshPerMessage(freshPerMessage),
+        : csflow::Module(std::move(name)), m_spec(spec), m_freshPerMessage(freshPerMessage),
           m_measureLatency(measureLatency), m_pacing(pacing), m_pacedStart(Clock::now()) {}
 
 protected:
-    void Process(nexusflow::Message&) override {
+    void Process(csflow::Message&) override {
         Pace();
         BenchmarkPayload payload;
         // `--observe none` drops this read: it is the harness's own cost, and the
@@ -163,7 +163,7 @@ protected:
                 payload.frame = m_sharedFrame;
             }
         }
-        Broadcast(std::move(nexusflow::MakeMessage(payload)));
+        Broadcast(std::move(csflow::MakeMessage(payload)));
     }
 
 private:
@@ -203,23 +203,23 @@ private:
  * callback). Its worker still runs but finds nothing to do, so a run measures
  * the injection path instead of a source loop.
  */
-class PassiveSourceModule : public nexusflow::Module {
+class PassiveSourceModule : public csflow::Module {
 public:
-    explicit PassiveSourceModule(std::string name) : nexusflow::Module(std::move(name)) {}
+    explicit PassiveSourceModule(std::string name) : csflow::Module(std::move(name)) {}
 
     bool IsPassiveSource() const override { return true; }
 
 protected:
-    void Process(nexusflow::Message&) override {}
+    void Process(csflow::Message&) override {}
 };
 
 /// Forwards whatever it receives. The zero-work stage that isolates framework cost.
-class PassThroughModule : public nexusflow::Module {
+class PassThroughModule : public csflow::Module {
 public:
-    explicit PassThroughModule(std::string name) : nexusflow::Module(std::move(name)) {}
+    explicit PassThroughModule(std::string name) : csflow::Module(std::move(name)) {}
 
 protected:
-    void Process(nexusflow::Message& message) override { Broadcast(message); }
+    void Process(csflow::Message& message) override { Broadcast(message); }
 };
 
 /**
@@ -271,10 +271,10 @@ inline std::size_t WorkloadParameter(const WorkloadSpec& spec) {
 }
 
 /// A pass-through stage that first burns the configured amount of time/CPU/memory.
-class WorkloadModule : public nexusflow::Module {
+class WorkloadModule : public csflow::Module {
 public:
     WorkloadModule(std::string name, WorkloadSpec spec)
-        : nexusflow::Module(std::move(name)),
+        : csflow::Module(std::move(name)),
           m_spec(spec),
           m_buffer(spec.memoryBytes, 0),
           m_scratch(spec.memoryBytes, 0) {
@@ -295,7 +295,7 @@ public:
     }
 
 protected:
-    void Process(nexusflow::Message& message) override {
+    void Process(csflow::Message& message) override {
         switch (m_spec.kind) {
         case WorkloadKind::None:
             break;
@@ -375,23 +375,23 @@ private:
  *  - a joined map of Messages, when the pipeline runs it with `syncInputs`, which
  *    is what turns several branches back into one logical frame.
  */
-class SinkModule : public nexusflow::Module {
+class SinkModule : public csflow::Module {
 public:
     SinkModule(std::string name, bool measureLatency = true)
-        : nexusflow::Module(std::move(name)), m_measureLatency(measureLatency) {}
+        : csflow::Module(std::move(name)), m_measureLatency(measureLatency) {}
 
     std::uint64_t Count() const { return m_count; }
     const LatencyHistogram& Latency() const { return m_latency; }
 
 protected:
-    void Process(nexusflow::Message& message) override {
+    void Process(csflow::Message& message) override {
         ++m_count;
         if (const BenchmarkPayload* payload = message.BorrowPtr<BenchmarkPayload>()) {
             Record(*payload);
             return;
         }
         // Joined shape: the framework hands over every input for one message id.
-        if (const auto* joined = message.BorrowPtr<std::unordered_map<std::string, nexusflow::Message>>()) {
+        if (const auto* joined = message.BorrowPtr<std::unordered_map<std::string, csflow::Message>>()) {
             for (const auto& entry : *joined) {
                 if (const BenchmarkPayload* payload = entry.second.BorrowPtr<BenchmarkPayload>()) {
                     Record(*payload);
@@ -419,6 +419,6 @@ private:
     LatencyHistogram m_latency;
 };
 
-} // namespace nexusflow_bench
+} // namespace csflow_bench
 
-#endif // NEXUSFLOW_BENCHMARKS_BENCHMARK_NODES_HPP
+#endif // CSFLOW_BENCHMARKS_BENCHMARK_NODES_HPP

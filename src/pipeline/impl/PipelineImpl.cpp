@@ -1,12 +1,12 @@
 #include "PipelineImpl.hpp"
 #include "base/Graph.hpp"
-#include <nexusflow/ModuleFactory.hpp>
+#include <csflow/ModuleFactory.hpp>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
 
-namespace nexusflow {
+namespace csflow {
 
 std::shared_ptr<ActorNode> Pipeline::Impl::GetOrCreateActorNode(const std::shared_ptr<Node>& node) {
     // 此处NodeName == ModuleName
@@ -282,4 +282,4 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
     return PushResult::kOk;
 }
 
-} // namespace nexusflow
+} // namespace csflow

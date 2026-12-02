@@ -1,9 +1,9 @@
-#ifndef NEXUSFLOW_COMMON_TIMER_HPP
-#define NEXUSFLOW_COMMON_TIMER_HPP
+#ifndef CSFLOW_COMMON_TIMER_HPP
+#define CSFLOW_COMMON_TIMER_HPP
 
 #include <chrono>
 
-namespace nexusflow {
+namespace csflow {
 namespace time {
 
 /// Monotonic clock: readings never jump backwards when the wall clock is adjusted.
@@ -69,6 +69,6 @@ private:
 };
 
 } // namespace time
-} // namespace nexusflow
+} // namespace csflow
 
-#endif // NEXUSFLOW_COMMON_TIMER_HPP
+#endif // CSFLOW_COMMON_TIMER_HPP

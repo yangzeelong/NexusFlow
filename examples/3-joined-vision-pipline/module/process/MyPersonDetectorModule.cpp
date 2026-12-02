@@ -1,9 +1,9 @@
 
 #include "MyPersonDetectorModule.hpp"
 #include "../MyMessage.hpp"
-#include <nexusflow/Logging.hpp>
-#include "nexusflow/ErrorCode.hpp"
-#include "nexusflow/Message.hpp"
+#include <csflow/Logging.hpp>
+#include "csflow/ErrorCode.hpp"
+#include "csflow/Message.hpp"
 
 namespace {
 
@@ -32,20 +32,20 @@ MyPersonDetectorModule::MyPersonDetectorModule(const std::string& name) : Module
 
 MyPersonDetectorModule::~MyPersonDetectorModule() { LOG_TRACE("MyPersonDetectorModule destructor, name={}", GetModuleName()); }
 
-nexusflow::ErrorCode MyPersonDetectorModule::Configure(const nexusflow::Config& config) {
+csflow::ErrorCode MyPersonDetectorModule::Configure(const csflow::Config& config) {
     m_modelPath = config.GetValueOrDefault("modelPath", std::string(""));
     LOG_INFO("MyPersonDetectorModule::Configure, name={}, modelPath={}", GetModuleName(), m_modelPath);
-    return nexusflow::ErrorCode::SUCCESS;
+    return csflow::ErrorCode::SUCCESS;
 }
 
-nexusflow::ErrorCode MyPersonDetectorModule::Init() {
+csflow::ErrorCode MyPersonDetectorModule::Init() {
     LOG_INFO("Tring to load model from {}", m_modelPath);
 
     LOG_INFO("MyPersonDetectorModule::Init, name={}, modelPath={}", GetModuleName(), m_modelPath);
-    return nexusflow::ErrorCode::SUCCESS;
+    return csflow::ErrorCode::SUCCESS;
 }
 
-void MyPersonDetectorModule::Process(nexusflow::Message& inputMessage) {
+void MyPersonDetectorModule::Process(csflow::Message& inputMessage) {
     if (auto* msg = inputMessage.MutPtr<InferenceMessage>()) {
         msg->boxes = DetectInfer(msg->videoFrame.frameId);
         LOG_INFO("'{}' Send message to next module, data={}", GetModuleName(), msg->toString());

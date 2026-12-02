@@ -1,10 +1,10 @@
-#include <nexusflow/Message.hpp>
+#include <csflow/Message.hpp>
 
 #include <gtest/gtest.h>
 
 #include <string>
 
-using namespace nexusflow;
+using namespace csflow;
 
 TEST(MessageMetaTest, ModuleTimingsAreCopyOnWrite) {
     MessageMeta meta;

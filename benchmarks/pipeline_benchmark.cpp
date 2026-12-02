@@ -20,10 +20,10 @@
 #include "RawPipeline.hpp"
 #include "TscClock.hpp"
 
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineContext.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineContext.hpp>
 
 #include <containers/cli/CommandParser.hpp>
 
@@ -47,8 +47,8 @@
 #include <thread>
 #include <vector>
 
-using namespace nexusflow;
-using namespace nexusflow_bench;
+using namespace csflow;
+using namespace csflow_bench;
 using Clock = std::chrono::steady_clock;
 
 namespace {
@@ -197,7 +197,7 @@ bool PinToCpus(int count, std::string* error) {
 }
 
 Options ParseOptions(int argc, char* argv[]) {
-    containers::CommandParser parser("pipeline_benchmark", "NexusFlow end-to-end frame-pipeline benchmark");
+    containers::CommandParser parser("pipeline_benchmark", "CSFlow end-to-end frame-pipeline benchmark");
 
     parser.addArgument<std::string>("--topology").defaultValue("diamond").help("diamond | linear | inject");
     parser.addArgument<std::string>("--label").defaultValue("local").help("tag written into every CSV row");
@@ -502,9 +502,9 @@ Stat Summarize(std::vector<double> values) {
  * handed one message per logical frame, except on the join path, where it is
  * handed one joined message per branch group.
  */
-Coverage CoverageOf(const nexusflow::PipelineSnapshot& midRun, const nexusflow::Pipeline& pipeline,
+Coverage CoverageOf(const csflow::PipelineSnapshot& midRun, const csflow::Pipeline& pipeline,
                     const TopologyShape& shape, bool syncInputs, bool dropsAllowed, std::uint64_t delivered) {
-    const nexusflow::PipelineSnapshot final = pipeline.GetSnapshot();
+    const csflow::PipelineSnapshot final = pipeline.GetSnapshot();
     Coverage coverage;
 
     for (const auto& module : midRun.modules) {
@@ -736,8 +736,8 @@ Sample RunOnce(const Options& options, const TopologyShape& shape, const Payload
         // look at it, so setting it here is early enough.
         built.pipeline->GetContext()->WithThreadPoolSize(static_cast<std::size_t>(options.poolSize));
         built.pipeline->GetContext()->WithThreadPoolMapping(
-            options.poolMap == "round-robin" ? nexusflow::ThreadPoolMapping::kRoundRobin
-                                             : nexusflow::ThreadPoolMapping::kContiguous);
+            options.poolMap == "round-robin" ? csflow::ThreadPoolMapping::kRoundRobin
+                                             : csflow::ThreadPoolMapping::kContiguous);
     }
 
     if (options.queueFullPolicy == "drop") {
@@ -777,9 +777,9 @@ Sample RunOnce(const Options& options, const TopologyShape& shape, const Payload
     // One snapshot while the pipeline still runs: this is the state a healthy
     // saturated run has to be in (nothing dropped, nothing cancelled). It costs
     // one pass over the counters per run, not per message.
-    const nexusflow::PipelineSnapshot midRun = built.pipeline->GetSnapshot();
+    const csflow::PipelineSnapshot midRun = built.pipeline->GetSnapshot();
     // Stop() drops the pool, so snapshot its counters while it still exists.
-    const nexusflow::ThreadPoolSnapshot poolStats = built.pipeline->GetThreadPoolStats();
+    const csflow::ThreadPoolSnapshot poolStats = built.pipeline->GetThreadPoolStats();
 
     // Capture the counters after Stop(): the sink's histogram is written by its
     // worker thread, so reading it while the pipeline still runs would race.
@@ -788,7 +788,7 @@ Sample RunOnce(const Options& options, const TopologyShape& shape, const Payload
     const Clock::time_point stopped = Clock::now();
     const double cpuAfter = ProcessCpuSeconds();
     const std::size_t rssEnd = ResidentBytes();
-    const nexusflow::PipelineSnapshot finalRun = built.pipeline->GetSnapshot();
+    const csflow::PipelineSnapshot finalRun = built.pipeline->GetSnapshot();
 
     const std::uint64_t delivered = built.sink->Count();
     const LatencyHistogram& latency = built.sink->Latency();
@@ -812,7 +812,7 @@ Sample RunOnce(const Options& options, const TopologyShape& shape, const Payload
     sample.rssPeakMiB = static_cast<double>(rssPeak) / (1024.0 * 1024.0);
     sample.rssEndMiB = static_cast<double>(rssEnd) / (1024.0 * 1024.0);
     sample.stopMs = std::chrono::duration<double, std::milli>(stopped - stopStarted).count();
-    for (const nexusflow::EdgeSnapshot& edge : finalRun.edges) {
+    for (const csflow::EdgeSnapshot& edge : finalRun.edges) {
         if (static_cast<std::uint64_t>(edge.maxSize) > sample.edgeDepthMax) {
             sample.edgeDepthMax = static_cast<std::uint64_t>(edge.maxSize);
         }
@@ -920,7 +920,7 @@ int main(int argc, char* argv[]) {
     TimerResolutionGuard timerResolution;
 
     // One calibration for the whole process: three x 20 ms windows, best wins.
-    g_tscHz = nexusflow_bench::TscHz();
+    g_tscHz = csflow_bench::TscHz();
     std::cout << "tsc               : " << (g_tscHz / 1.0e9) << " GHz"
               << (g_tscHz > 0.0 ? " (cycles/msg enabled)" : " (cycles/msg unavailable)") << '\n';
 
@@ -1011,7 +1011,7 @@ int main(int argc, char* argv[]) {
     const std::size_t capacity =
         options.capacity > 0 ? static_cast<std::size_t>(options.capacity) : (spec.empty() ? 64u : 4u);
 
-    std::cout << "--- NexusFlow pipeline benchmark ---\n";
+    std::cout << "--- CSFlow pipeline benchmark ---\n";
     if (options.cpus > 0) {
         std::cout << "affinity: first " << options.cpus << " of " << LogicalCpuCount() << " logical CPUs\n";
     } else {

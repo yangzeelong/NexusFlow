@@ -1,10 +1,10 @@
-#include "nexusflow/Config.hpp"
-#include "nexusflow/Logging.hpp"
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/ModuleFactory.hpp>
+#include "csflow/Config.hpp"
+#include "csflow/Logging.hpp"
+#include <csflow/ErrorCode.hpp>
+#include <csflow/ModuleFactory.hpp>
 #include <unordered_map>
 
-namespace nexusflow {
+namespace csflow {
 
 // This is where the singleton instance is actually defined and created.
 // It's guaranteed to be created only once in a thread-safe manner (since C++11).
@@ -47,7 +47,7 @@ std::shared_ptr<Module> ModuleFactory::CreateModule(const std::string& className
     return moduleInst;
 }
 
-} // namespace nexusflow
+} // namespace csflow
 
 // /**
 //  * @brief Registers a module with the ModuleFactory.
@@ -62,7 +62,7 @@ std::shared_ptr<Module> ModuleFactory::CreateModule(const std::string& className
 //  */
 // #define REGISTER_MODULE(moduleClassName)                                                                              \
 //     static bool registrar_##moduleClassName = []() {                                                                  \
-//         nexusflow::ModuleFactory::getInstance().registerModule(#moduleClassName,                                      \
+//         csflow::ModuleFactory::getInstance().registerModule(#moduleClassName,                                      \
 //                                                                []() { return std::make_unique<moduleClassName>(); }); \
 //         return true;                                                                                                  \
 //     }();
@@ -74,6 +74,6 @@ std::shared_ptr<Module> ModuleFactory::CreateModule(const std::string& className
 //  */
 // #define UNREGISTER_MODULE(moduleClassName)                                          \
 //     static bool unregistrar_##moduleClassName = []() {                              \
-//         nexusflow::ModuleFactory::getInstance().unregisterModule(#moduleClassName); \
+//         csflow::ModuleFactory::getInstance().unregisterModule(#moduleClassName); \
 //         return true;                                                                \
 //     }();

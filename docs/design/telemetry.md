@@ -1,4 +1,4 @@
-# NexusFlow 运行期指标速查（telemetry.md）
+# CSFlow 运行期指标速查（telemetry.md）
 
 本文件与实现同源，随代码一起入库（见 [`../README.md`](../README.md)），
 所以可以随便改。它记录的是**现在已经落地的代码**，不是设计草案；设计讨论见
@@ -42,13 +42,13 @@
 
 ---
 
-## 2. 快照（`include/nexusflow/Stats.hpp`）
+## 2. 快照（`include/csflow/Stats.hpp`）
 
 取法：`Pipeline::GetSnapshot()`（旧名 `GetMetrics()` 仍可用，但已
 `[[deprecated]]`）。它是**纯值**，每秒拿一次不心疼。
 
 ```cpp
-nexusflow::PipelineSnapshot snap = pipeline->GetSnapshot();
+csflow::PipelineSnapshot snap = pipeline->GetSnapshot();
 std::cout << snap.ToString() << std::endl;
 pipeline->ResetMetrics();   // 只清 maxSize，*Total 不回退
 ```
@@ -105,7 +105,7 @@ edge.poppedTotal >= sink.processedTotal + sink.failedTotal        // 见下
 
 ---
 
-## 3. 采样（`include/nexusflow/MetricsCollector.hpp`）
+## 3. 采样（`include/csflow/MetricsCollector.hpp`）
 
 写入端是 `profiling::MetricsCollector`，通过 `PipelineContext::Profiler()` 拿到。
 
@@ -141,7 +141,7 @@ TIMER_STOP_AVERAGE("detect.infer");
 `MetricSamples` 故意不带吞吐：QPS 需要一段墙钟时间跨度，采样统计里没有。
 
 ```cpp
-nexusflow::profiling::MetricSamples a, b;
+csflow::profiling::MetricSamples a, b;
 GetContext()->Profiler().GetStats("detect.infer", a);
 std::this_thread::sleep_for(std::chrono::seconds(1));
 GetContext()->Profiler().GetStats("detect.infer", b);
@@ -243,7 +243,7 @@ std::vector<PipelineContext::Metric> all = GetContext()->GetReportedMetrics(); /
 
 ```pwsh
 cmake --build build --config Release --parallel 16
-Start-Process .\build\tests\Release\nexusflow_tests.exe -PassThru -WindowStyle Hidden `
+Start-Process .\build\tests\Release\csflow_tests.exe -PassThru -WindowStyle Hidden `
   -RedirectStandardOutput build\snap.log -RedirectStandardError build\snap.err
 ```
 

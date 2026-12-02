@@ -1,9 +1,9 @@
-#ifndef NEXUSFLOW_PIPELINE_HPP
-#define NEXUSFLOW_PIPELINE_HPP
+#ifndef CSFLOW_PIPELINE_HPP
+#define CSFLOW_PIPELINE_HPP
 
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Stats.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/Stats.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -15,12 +15,12 @@
 // TODO: can this avoid depending on Graph?
 // Forward declaration
 class Graph;
-namespace nexusflow {
+namespace csflow {
 class PipelineBuilder;
 class PipelineContext;
 }
 
-namespace nexusflow {
+namespace csflow {
 
 // There is deliberately no framework-wide default edge capacity. Queue depth is
 // a property of the pipeline being built -- a 4K vision stage and a 640-wide
@@ -209,6 +209,6 @@ private:
     std::unique_ptr<Impl> m_pImpl;
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
 #endif

@@ -1,7 +1,7 @@
-#ifndef NEXUSFLOW_COMMON_CONCURRENT_QUEUE_HPP_
-#define NEXUSFLOW_COMMON_CONCURRENT_QUEUE_HPP_
+#ifndef CSFLOW_COMMON_CONCURRENT_QUEUE_HPP_
+#define CSFLOW_COMMON_CONCURRENT_QUEUE_HPP_
 
-#include <nexusflow/common/Optional.hpp>
+#include <csflow/common/Optional.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>

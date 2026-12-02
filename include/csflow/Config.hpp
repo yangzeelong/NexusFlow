@@ -1,11 +1,11 @@
-#ifndef NEXUSFLOW_CONFIG_HPP
-#define NEXUSFLOW_CONFIG_HPP
+#ifndef CSFLOW_CONFIG_HPP
+#define CSFLOW_CONFIG_HPP
 
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/common/Any.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/common/Any.hpp>
 #include <string>
 #include <unordered_map>
-namespace nexusflow {
+namespace csflow {
 
 class Config {
 public:
@@ -45,6 +45,6 @@ private:
     std::unordered_map<std::string, Any> m_cfgMap;
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
 #endif

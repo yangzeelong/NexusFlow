@@ -1,8 +1,8 @@
-#include <nexusflow/PipelineContext.hpp>
+#include <csflow/PipelineContext.hpp>
 
 #include <utility>
 
-namespace nexusflow {
+namespace csflow {
 
 PipelineContext::PipelineContext(std::string name) : m_name(std::move(name)) {}
 
@@ -146,4 +146,4 @@ ThreadPoolMapping PipelineContext::GetThreadPoolMapping() const {
     return static_cast<ThreadPoolMapping>(m_threadPoolMapping.load(std::memory_order_relaxed));
 }
 
-} // namespace nexusflow
+} // namespace csflow

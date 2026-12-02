@@ -1,6 +1,6 @@
 #include "Source.hpp"
 
-#include <nexusflow/Logging.hpp>
+#include <csflow/Logging.hpp>
 
 namespace aifootball {
 
@@ -51,7 +51,7 @@ void Source::Close() {
     m_roomCondition.notify_all();
 }
 
-void Source::Process(nexusflow::Message& inputMessage) {
+void Source::Process(csflow::Message& inputMessage) {
     if (inputMessage.HasData()) {
         LOG_WARN("Source: unexpected input message, ignoring");
         return;
@@ -68,7 +68,7 @@ void Source::Process(nexusflow::Message& inputMessage) {
         m_pending.pop_front();
     }
     m_roomCondition.notify_one();
-    Broadcast(nexusflow::Message(std::move(frame)));
+    Broadcast(csflow::Message(std::move(frame)));
 }
 
 } // namespace aifootball

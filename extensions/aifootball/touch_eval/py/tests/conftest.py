@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(os.environ.get("NEXUSFLOW_ROOT", Path(__file__).resolve().parents[5]))
+ROOT = Path(os.environ.get("CSFLOW_ROOT", Path(__file__).resolve().parents[5]))
 
 #: The C++ output of the fp16 run, frozen before the implementation was deleted.
 #: There is only one precision path now, and this is it.

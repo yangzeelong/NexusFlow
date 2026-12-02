@@ -42,14 +42,14 @@ jobs:
       - name: Test
         shell: pwsh
         run: |
-          $output = & .\build\tests\Release\nexusflow_tests.exe 2>&1
+          $output = & .\build\tests\Release\csflow_tests.exe 2>&1
           $exit = $LASTEXITCODE
           if ($exit -ne 0) {
             # The gtest summary names the failing test but not the assertion, so
             # print the failure lines themselves before giving up.
             $output | Select-String -Pattern '\[  FAILED  \]|Failure|Expected|Which is|Actual|\.cpp\(\d+\)'
             $output | Select-Object -Last 20
-            Write-Error "nexusflow_tests exited $exit"
+            Write-Error "csflow_tests exited $exit"
             exit 1
           }
           $output | Select-Object -Last 5
@@ -88,10 +88,10 @@ jobs:
 
       - name: Test
         # No OUTPUT_DIRECTORY is set anywhere in this tree, so Makefiles put the
-        # binaries next to their sources: build/tests/nexusflow_tests (there is
+        # binaries next to their sources: build/tests/csflow_tests (there is
         # no build/bin/). stdbuf keeps gtest's progress lines unbuffered, so a
         # hanging test shows up as the last line of the log instead of blaming
         # whatever happened to fill the pipe buffer.
         timeout-minutes: 5
-        run: stdbuf -oL -eL ./build/tests/nexusflow_tests
+        run: stdbuf -oL -eL ./build/tests/csflow_tests
 

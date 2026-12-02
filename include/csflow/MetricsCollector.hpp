@@ -1,5 +1,5 @@
-#ifndef NEXUSFLOW_METRICS_COLLECTOR_HPP
-#define NEXUSFLOW_METRICS_COLLECTOR_HPP
+#ifndef CSFLOW_METRICS_COLLECTOR_HPP
+#define CSFLOW_METRICS_COLLECTOR_HPP
 
 #include <algorithm>
 #include <chrono>
@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace nexusflow {
+namespace csflow {
 
 /// Profiling and diagnostics utilities.
 ///
@@ -347,7 +347,7 @@ private:
 };
 
 } // namespace profiling
-} // namespace nexusflow
+} // namespace csflow
 
 // ---------------------------------------------------------------------------
 // Instrumentation macros
@@ -409,27 +409,27 @@ private:
 // parentheses, or bind the value to a local first.
 // ---------------------------------------------------------------------------
 
-#define NEXUSFLOW_TIMER_CONCAT_INNER(a, b) a##b
-#define NEXUSFLOW_TIMER_CONCAT(a, b) NEXUSFLOW_TIMER_CONCAT_INNER(a, b)
+#define CSFLOW_TIMER_CONCAT_INNER(a, b) a##b
+#define CSFLOW_TIMER_CONCAT(a, b) CSFLOW_TIMER_CONCAT_INNER(a, b)
 
 // --- Per-call timing -------------------------------------------------------
 
 #define TIMER_START(name) \
-    ::nexusflow::profiling::MetricsCollector::Instance().StartAverage( \
-        (name), ::nexusflow::profiling::TimerPrintPolicy::EachCall(), __FILE__, __LINE__)
+    ::csflow::profiling::MetricsCollector::Instance().StartAverage( \
+        (name), ::csflow::profiling::TimerPrintPolicy::EachCall(), __FILE__, __LINE__)
 
 #define TIMER_STOP(name) \
-    ::nexusflow::profiling::MetricsCollector::Instance().EndAverage((name))
+    ::csflow::profiling::MetricsCollector::Instance().EndAverage((name))
 
 // --- Aggregated timing -----------------------------------------------------
 
 #define TIMER_START_AVERAGE_MS(name, ms) \
-    ::nexusflow::profiling::MetricsCollector::Instance().StartAverage( \
-        (name), ::nexusflow::profiling::TimerPrintPolicy::EveryMs(ms), __FILE__, __LINE__)
+    ::csflow::profiling::MetricsCollector::Instance().StartAverage( \
+        (name), ::csflow::profiling::TimerPrintPolicy::EveryMs(ms), __FILE__, __LINE__)
 
 #define TIMER_START_AVERAGE_N(name, calls) \
-    ::nexusflow::profiling::MetricsCollector::Instance().StartAverage( \
-        (name), ::nexusflow::profiling::TimerPrintPolicy::EveryCalls(calls), \
+    ::csflow::profiling::MetricsCollector::Instance().StartAverage( \
+        (name), ::csflow::profiling::TimerPrintPolicy::EveryCalls(calls), \
         __FILE__, __LINE__)
 
 #define TIMER_STOP_AVERAGE(name) TIMER_STOP(name)
@@ -437,13 +437,13 @@ private:
 /// Declare that the measurement in progress covers `items` more items, so the
 /// report stays per item. Without it a measurement counts as one item.
 #define TIMER_INCREMENT_AVERAGE(name, items) \
-    ::nexusflow::profiling::MetricsCollector::Instance().IncrementAverage((name), (items))
+    ::csflow::profiling::MetricsCollector::Instance().IncrementAverage((name), (items))
 
 // --- Windowed timing -------------------------------------------------------
 
 #define TIMER_START_INTERVAL(name, calls) \
-    ::nexusflow::profiling::MetricsCollector::Instance().StartAverage( \
-        (name), ::nexusflow::profiling::TimerPrintPolicy::Interval(calls), \
+    ::csflow::profiling::MetricsCollector::Instance().StartAverage( \
+        (name), ::csflow::profiling::TimerPrintPolicy::Interval(calls), \
         __FILE__, __LINE__)
 
 #define TIMER_STOP_INTERVAL(name) TIMER_STOP(name)
@@ -451,20 +451,20 @@ private:
 // --- Scoped (RAII) timing --------------------------------------------------
 
 #define TIMER_SCOPE(name) \
-    auto NEXUSFLOW_TIMER_CONCAT(nexusflowTimer_, __LINE__) = \
-        ::nexusflow::profiling::MetricsCollector::Instance().Scope( \
-            (name), ::nexusflow::profiling::TimerPrintPolicy::EachCall(), \
+    auto CSFLOW_TIMER_CONCAT(csflowTimer_, __LINE__) = \
+        ::csflow::profiling::MetricsCollector::Instance().Scope( \
+            (name), ::csflow::profiling::TimerPrintPolicy::EachCall(), \
             __FILE__, __LINE__)
 
 #define TIMER_SCOPE_AVERAGE_MS(name, ms) \
-    auto NEXUSFLOW_TIMER_CONCAT(nexusflowTimer_, __LINE__) = \
-        ::nexusflow::profiling::MetricsCollector::Instance().Scope( \
-            (name), ::nexusflow::profiling::TimerPrintPolicy::EveryMs(ms), \
+    auto CSFLOW_TIMER_CONCAT(csflowTimer_, __LINE__) = \
+        ::csflow::profiling::MetricsCollector::Instance().Scope( \
+            (name), ::csflow::profiling::TimerPrintPolicy::EveryMs(ms), \
             __FILE__, __LINE__)
 
 /// Record an already measured duration.
 #define TIMER_ADD_ITEMS(name, ms, items) \
-    ::nexusflow::profiling::MetricsCollector::Instance().AddItems( \
+    ::csflow::profiling::MetricsCollector::Instance().AddItems( \
         (name), (ms), (items), __FILE__, __LINE__)
 
 #endif

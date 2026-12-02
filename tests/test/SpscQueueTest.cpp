@@ -1,7 +1,7 @@
 #include "../../src/base/Define.hpp"
 
-#include <nexusflow/common/ConcurrentQueue.hpp>
-#include <nexusflow/common/SpscQueue.hpp>
+#include <csflow/common/ConcurrentQueue.hpp>
+#include <csflow/common/SpscQueue.hpp>
 
 #include <gtest/gtest.h>
 
@@ -13,7 +13,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 TEST(SpscQueueTest, FifoOrderIsPreserved) {
     SpscQueue<int> queue(4);

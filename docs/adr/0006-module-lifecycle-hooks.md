@@ -13,7 +13,7 @@
 `kDropCurrent` 与 Join 超时这类高频事件没有可控的通知入口。
 
 参考 [ai-pipe](https://github.com/yangzeelong/ai-pipe) 的管线级观察者：它提供
-`onExecutionFailed(const Error&)` 这类钩子，但节点层只有 `process()`。NexusFlow 需要的是
+`onExecutionFailed(const Error&)` 这类钩子，但节点层只有 `process()`。CSFlow 需要的是
 **模块级**钩子，并且不能把高频丢弃变成逐条回调。
 
 ## 决定

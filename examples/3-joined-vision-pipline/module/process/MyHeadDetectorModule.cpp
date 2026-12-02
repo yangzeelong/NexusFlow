@@ -1,9 +1,9 @@
 
 #include "MyHeadDetectorModule.hpp"
 #include "../MyMessage.hpp"
-#include <nexusflow/Logging.hpp>
-#include "nexusflow/ErrorCode.hpp"
-#include "nexusflow/Message.hpp"
+#include <csflow/Logging.hpp>
+#include "csflow/ErrorCode.hpp"
+#include "csflow/Message.hpp"
 
 namespace {
 
@@ -32,19 +32,19 @@ MyHeadDetectorModule::MyHeadDetectorModule(const std::string& name) : Module(nam
 
 MyHeadDetectorModule::~MyHeadDetectorModule() { LOG_TRACE("MyHeadDetectorModule destructor, name={}", GetModuleName()); }
 
-nexusflow::ErrorCode MyHeadDetectorModule::Configure(const nexusflow::Config& config) {
+csflow::ErrorCode MyHeadDetectorModule::Configure(const csflow::Config& config) {
     m_modelPath = config.GetValueOrDefault("modelPath", std::string(""));
     LOG_INFO("MyHeadDetectorModule::Configure, name={}, modelPath={}", GetModuleName(), m_modelPath);
-    return nexusflow::ErrorCode::SUCCESS;
+    return csflow::ErrorCode::SUCCESS;
 }
 
-nexusflow::ErrorCode MyHeadDetectorModule::Init() {
+csflow::ErrorCode MyHeadDetectorModule::Init() {
     LOG_INFO("Tring to load model from {}", m_modelPath);
     LOG_INFO("MyHeadDetectorModule::Init, name={}, modelPath={}", GetModuleName(), m_modelPath);
-    return nexusflow::ErrorCode::SUCCESS;
+    return csflow::ErrorCode::SUCCESS;
 }
 
-void MyHeadDetectorModule::Process(nexusflow::Message& inputMessage) {
+void MyHeadDetectorModule::Process(csflow::Message& inputMessage) {
     if (auto* msg = inputMessage.MutPtr<InferenceMessage>()) {
         msg->boxes = DetectInfer(msg->videoFrame.frameId);
         LOG_INFO("'{}' Send message to next module, data={}", GetModuleName(), msg->toString());

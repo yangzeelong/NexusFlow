@@ -1,8 +1,8 @@
-#ifndef NEXUSFLOW_CORE_THREADPOOL_HPP
-#define NEXUSFLOW_CORE_THREADPOOL_HPP
+#ifndef CSFLOW_CORE_THREADPOOL_HPP
+#define CSFLOW_CORE_THREADPOOL_HPP
 
 #include "core/Worker.hpp"
-#include "nexusflow/ThreadPoolMapping.hpp"
+#include "csflow/ThreadPoolMapping.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -11,7 +11,7 @@
 #include <thread>
 #include <vector>
 
-namespace nexusflow {
+namespace csflow {
 namespace core {
 
 /// Counters a pool publishes for one run; see ThreadPool::Snapshot().
@@ -82,6 +82,6 @@ private:
 };
 
 }  // namespace core
-}  // namespace nexusflow
+}  // namespace csflow
 
-#endif  // NEXUSFLOW_CORE_THREADPOOL_HPP
+#endif  // CSFLOW_CORE_THREADPOOL_HPP

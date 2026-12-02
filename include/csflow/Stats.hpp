@@ -1,14 +1,14 @@
-#ifndef NEXUSFLOW_STATS_HPP
-#define NEXUSFLOW_STATS_HPP
+#ifndef CSFLOW_STATS_HPP
+#define CSFLOW_STATS_HPP
 
-#include <nexusflow/ErrorCode.hpp>
+#include <csflow/ErrorCode.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
-namespace nexusflow {
+namespace csflow {
 
 /**
  * @brief Counters and water marks of one edge (the queue between two modules).
@@ -170,6 +170,6 @@ struct PipelineSnapshot {
     std::string ToString() const;
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
-#endif // NEXUSFLOW_STATS_HPP
+#endif // CSFLOW_STATS_HPP

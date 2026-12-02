@@ -1,4 +1,4 @@
-#include <nexusflow/common/Timer.hpp>
+#include <csflow/common/Timer.hpp>
 
 #include <gtest/gtest.h>
 
@@ -7,7 +7,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 } // namespace
 

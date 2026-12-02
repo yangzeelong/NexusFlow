@@ -7,12 +7,12 @@ if(NOT CUR_TEST_SOURCES)
     return()
 endif()
 
-add_executable(nexusflow_tests gtest_main.cpp ${CUR_TEST_SOURCES})
+add_executable(csflow_tests gtest_main.cpp ${CUR_TEST_SOURCES})
 # Some tests exercise framework internals (src/...) through plain includes such as
 # "base/Graph.hpp", so add the src root to the include path.
-target_include_directories(nexusflow_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-nexusflow_enable_warnings(nexusflow_tests)
+target_include_directories(csflow_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+csflow_enable_warnings(csflow_tests)
 
-target_link_libraries(nexusflow_tests PRIVATE nexusflow GTest::gtest)
+target_link_libraries(csflow_tests PRIVATE csflow GTest::gtest)
 
-add_test(NAME nexusflow_tests COMMAND nexusflow_tests)
+add_test(NAME csflow_tests COMMAND csflow_tests)

@@ -1,7 +1,7 @@
-#ifndef NEXUSFLOW_ERRORCODE_HPP
-#define NEXUSFLOW_ERRORCODE_HPP
+#ifndef CSFLOW_ERRORCODE_HPP
+#define CSFLOW_ERRORCODE_HPP
 
-namespace nexusflow {
+namespace csflow {
 
 enum ErrorCode {
     SUCCESS = 0,
@@ -17,6 +17,6 @@ enum ErrorCode {
     FAILED_STRICT_MODE_UNSUPPORTED,
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
 #endif

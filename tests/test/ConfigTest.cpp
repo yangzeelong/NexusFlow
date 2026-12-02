@@ -1,5 +1,5 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Logging.hpp>
+#include <csflow/Config.hpp>
+#include <csflow/Logging.hpp>
 
 #include <gtest/gtest.h>
 
@@ -11,7 +11,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 class MemorySink final : public log::LogSink {
 public:

@@ -1,10 +1,10 @@
 #include "Dispatcher.hpp"
-#include "nexusflow/Config.hpp"
+#include "csflow/Config.hpp"
 
 #include <iterator>
 #include <utility>
 
-namespace nexusflow { namespace dispatcher {
+namespace csflow { namespace dispatcher {
 
 Dispatcher::Dispatcher(const ViewPtr<Config>& configView)
     : m_configView(configView), m_singleSubscriber(m_subscriberMap.end()) {}
@@ -102,4 +102,4 @@ bool Dispatcher::SendTo(const std::string& outputName, const Message& msg) {
     return true;
 }
 
-}} // namespace nexusflow::dispatcher
+}} // namespace csflow::dispatcher

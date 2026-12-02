@@ -1,10 +1,10 @@
-#include "nexusflow/Module.hpp"
+#include "csflow/Module.hpp"
 #include "dispatcher/Dispatcher.hpp"
-#include "nexusflow/Config.hpp"
-#include "nexusflow/ErrorCode.hpp"
-#include "nexusflow/Message.hpp"
-#include "nexusflow/Logging.hpp"
-#include "nexusflow/PipelineContext.hpp"
+#include "csflow/Config.hpp"
+#include "csflow/ErrorCode.hpp"
+#include "csflow/Message.hpp"
+#include "csflow/Logging.hpp"
+#include "csflow/PipelineContext.hpp"
 #include "core/Worker.hpp"
 
 #include <chrono>
@@ -12,7 +12,7 @@
 #include <string>
 #include <utility>
 
-namespace nexusflow {
+namespace csflow {
 
 Module::Module(std::string name) : m_moduleName(std::move(name)) {
     // Initialize the module with the given name.
@@ -355,4 +355,4 @@ void Module::NoteBlockedWait() {
     }
 }
 
-} // namespace nexusflow
+} // namespace csflow

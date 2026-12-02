@@ -1,9 +1,9 @@
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineBuilder.hpp>
+#include <csflow/PipelineContext.hpp>
 
 #include <gtest/gtest.h>
 
@@ -14,7 +14,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 // Writes a temporary YAML config next to gtest's working directory and removes
 // it again, so the error-path tests do not need a fixtures directory.
@@ -22,7 +22,7 @@ class TempYamlFile {
 public:
     explicit TempYamlFile(const std::string& content) {
         static int counter = 0;
-        m_path = "nexusflow_error_test_" + std::to_string(counter++) + ".yaml";
+        m_path = "csflow_error_test_" + std::to_string(counter++) + ".yaml";
         std::ofstream out(m_path);
         out << content;
     }

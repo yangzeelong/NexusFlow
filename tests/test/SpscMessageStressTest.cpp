@@ -1,5 +1,5 @@
-#include <nexusflow/common/SpscQueue.hpp>
-#include <nexusflow/Message.hpp>
+#include <csflow/common/SpscQueue.hpp>
+#include <csflow/Message.hpp>
 
 #include <gtest/gtest.h>
 
@@ -10,8 +10,8 @@
 
 namespace {
 
-using nexusflow::Message;
-using nexusflow::SpscQueue;
+using csflow::Message;
+using csflow::SpscQueue;
 
 constexpr int kMessages = 200000;
 
@@ -25,7 +25,7 @@ TEST(SpscMessageStress, ProducerConsumerExchangesMessages) {
 
     std::thread producer([&queue, &producerDone]() {
         for (int i = 0; i < kMessages; ++i) {
-            queue.push(nexusflow::MakeMessage(i));
+            queue.push(csflow::MakeMessage(i));
         }
         producerDone.store(true, std::memory_order_release);
     });

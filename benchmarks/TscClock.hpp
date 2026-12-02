@@ -23,7 +23,7 @@
 #include <x86intrin.h>
 #endif
 
-namespace nexusflow_bench
+namespace csflow_bench
 {
 
 /// True when the platform can read a TSC.
@@ -78,4 +78,4 @@ inline double TscHz()
     return best;
 }
 
-} // namespace nexusflow_bench
+} // namespace csflow_bench

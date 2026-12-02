@@ -58,9 +58,9 @@
 
 | # | 位置 | 形（字段） | 谁更新 | 采样/成本 | 用途 |
 |---|---|---|---|---|---|
-| A | `profiling::TimerRegistry`<br/>`include/nexusflow/TimerRegistry.hpp` | `TimerStats{name, items, totalMs, minMs, maxMs, p95Ms, file, line}` | 模块线程（`StartAverage/EndAverage`） | **采样**：1024 最近样本滑窗求 p95 | 单次调用的耗时分布 |
-| B | `PipelineContext::Metric`<br/>`include/nexusflow/PipelineContext.hpp:59-66` | `Metric{name, samples, total, last}` + `Average()` | 模块线程（`Report(name, value)`） | 持 `m_metricsMutex`，`std::map` 查找 | 模块自定义业务指标 |
-| C | `QueueMetrics` / `ModuleMetrics` / `PipelineMetrics`<br/>`include/nexusflow/Pipeline.hpp:37-60` | `{name, capacity, size, highWaterMark, pushed, popped}` / `{name, processed}` | 框架内部：队列与 Worker 原子计数，`GetMetrics()` 拉取 | 读原子，**零采样** | 背压/丢帧/吞吐排查 |
+| A | `profiling::TimerRegistry`<br/>`include/csflow/TimerRegistry.hpp` | `TimerStats{name, items, totalMs, minMs, maxMs, p95Ms, file, line}` | 模块线程（`StartAverage/EndAverage`） | **采样**：1024 最近样本滑窗求 p95 | 单次调用的耗时分布 |
+| B | `PipelineContext::Metric`<br/>`include/csflow/PipelineContext.hpp:59-66` | `Metric{name, samples, total, last}` + `Average()` | 模块线程（`Report(name, value)`） | 持 `m_metricsMutex`，`std::map` 查找 | 模块自定义业务指标 |
+| C | `QueueMetrics` / `ModuleMetrics` / `PipelineMetrics`<br/>`include/csflow/Pipeline.hpp:37-60` | `{name, capacity, size, highWaterMark, pushed, popped}` / `{name, processed}` | 框架内部：队列与 Worker 原子计数，`GetMetrics()` 拉取 | 读原子，**零采样** | 背压/丢帧/吞吐排查 |
 | D | `core::Worker::m_processedTotal`<br/>`src/core/Worker.hpp:124` | 一个 `atomic<uint64_t>` | Worker 自己 | 读原子 | 只被 C 读取 |
 
 **问题**：A 和 B 都在回答"某个量随时间怎么变"，却一个叫 Registry 一个叫 Context::Report；C 和 D 是同一件事的两层皮；A 里的 `name` 是 `"Worker.Process.source"` 这种字符串，C 里的 `name` 是 `"source -> sink"`，B 里的 `name` 是用户随便起——**三套命名空间互相不可见**。
@@ -71,7 +71,7 @@
 
 | 标识符 | 定义处 | 谁在用（写入端 → 读出端） | 名字问题 |
 |---|---|---|---|
-| `struct TimerStats` | `include/nexusflow/TimerRegistry.hpp` | `TimerRegistry` → 用户 `GetStats/Snapshot/Print*` | 它不是一个 timer 的统计，是一组样本的统计（`samples/items/totalMs/minMs/maxMs/p95Ms`）；`items` vs `samples` 同义 |
+| `struct TimerStats` | `include/csflow/TimerRegistry.hpp` | `TimerRegistry` → 用户 `GetStats/Snapshot/Print*` | 它不是一个 timer 的统计，是一组样本的统计（`samples/items/totalMs/minMs/maxMs/p95Ms`）；`items` vs `samples` 同义 |
 | `TimerStats::ItemQps()` | `src/common/TimerRegistry.cpp:71` | 用户 | 名字说 qps，语义是"服务时间倒数"（§2.2） |
 | `TimerStats::AvgItemMs()` | 同上 | 用户 | 与 `ItemQps()` 一对，语义 OK |
 | `struct TimerPrintPolicy` | `TimerRegistry.hpp` | `StartAverage` 的第二个参数 | 名准；但"打印"混进采集端 |
@@ -99,7 +99,7 @@
 ### 2.2 一个真实的语义错误：`ItemQps()` 量纲不对
 
 ```cpp
-// include/nexusflow/TimerRegistry.hpp
+// include/csflow/TimerRegistry.hpp
 struct TimerStats {
     uint64_t items = 0;
     double   totalMs = 0.0;   // 累计耗时（只算被计量的那段服务时间）
@@ -211,8 +211,8 @@ double TimerStats::ItemQps() const {
 ### 4.1 快照（collective，零采样，高频可拉）
 
 ```cpp
-// include/nexusflow/Telemetry.hpp
-namespace nexusflow {
+// include/csflow/Telemetry.hpp
+namespace csflow {
 
 /// 一条边（step queue）的水位与流量。裸名 = 此刻；*Total = 累计（只增）；*Max = 自 Reset 以来的极值。
 struct EdgeSnapshot {
@@ -242,13 +242,13 @@ struct PipelineSnapshot {
     // 自定义指标（§4.3）不放在这里，避免快照层依赖各模块的采集器
 };
 
-} // namespace nexusflow
+} // namespace csflow
 ```
 
 ### 4.2 时序（采样，低频，可算分位）
 
 ```cpp
-// include/nexusflow/MetricsCollector.hpp  (profiling::TimerRegistry 的继任者)
+// include/csflow/MetricsCollector.hpp  (profiling::TimerRegistry 的继任者)
 struct MetricSamples {          // 取代 TimerStats
     std::string name;
     std::uint64_t samples = 0;  // 已采样次数
@@ -276,7 +276,7 @@ void PipelineContext::Record(const std::string& name, double value);  // 取代 
 ### 4.4 导出层（新增，把快照变成文本）
 
 ```cpp
-// include/nexusflow/MetricsExporter.hpp
+// include/csflow/MetricsExporter.hpp
 class MetricsExporter {
 public:
     /// Prometheus 文本格式（每个指标带 # TYPE counter/gauge）。
@@ -361,7 +361,7 @@ public:
 
 ### 6.1 命名与类型（对应任务①）
 
-- [ ] 新增 `include/nexusflow/Telemetry.hpp`：`EdgeSnapshot` / `ModuleSnapshot` / `PipelineSnapshot`，**字段后缀遵循 §3.1**（累计量带 `*Total` / `*Sum`，其余不加）
+- [ ] 新增 `include/csflow/Telemetry.hpp`：`EdgeSnapshot` / `ModuleSnapshot` / `PipelineSnapshot`，**字段后缀遵循 §3.1**（累计量带 `*Total` / `*Sum`，其余不加）
 - [ ] `Pipeline::GetSnapshot()`；`GetMetrics()` 标记弃用并转发
 - [ ] `EdgeSnapshot` 拆 `from` / `to`
 - [ ] `QueueMetrics` → `EdgeSnapshot`；`SpscQueue::Stats` → `QueueCounters`
@@ -391,7 +391,7 @@ public:
 
 ## 7. 验收标准
 
-1. `cmake --build build --config Release --parallel 16` 退出码 0；`./build/tests/Release/nexusflow_tests.exe` 全绿（当前 119）。
+1. `cmake --build build --config Release --parallel 16` 退出码 0；`./build/tests/Release/csflow_tests.exe` 全绿（当前 119）。
 2. 新增测试：快照不变量 `processedTotal + droppedTotal == pushedTotal`；`ToPrometheus` 输出含 `# TYPE nxf_edge_pushed_total counter`。
 3. `PipelineContext::Record` 的微基准：每帧 3 指标、10 万帧，**相对当前 `Report` 有可测量下降**（测量方法沿用 `build/perf-probe`，不引入新依赖）。
 4. 端到端回归：`build\perf-probe\build\Release\pipeline_benchmark.exe` 的吞吐/延迟不低于现基线（1.837–1.859M msg/s，9.18–9.94 µs）。
@@ -415,4 +415,4 @@ public:
 - [MediaPipe Framework concepts](https://developers.google.com/edge/mediapipe/framework/framework_concepts/overview) — Packet / 端口 / 每消费者独立队列
 - [Prometheus 指标类型与命名约定](https://mediatum.ub.tum.de/doc/1784761/https/easyperf.net#13#42#13)、[Counter/Gauge/Histogram 用法笔记](https://raw.githubusercontent.com/PatrickWiloak/cloud-data-ai-security-zero-to-hero/refs/heads/main/exams/kubernetes/pca/notes/04-instrumentation-exporters.md) — `_total` 后缀、`rate()` 只对 counter 有意义
 - [tektoncd/pipeline @ d7c1039 "Fix the naming for Metrics as per convention"](https://github.com/tektoncd/pipeline/commit/d7c10392715157c719e4e0c5f6ece1d907c65fdc) — Counter 与 Gauge 同名同概念的教训
-- 本仓库：`include/nexusflow/TimerRegistry.hpp`、`include/nexusflow/Pipeline.hpp`、`include/nexusflow/PipelineContext.hpp`、`src/pipeline/PipelineContext.cpp`、`src/common/TimerRegistry.cpp`、`src/dispatcher/Dispatcher.cpp`、`src/core/Worker.cpp`
+- 本仓库：`include/csflow/TimerRegistry.hpp`、`include/csflow/Pipeline.hpp`、`include/csflow/PipelineContext.hpp`、`src/pipeline/PipelineContext.cpp`、`src/common/TimerRegistry.cpp`、`src/dispatcher/Dispatcher.cpp`、`src/core/Worker.cpp`

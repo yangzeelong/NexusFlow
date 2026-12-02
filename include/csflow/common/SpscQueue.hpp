@@ -1,8 +1,8 @@
-#ifndef NEXUSFLOW_COMMON_SPSC_QUEUE_HPP
-#define NEXUSFLOW_COMMON_SPSC_QUEUE_HPP
+#ifndef CSFLOW_COMMON_SPSC_QUEUE_HPP
+#define CSFLOW_COMMON_SPSC_QUEUE_HPP
 
-#include <nexusflow/common/ConcurrentQueue.hpp>
-#include <nexusflow/common/Optional.hpp>
+#include <csflow/common/ConcurrentQueue.hpp>
+#include <csflow/common/Optional.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -21,7 +21,7 @@
 #include <intrin.h>    // _mm_pause()
 #endif
 
-namespace nexusflow {
+namespace csflow {
 
 /**
  * @class SpscQueue
@@ -1250,6 +1250,6 @@ private:
 template <typename T>
 constexpr int SpscQueue<T>::kParkTimeoutMs;
 
-}    // namespace nexusflow
+}    // namespace csflow
 
-#endif    // NEXUSFLOW_COMMON_SPSC_QUEUE_HPP
+#endif    // CSFLOW_COMMON_SPSC_QUEUE_HPP

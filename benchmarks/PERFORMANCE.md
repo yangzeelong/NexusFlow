@@ -3,11 +3,11 @@
 The formal record of measurements on the reference desktop (i7-14700KF), in two
 parts:
 
-- **Part I — cross-framework comparison** (NexusFlow / raw / TBB ×2 / Taskflow /
+- **Part I — cross-framework comparison** (CSFlow / raw / TBB ×2 / Taskflow /
   FastFlow), measured 2026-11-26 (FastFlow row added 2026-11-30, WSL2 only), plus
-  a 2026-11-29 follow-up that puts NexusFlow in both
+  a 2026-11-29 follow-up that puts CSFlow in both
   queue-full modes (lossless `block` vs real-time `drop-oldest`) on the same two cases;
-- **Part II — NexusFlow's own parameter sweeps** (depth, capacity, batch (pre-2.0
+- **Part II — CSFlow's own parameter sweeps** (depth, capacity, batch (pre-2.0
   history), payload, fan-out/join, external injection, thread pool, `--queue-full`,
   timing attribution, the perf/round2 A/B), from 2026-11-18 on.
 
@@ -17,6 +17,10 @@ analysis of Part I live in [`COMPARISON.md`](COMPARISON.md); raw per-run rows ar
 in [`comparison/results/`](comparison/results/).
 
 The GPU benchmark plan is separate: [`gpu/README.md`](gpu/README.md).
+
+> **Naming note:** the measurements below predate the 2.0.0 rename. The project
+> is now **CSFlow**, but the repository path and commit links still use the
+> historical `yangzeelong/Nexusflow` name.
 
 > **Update 2026-12-01:** a hot-path optimization pass moved the empty-chain
 > number from 3.16 to 4.24 M msg/s (+34%). The re-measured comparison is in
@@ -30,7 +34,7 @@ The GPU benchmark plan is separate: [`gpu/README.md`](gpu/README.md).
 
 | project | repository | version under test |
 | --- | --- | --- |
-| NexusFlow | https://github.com/yangzeelong/Nexusflow | `2f2d021` + passive-source fix `2593711` (local, not committed) |
+| CSFlow | https://github.com/yangzeelong/Nexusflow | `2f2d021` + passive-source fix `2593711` (local, not committed) |
 | oneTBB | https://github.com/uxlfoundation/oneTBB | tag `v2021.13.0` |
 | Taskflow | https://github.com/taskflow/taskflow | `9d9cea0` (2026-10-14), header-only, C++20 |
 | FastFlow | https://github.com/fastflow/fastflow | master `2026-11-30`, header-only; WSL2 only (the MSVC shim lacks `pthread_cond_timedwait`) |
@@ -55,14 +59,14 @@ run-to-run spread noted below.
 
 | side | compiler | options |
 | --- | --- | --- |
-| NexusFlow (Windows) | MSVC 14.40 (VS 17.10), CMake `Release` | `/MD /O2 /Ob2 /DNDEBUG` |
-| NexusFlow (WSL2) | g++-11 11.4.0, CMake `Release` | `-O3 -DNDEBUG` |
+| CSFlow (Windows) | MSVC 14.40 (VS 17.10), CMake `Release` | `/MD /O2 /Ob2 /DNDEBUG` |
+| CSFlow (WSL2) | g++-11 11.4.0, CMake `Release` | `-O3 -DNDEBUG` |
 | raw / TBB / Taskflow (Windows) | MSVC 14.40 | `/O2 /DNDEBUG /std:c++20` |
 | raw / TBB / Taskflow (WSL2) | g++-11 11.4.0 | `-O3 -DNDEBUG -std=c++17` (Taskflow `-std=c++20`) |
 | FastFlow (WSL2) | g++-11 11.4.0, header-only | `-O3 -DNDEBUG -std=c++17` |
 
 Both platforms use the same flags their CMake `Release` build uses for
-NexusFlow. MSVC has no `-O3`; `/O2` is its maximise-speed switch.
+CSFlow. MSVC has no `-O3`; `/O2` is its maximise-speed switch.
 
 ### Test cases
 
@@ -76,10 +80,10 @@ Both cases run the same linear graph; they differ only in the per-stage work.
 Common parameters: queue capacity 64 per edge (`--capacity 64`), four concurrent
 stage workers (each implementation's actual thread count is in the table below),
 8 pinned logical CPUs, 1 s warm-up discarded for the comparison programs and one
-full discarded repetition for NexusFlow, delivered frames counted only inside the
+full discarded repetition for CSFlow, delivered frames counted only inside the
 window, drain excluded, RSS sampled at the end. `cycles/frame` = CPU seconds ×
-3.4176 GHz. NexusFlow's edges also accept an unbounded queue (capacity ≤ 0 falls
-back to `ConcurrentQueue`), but the comparison keeps 64 so that NexusFlow, TBB
+3.4176 GHz. CSFlow's edges also accept an unbounded queue (capacity ≤ 0 falls
+back to `ConcurrentQueue`), but the comparison keeps 64 so that CSFlow, TBB
 `parallel_pipeline`, FastFlow's explicitly bounded queues and raw's ring all have
 the same depth; Part II §4
 shows throughput is already flat from capacity 4 upward, so the cap costs
@@ -91,8 +95,8 @@ nothing measurable.
 | Taskflow | 4 (`tf::Executor executor(4)`) | `tf::Pipeline` with 4 lines and 6 serial pipes (frame creation + 4 stages + sink); token stays on its line, no queue between stages, so `--capacity` is unused |
 | TBB `parallel_pipeline` | 4 arena slots (`global_control::max_allowed_parallelism(4)`) | six `serial_in_order` filters (source + 4 stages + sink); `max_live_tokens` = capacity (64) |
 | TBB `flow::graph` | 4 arena slots | one `input_node` source + four serial `function_node` stages + one serial sink node; TBB's node buffers are unbounded, the 64-frame bound is an in-flight counter in the source |
-| NexusFlow (default) | 6 module threads | active source module + 4 stages + sink, one thread per module, capacity 64 per edge; `--workers` is not a NexusFlow flag |
-| NexusFlow (pool 4) | 4 pool slots | same graph, `--pool-size 4` (the source is pooled too) |
+| CSFlow (default) | 6 module threads | active source module + 4 stages + sink, one thread per module, capacity 64 per edge; `--workers` is not a CSFlow flag |
+| CSFlow (pool 4) | 4 pool slots | same graph, `--pool-size 4` (the source is pooled too) |
 | FastFlow (WSL2) | 6 node threads | one `ff_node_t` per stage (source + 4 stages + sink), `--workers` ignored; queues are unbounded by default, the program calls `setXNode{Input,Output}QueueLength(64, true)` |
 
 ### Results — empty case (framework cost only)
@@ -110,10 +114,10 @@ is what was still in flight when the window's `Stop()` ran.
 | TBB parallel_pipeline | WSL2 | 3.093 | 92.8 | 0.32 | 1.29 | 4.00 | 4,420 | 0/24/30 | 0 | 0 | 5.3 |
 | TBB flow::graph | Windows | 1.115 | 33.4 | 0.90 | 2.66 | 2.95 | 9,081 | 45/60/70 | 0 | 0 | 6.8 |
 | TBB flow::graph | WSL2 | 1.107 | 33.2 | 0.90 | 2.71 | 3.00 | 9,263 | 3/64/75 | 0 | 0 | 5.4 |
-| NexusFlow (default) | Windows | 2.967 | 89.0 | 0.34 | 1.97 | 5.80 | 6,723 | 62/94/141 | 0 | 51 | 5.3 |
-| NexusFlow (default) | WSL2 | 3.459 | 103.8 | 0.29 | 1.66 | 5.75 | 5,662 | 32/78/161 | 0 | 155 | 4.7 |
-| NexusFlow (pool 4) | Windows | 2.368 | 71.1 | 0.42 | 1.67 | 3.95 | 5,724 | 76/106/131 | 0 | 8 | 5.3 |
-| NexusFlow (pool 4) | WSL2 | 2.962 | 88.9 | 0.34 | 1.35 | 4.00 | 4,616 | 66/80/118 | 0 | 16 | 4.7 |
+| CSFlow (default) | Windows | 2.967 | 89.0 | 0.34 | 1.97 | 5.80 | 6,723 | 62/94/141 | 0 | 51 | 5.3 |
+| CSFlow (default) | WSL2 | 3.459 | 103.8 | 0.29 | 1.66 | 5.75 | 5,662 | 32/78/161 | 0 | 155 | 4.7 |
+| CSFlow (pool 4) | Windows | 2.368 | 71.1 | 0.42 | 1.67 | 3.95 | 5,724 | 76/106/131 | 0 | 8 | 5.3 |
+| CSFlow (pool 4) | WSL2 | 2.962 | 88.9 | 0.34 | 1.35 | 4.00 | 4,616 | 66/80/118 | 0 | 16 | 4.7 |
 | FastFlow | WSL2 | 7.729 | 231.9 | 0.13 | 0.78 | 6.00 | 2,653 | 1/38/54 | 0 | 0 | 4.7 |
 
 ### Results — compute case (500 iterations per stage)
@@ -128,15 +132,15 @@ is what was still in flight when the window's `Stop()` ran.
 | TBB parallel_pipeline | WSL2 | 0.335 | 20.1 | 2.98 | 11.94 | 4.00 | 40,799 | 197/232/279 | 0 | 0 | 5.5 |
 | TBB flow::graph | Windows | 0.301 | 18.1 | 3.32 | 9.80 | 2.95 | 33,505 | 178/309/341 | 0 | 0 | 6.7 |
 | TBB flow::graph | WSL2 | 0.217 | 13.0 | 4.62 | 13.85 | 3.00 | 47,320 | 286/359/497 | 0 | 0 | 5.6 |
-| NexusFlow (default) | Windows | 0.415 | 24.9 | 2.41 | 14.28 | 5.90 | 48,798 | 498/692/748 | 0 | 126 | 5.9 |
-| NexusFlow (default) | WSL2 | 0.403 | 24.2 | 2.48 | 14.69 | 5.91 | 50,194 | 470/716/1,020 | 0 | 96 | 5.5 |
-| NexusFlow (pool 4) | Windows | 0.282 | 16.9 | 3.55 | 13.96 | 3.93 | 47,696 | 684/1,020/1,176 | 0 | 0 | 5.8 |
-| NexusFlow (pool 4) | WSL2 | 0.221 | 13.2 | 4.53 | 18.14 | 4.00 | 61,997 | 948/1,096/1,576 | 0 | 0 | 5.4 |
+| CSFlow (default) | Windows | 0.415 | 24.9 | 2.41 | 14.28 | 5.90 | 48,798 | 498/692/748 | 0 | 126 | 5.9 |
+| CSFlow (default) | WSL2 | 0.403 | 24.2 | 2.48 | 14.69 | 5.91 | 50,194 | 470/716/1,020 | 0 | 96 | 5.5 |
+| CSFlow (pool 4) | Windows | 0.282 | 16.9 | 3.55 | 13.96 | 3.93 | 47,696 | 684/1,020/1,176 | 0 | 0 | 5.8 |
+| CSFlow (pool 4) | WSL2 | 0.221 | 13.2 | 4.53 | 18.14 | 4.00 | 61,997 | 948/1,096/1,576 | 0 | 0 | 5.4 |
 | FastFlow | WSL2 | 0.382 | 22.9 | 2.62 | 15.73 | 6.00 | 53,744 | 386/901/1,136 | 0 | 0 | 4.8 |
 
-### Results — NexusFlow's two queue-full modes (2026-11-29)
+### Results — CSFlow's two queue-full modes (2026-11-29)
 
-The NexusFlow rows above are the default `block` policy: nothing is ever dropped. The same
+The CSFlow rows above are the default `block` policy: nothing is ever dropped. The same
 framework also offers `drop-oldest`, so both cases were re-measured at the current HEAD with
 both policies — same 6-module / 5-edge graph, capacity 64, batch 4 (the pre-2.0
 message contract), 8 pinned CPUs, one full
@@ -194,8 +198,8 @@ Raw rows: `comparison/results/part1-nf-2026-11-29-windows.csv` and `...-wsl.csv`
 ### Notes
 
 * CPU/frame on the empty case includes polling: raw `yield`s in a loop,
-  NexusFlow spins then parks, TBB blocks. Under load it is real work.
-* NexusFlow's `dropped (running)` is zero in all 24 runs (the `cov` rows report
+  CSFlow spins then parks, TBB blocks. Under load it is real work.
+* CSFlow's `dropped (running)` is zero in all 24 runs (the `cov` rows report
   `midDropped = 0`); `droppedAtStop` is what was still in flight — in queues or
   in a module — when the window's `Stop()` ran, never steady-state loss. The
   comparison programs report 0 by construction. The `drop-oldest` rows of the mode table are a
@@ -210,13 +214,13 @@ Raw rows: `comparison/results/part1-nf-2026-11-29-windows.csv` and `...-wsl.csv`
   three Windows runs and 9.72–11.81 M across its three WSL2 runs. Compare rows
   inside one session.
 * The Windows compute table is partly a codegen artifact: MSVC inlines
-  Taskflow's lambda (7.97 µs CPU/frame) but not NexusFlow's `RunCompute`
+  Taskflow's lambda (7.97 µs CPU/frame) but not CSFlow's `RunCompute`
   (14.28 µs); on WSL2 the same pair is 12.14 vs 14.69 µs.
 
 ### Reproduce
 
 ```bash
-# NexusFlow library + harness (both platforms)
+# CSFlow library + harness (both platforms)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 16
 
@@ -235,9 +239,9 @@ Per-run CSV rows: `comparison/results/windows.csv`, `comparison/results/wsl.csv`
 (header lines document the session; `cmp,`/`csv,` rows are measurements, `rss,`
 is the working set; every program in this part blocks instead of dropping).
 
-## Part II — NexusFlow's own parameter sweeps (same reference machine)
+## Part II — CSFlow's own parameter sweeps (same reference machine)
 
-Sections 0–16 below are NexusFlow's own parameter sweeps. The machine is the same as in
+Sections 0–16 below are CSFlow's own parameter sweeps. The machine is the same as in
 Part I (i7-14700KF, 20 physical / 28 logical cores), but the tool parameters, commit and
 measurement date are noted in each section; the numbers hold only for this machine and
 this commit, and only trends are comparable across machines.
@@ -267,7 +271,7 @@ compared at `--batch 1`):
 | --- | --- | --- |
 | `raw` | plain struct, **no allocation** | lower bound for any framework cost |
 | `raw-alloc` | `make_shared` a payload wrapper per message | subtracts the "allocation" item |
-| `raw-message` | the framework's `nexusflow::Message` directly | subtracts the "Message itself" item |
+| `raw-message` | the framework's `csflow::Message` directly | subtracts the "Message itself" item |
 
 #### 0.0 2.0 single-message baseline (2026-11-30, commit `8b0e115`, PR #47)
 
@@ -1321,7 +1325,7 @@ when the per-round spread (about 2%–7%) exceeds that difference, quote a range
   so absolute comparisons across sessions are not valid.
 - There is no per-change single-variable control this round, only the combined A/B; the
   "intended effect" column in 17.1 is a mechanism argument, not a measured per-change gain.
-- On the same commit `nexusflow_tests` passes 236/236 (four new regression tests included).
+- On the same commit `csflow_tests` passes 236/236 (four new regression tests included).
 
 #### 17.5 Reproduce
 

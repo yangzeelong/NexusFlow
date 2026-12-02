@@ -140,7 +140,7 @@ int main(int argc, char** argv)
     const cmp::Options opt = cmp::ParseOptions(argc, argv);
     if (opt.branches > 0)
     {
-        std::fprintf(stderr, "taskflow: --branches is not supported (tf::Pipeline has no fan-out/join); use raw/nexusflow\n");
+        std::fprintf(stderr, "taskflow: --branches is not supported (tf::Pipeline has no fan-out/join); use raw/csflow\n");
         return 2;
     }
     if (opt.stages != 2 && opt.stages != 4 && opt.stages != 8 && opt.stages != 16)

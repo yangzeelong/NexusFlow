@@ -11,7 +11,7 @@ CPU 横评的正式结果（测试机配置、编译选项、用例细节、各�
 
 | 文件 | 目标 | 说明 |
 | --- | --- | --- |
-| `BenchmarkMessage.cpp` + `benchmark_main.cpp` | `nexusflow_benchmarks` | Google Benchmark 微基准：消息创建/广播（拷贝）/数据访问两种实现对比 |
+| `BenchmarkMessage.cpp` + `benchmark_main.cpp` | `csflow_benchmarks` | Google Benchmark 微基准：消息创建/广播（拷贝）/数据访问两种实现对比 |
 | `pipeline_benchmark.cpp` | `pipeline_benchmark` | 端到端吞吐与延迟扫描：`--topology diamond|linear|inject`、`--baseline`、`--observe`、`--modules`、`--branches`、`--capacity`、`--payload`、`--payload-fresh`、`--sync-inputs`、`--workload`、`--cpus`、`--push-mode`、`--straggler-us`、`--pool-size`、`--queue-full`、`--timings`、`--fps` / `--burst --period-ms`（源端定速/突发，diamond|linear）、`--duration`、`--repeat`；自己带 `main()`。框架自身的参数扫描与跨框架横评见 [`PERFORMANCE.md`](PERFORMANCE.md)（中文 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md)） |
 | `LatencyHistogram.hpp` / `ProcessCpuTime.hpp` / `ProcessMemory.hpp` | — | 对数桶直方图（P50/P99）、CPU 时间与常驻内存采集 |
 | `BenchmarkNodes.hpp` / `BenchmarkTopology.hpp` | — | 基准用的模块与拓扑构造器（线性 / 扇出扇入 / 外部注入）；`WorkloadModule` 提供 delay / compute / memory 三种负载 |
@@ -20,8 +20,8 @@ CPU 横评的正式结果（测试机配置、编译选项、用例细节、各�
 
 ```powershell
 # 微基准
-cmake --build build --config Release --target nexusflow_benchmarks --parallel 16
-.\build\benchmarks\Release\nexusflow_benchmarks.exe
+cmake --build build --config Release --target csflow_benchmarks --parallel 16
+.\build\benchmarks\Release\csflow_benchmarks.exe
 
 # 端到端扫描（默认 diamond 2 分支，与旧基线同构）
 cmake --build build --config Release --target pipeline_benchmark --parallel 16
@@ -53,7 +53,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 - `raw`：消息是普通结构体，**不分配**——任何框架成本的下界；
 - `raw-alloc`：每条消息 `make_shared` 一个 payload 包装（同框架 `MakeMessage()` 的分配量）；
-- `raw-message`：消息直接用框架的 `nexusflow::Message`（`MakeMessage` 建、`BorrowPtr` 读时间戳），**队列与消息层和框架完全同构**。
+- `raw-message`：消息直接用框架的 `csflow::Message`（`MakeMessage` 建、`BorrowPtr` 读时间戳），**队列与消息层和框架完全同构**。
 
 于是：`raw→raw-alloc` = 每消息分配成本；`raw-alloc→raw-message` = Message 自身（元数据/类型擦除/COW）；`raw-message→框架` = Module/Worker/Dispatcher 调度成本。
 三者都不分批，所以和它们对比时框架侧也是每条消息一次调用。
@@ -188,7 +188,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 | 文件 | 内容 |
 | --- | --- |
-| `PERFORMANCE.md` / `PERFORMANCE.zh-CN.md` | 基准机（i7-14700KF，8 P + 12 E，28 逻辑核）：第一部分跨框架横评（raw / TBB ×2 / Taskflow / FastFlow / NexusFlow），第二部分 NexusFlow 自身参数扫描 |
+| `PERFORMANCE.md` / `PERFORMANCE.zh-CN.md` | 基准机（i7-14700KF，8 P + 12 E，28 逻辑核）：第一部分跨框架横评（raw / TBB ×2 / Taskflow / FastFlow / CSFlow），第二部分 CSFlow 自身参数扫描 |
 | `comparison/CASES.md` | 横评的 C1–C8 用例定义、每个实现的支持矩阵与完整命令；结果里的每个数都必须来自这里的某条命令 |
 
 基准机固定为这台台式机；换机器就新开一份 `PERFORMANCE-<machine>.md`，跨机器**只比趋势**，不比绝对值。台式机数据的方向（细节见 PERFORMANCE 第二部分）：深度阶梯在模块线程数接近 P 核线程容量（16→18）时出现拐点，之后成本跳升；队列容量在个位数饱和，再大只买到尾部延迟。2.0 去掉攒批后同口径重测（§0.0）：3 模块 2.81 M msg/s、16 模块 2.20 M，CPU/消息比 1.0 batch1 低 32%。
@@ -202,7 +202,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 - [ ] 每个数字带机器名 + commit
 - [ ] 结论只有两句，且有一句是"归因"（§3 对照）
 - [ ] 观测开销差值已写
-- [ ] 构建 + `nexusflow_tests` 已跑，汇报里说明跑了没有
+- [ ] 构建 + `csflow_tests` 已跑，汇报里说明跑了没有
 - [ ] 提交已收敛：PR 里的 commit 按「代码 / 基准文档 / 仓库文档」分组，`git log master..HEAD` 一眼能读完；逐次试跑的碎片提交在开 PR 前合并掉
 - [ ] PR 由用户提交与合并：agent 只准备本地分支和本地提交；push、开 PR、合并都要用户明确指令（[`HARNESS.md`](../HARNESS.md) §1.1）
 - [ ] PR 描述按 `.github/PULL_REQUEST_TEMPLATE.md` 填：有架构调整给「之前 / 之后 / 代价」表，有新增函数逐个写「做什么 / 为什么引入 / 边界」
@@ -255,7 +255,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 下面记录 `pipeline_benchmark` 的测试拓扑与历史数字（在 WSL2 上测得）。
 
-为了评估 NexusFlow 框架的性能开销，项目内提供了一个基准测试脚本。该脚本用于测量在特定拓扑结构下，框架的消息**吞吐量**和端到端**平均延迟**。
+为了评估 CSFlow 框架的性能开销，项目内提供了一个基准测试脚本。该脚本用于测量在特定拓扑结构下，框架的消息**吞吐量**和端到端**平均延迟**。
 
 ### 测试拓扑
 
@@ -305,4 +305,4 @@ Avg. Latency:     35.4208 us
 
 ### 注意
 
-基准测试脚本仅用于评估 NexusFlow 框架的性能，实际使用时需要根据具体应用场景和需求进行调整。
+基准测试脚本仅用于评估 CSFlow 框架的性能，实际使用时需要根据具体应用场景和需求进行调整。

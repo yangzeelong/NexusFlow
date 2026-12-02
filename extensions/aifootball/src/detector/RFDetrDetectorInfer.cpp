@@ -2,8 +2,8 @@
 #include "RFDetrCudaPreprocess.hpp"
 #include "inference/TensorRTEngine.hpp"
 
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/MetricsCollector.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/MetricsCollector.hpp>
 
 #ifdef WITH_CUDA_KERNELS
 #include <cuda_runtime_api.h>

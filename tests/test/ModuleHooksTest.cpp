@@ -1,13 +1,13 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/ModuleTypes.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
-#include <nexusflow/QueueFullPolicy.hpp>
-#include <nexusflow/Stats.hpp>
+#include <csflow/Config.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/ModuleTypes.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineBuilder.hpp>
+#include <csflow/PipelineContext.hpp>
+#include <csflow/QueueFullPolicy.hpp>
+#include <csflow/Stats.hpp>
 #include "../../src/module/ModuleActor.hpp"
 
 #include <gtest/gtest.h>
@@ -26,7 +26,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 /// Configurable source used by every hook test: the knobs are set before
 /// Start(), the counters are read after Stop()/Cancel().

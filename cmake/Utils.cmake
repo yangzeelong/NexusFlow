@@ -22,7 +22,7 @@ function(separate_files_by_suffix SUFFIX INPUT_LIST OUT_REGULAR_FILES OUT_MATCHE
 endfunction()
 
 # Enable a stricter warning set on one of our own targets (never on third-party targets).
-function(nexusflow_enable_warnings TARGET)
+function(csflow_enable_warnings TARGET)
     if(MSVC)
         target_compile_options(${TARGET} PRIVATE /W4)
     else()

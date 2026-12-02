@@ -1,7 +1,7 @@
 #pragma once
 
-#include "nexusflow/ErrorCode.hpp"
-#include <nexusflow/Nexusflow.hpp>
+#include "csflow/ErrorCode.hpp"
+#include <csflow/CSFlow.hpp>
 #include "common/MyMessage.hpp"
 
 #include <array>
@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-namespace ns = nexusflow;
+namespace ns = csflow;
 
 /**
  * @brief KeypointSmoother - skeleton-aware temporal smoothing of 26 keypoints.
@@ -80,4 +80,4 @@ private:
     std::unordered_map<int, TrackHistory> m_tracks;
 };
 
-NEXUSFLOW_REGISTER_MODULE(KeypointSmoother);
+CSFLOW_REGISTER_MODULE(KeypointSmoother);

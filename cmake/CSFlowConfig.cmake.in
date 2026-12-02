@@ -3,7 +3,7 @@
 include(CMakeFindDependencyMacro)
 
 # The exported target links spdlog and yaml-cpp, so consumers must be able to
-# resolve both targets. Neither one appears in a public header -- nexusflow's own
+# resolve both targets. Neither one appears in a public header -- csflow's own
 # headers include no third-party header, Logging.hpp included -- so these are link
 # dependencies of the static library rather than part of the API.
 if(NOT TARGET spdlog::spdlog)
@@ -13,6 +13,6 @@ if(NOT TARGET yaml-cpp::yaml-cpp)
     find_dependency(yaml-cpp)
 endif()
 
-include("${CMAKE_CURRENT_LIST_DIR}/nexusflowTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/CSFlowTargets.cmake")
 
-check_required_components(Nexusflow)
+check_required_components(CSFlow)

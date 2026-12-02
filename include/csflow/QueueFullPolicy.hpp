@@ -1,7 +1,7 @@
-#ifndef NEXUSFLOW_QUEUE_FULL_POLICY_HPP
-#define NEXUSFLOW_QUEUE_FULL_POLICY_HPP
+#ifndef CSFLOW_QUEUE_FULL_POLICY_HPP
+#define CSFLOW_QUEUE_FULL_POLICY_HPP
 
-namespace nexusflow {
+namespace csflow {
 
 /**
  * @enum QueueFullPolicy
@@ -29,6 +29,6 @@ enum class QueueFullPolicy {
     kDropOldest = 2    ///< Evict the oldest queued message, then queue the new one.
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
-#endif // NEXUSFLOW_QUEUE_FULL_POLICY_HPP
+#endif // CSFLOW_QUEUE_FULL_POLICY_HPP

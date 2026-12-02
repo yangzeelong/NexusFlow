@@ -1,8 +1,8 @@
-#include <nexusflow/Stats.hpp>
+#include <csflow/Stats.hpp>
 
 #include <sstream>
 
-namespace nexusflow {
+namespace csflow {
 
 std::string PipelineSnapshot::ToString() const {
     std::ostringstream out;
@@ -48,4 +48,4 @@ std::string PipelineSnapshot::ToString() const {
     return out.str();
 }
 
-} // namespace nexusflow
+} // namespace csflow

@@ -14,10 +14,10 @@
 #     ”同时成立，实测 108.0 FPS（见 tools/rollout/README.md 的吞吐节）。
 #     本目录最贵的是 W48+flipTest（姿态引擎每批 10.24 ms vs W32 无 flip 的 2.79 ms）与 TF32 检测。
 #   * **渲染不在上面的数字里**：app 内置 `--render` 实测 19.0 ms/帧（≈ -35% 吞吐）；
-#     离线 `Nexusflow/extensions/aifootball/tools/render_jsonl.py` 27.5 ms/帧，但可与下一段的 GPU 任务并行。
+#     离线 `CSFlow/extensions/aifootball/tools/render_jsonl.py` 27.5 ms/帧，但可与下一段的 GPU 任务并行。
 #     要报“端到端出视频”的吞吐，必须用开渲染的数字。
 # 复测：
-#   cd /home/hx1/yzl/Work/Nexusflow && ./build/bin/aifootball_app \
+#   cd /home/hx1/yzl/Work/CSFlow && ./build/bin/aifootball_app \
 #     extensions/aifootball/app/config/coco_tf32_w32.yaml \
 #     --video_path /home/hx1/yzl/Work/data/射门1-1080p60.mov --output_dir /tmp/fps --max_frames 2000
 # ============================================================================

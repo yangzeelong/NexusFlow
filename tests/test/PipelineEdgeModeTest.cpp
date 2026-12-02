@@ -1,12 +1,12 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/ModuleFactory.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
-#include <nexusflow/Stats.hpp>
+#include <csflow/Config.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/ModuleFactory.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineBuilder.hpp>
+#include <csflow/PipelineContext.hpp>
+#include <csflow/Stats.hpp>
 
 #include <gtest/gtest.h>
 
@@ -26,7 +26,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 constexpr int kMessages = 40;
 
@@ -206,7 +206,7 @@ class TempYamlFile {
 public:
     explicit TempYamlFile(const std::string& content) {
         static int counter = 0;
-        m_path = "nexusflow_edge_mode_test_" + std::to_string(counter++) + ".yaml";
+        m_path = "csflow_edge_mode_test_" + std::to_string(counter++) + ".yaml";
         std::ofstream out(m_path);
         out << content;
     }
@@ -221,8 +221,8 @@ private:
 
 } // namespace
 
-NEXUSFLOW_REGISTER_MODULE(YamlEchoSource);
-NEXUSFLOW_REGISTER_MODULE(YamlCountingSink);
+CSFLOW_REGISTER_MODULE(YamlEchoSource);
+CSFLOW_REGISTER_MODULE(YamlCountingSink);
 
 // The two delivery contracts are parameter combinations, not a mode enum:
 //   reliable = bounded capacity + kBlock

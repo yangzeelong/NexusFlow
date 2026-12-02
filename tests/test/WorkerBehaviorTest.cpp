@@ -1,17 +1,17 @@
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineBuilder.hpp>
 
 #include <gtest/gtest.h>
 
 #include "../../src/base/Define.hpp"
 #include "../../src/core/Worker.hpp"
-#include <nexusflow/Config.hpp>
+#include <csflow/Config.hpp>
 
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Logging.hpp>
+#include <csflow/Config.hpp>
+#include <csflow/Logging.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -24,22 +24,22 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 // Temporarily raises the log level so an expected error message is not printed
 // into the test output. Restores the previous level when it goes out of scope.
 class ScopedLogSilencer {
 public:
-    explicit ScopedLogSilencer(nexusflow::log::Level level) : m_previous(nexusflow::log::GetLogLevel()) {
-        nexusflow::log::SetLogLevel(level);
+    explicit ScopedLogSilencer(csflow::log::Level level) : m_previous(csflow::log::GetLogLevel()) {
+        csflow::log::SetLogLevel(level);
     }
-    ~ScopedLogSilencer() { nexusflow::log::SetLogLevel(m_previous); }
+    ~ScopedLogSilencer() { csflow::log::SetLogLevel(m_previous); }
 
     ScopedLogSilencer(const ScopedLogSilencer&) = delete;
     ScopedLogSilencer& operator=(const ScopedLogSilencer&) = delete;
 
 private:
-    nexusflow::log::Level m_previous;
+    csflow::log::Level m_previous;
 };
 
 // Emits one message only when told to, so ProcessTimed can be checked for both
@@ -132,7 +132,7 @@ long long RunBlockingSource(int callLimit, bool reportWait) {
 TEST(WorkerBehaviorTest, ThrowingModuleDoesNotKillTheWorker) {
     // The module failure below is expected, so keep the error-level log out of
     // the test output.
-    const ScopedLogSilencer silenceExpectedError(nexusflow::log::Level::OFF);
+    const ScopedLogSilencer silenceExpectedError(csflow::log::Level::OFF);
 
     auto source = std::make_shared<ThrowingSourceModule>("throwing_source");
     auto sink = std::make_shared<CountingSinkModule>("sink");
@@ -155,7 +155,7 @@ TEST(WorkerBehaviorTest, ThrowingModuleDoesNotKillTheWorker) {
 TEST(WorkerBehaviorTest, IdleSourceBacksOffInsteadOfSpinning) {
     auto source = std::make_shared<IdleSourceModule>("idle_source");
     auto sink = std::make_shared<CountingSinkModule>("idle_sink");
-    nexusflow::Config idleConfig;
+    csflow::Config idleConfig;
     idleConfig.Add<int>("sourceIdleMs", 5);
     auto pipeline = PipelineBuilder()
                         .AddModule(source)

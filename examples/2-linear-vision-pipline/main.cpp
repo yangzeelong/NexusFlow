@@ -1,5 +1,5 @@
-#include <nexusflow/Logging.hpp>
-#include "nexusflow/ModuleFactory.hpp"
+#include <csflow/Logging.hpp>
+#include "csflow/ModuleFactory.hpp"
 #include <chrono>
 #include <iostream>
 
@@ -9,21 +9,21 @@
 #include "module/MyPersonDetectorModule.hpp"
 #include "module/MyStreamPullerModule.hpp"
 
-#include <nexusflow/Nexusflow.hpp>
+#include <csflow/CSFlow.hpp>
 #include <thread>
 
-using namespace nexusflow;
+using namespace csflow;
 
 // --- Helper Functions ---
 
 void waitFor(const std::chrono::seconds& duration) { std::this_thread::sleep_for(duration); }
 
 void registerAllModules() {
-    NEXUSFLOW_REGISTER_MODULE(MyStreamPullerModule);
-    NEXUSFLOW_REGISTER_MODULE(MyDecoderModule);
-    NEXUSFLOW_REGISTER_MODULE(MyPersonDetectorModule);
-    NEXUSFLOW_REGISTER_MODULE(MyBehaviorAnalyzerModule);
-    NEXUSFLOW_REGISTER_MODULE(MyAlarmPusherModule);
+    CSFLOW_REGISTER_MODULE(MyStreamPullerModule);
+    CSFLOW_REGISTER_MODULE(MyDecoderModule);
+    CSFLOW_REGISTER_MODULE(MyPersonDetectorModule);
+    CSFLOW_REGISTER_MODULE(MyBehaviorAnalyzerModule);
+    CSFLOW_REGISTER_MODULE(MyAlarmPusherModule);
 }
 
 void executePipeline(Pipeline& pipeline) {

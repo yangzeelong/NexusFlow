@@ -1,8 +1,8 @@
 #include "FootballTracker.hpp"
 #include "common/MyMessage.hpp"
 
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/Message.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/Message.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -248,7 +248,7 @@ void FootballTracker::Process(ns::Message& inputMessage) {
     out.timestamp        = smMsg->timestamp;
     out.timestampSec     = smMsg->timestampSec;
 
-    if (smMsg->isEnd) { Broadcast(nexusflow::Message(std::move(out))); return; }
+    if (smMsg->isEnd) { Broadcast(csflow::Message(std::move(out))); return; }
 
     // Python performs this rescue after pose estimation. Keep the rejected
     // detections separate until now so the normal ByteTracker filtering and
@@ -322,5 +322,5 @@ void FootballTracker::Process(ns::Message& inputMessage) {
               m_track.active ? 1 : 0,
               m_track.active ? (m_track.missedFrames == 0 ? "observed" : "predicted") : "none");
 
-    Broadcast(nexusflow::Message(std::move(out)));
+    Broadcast(csflow::Message(std::move(out)));
 }

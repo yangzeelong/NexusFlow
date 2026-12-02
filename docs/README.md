@@ -25,7 +25,8 @@
 | [`design/telemetry.md`](design/telemetry.md) | 运行期指标速查（边/模块/自定义指标） |
 | [`design/telemetry-design.md`](design/telemetry-design.md) | 指标系统的设计讨论 |
 | [`blog/cache-line.md`](blog/cache-line.md) | 长文：cache line 原理（MESI、真/伪共享、字段行号、对齐、实战技巧） |
-| [`blog/nexusflow-perf-six-optimizations.md`](blog/nexusflow-perf-six-optimizations.md) | 长文：NexusFlow 六个微优化实录（空链吞吐 +32.6%） |
+| [`blog/csflow-perf-six-optimizations.md`](blog/csflow-perf-six-optimizations.md) | 长文：CSFlow 六个微优化实录（空链吞吐 +32.6%） |
+| [`release-notes/2.0.0.md`](release-notes/2.0.0.md) | 2.0.0 Release Notes：NexusFlow → CSFlow 品牌迁移与验证记录 |
 | [`../benchmarks/README.md` 的「测量协议」节](../benchmarks/README.md#测量协议) | 测量协议与口径 |
 | [`../HARNESS.md`](../HARNESS.md) | 工程约束总表（角色/流程、代码、测量、文档） |
 | [`../benchmarks/README.md` 的「测量协议」节](../benchmarks/README.md#测量协议) | 测量协议与口径 |
@@ -34,7 +35,7 @@
 
 - [为什么 Windows 上“睡 10 微秒”其实睡 2 毫秒](https://github.com/yangzeelong/engineering-notes/blob/master/posts/2026-11-21-windows-timer-granularity.md)
   —— 线程池空闲退避那个 bug 的完整复盘（故事与教训，事实部分见 `platform/windows.md`）。
-- [NexusFlow 与 ai-pipe 的 WSL2 对比](https://github.com/yangzeelong/engineering-notes/blob/master/posts/2026-11-20-nexusflow-vs-ai-pipe.md)
+- [NexusFlow（现 CSFlow）与 ai-pipe 的 WSL2 对比](https://github.com/yangzeelong/engineering-notes/blob/master/posts/2026-11-20-nexusflow-vs-ai-pipe.md)
   —— 两个 C++ DAG 框架的同形对比与复现。
 
 ## 维护约定

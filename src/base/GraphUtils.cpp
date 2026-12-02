@@ -1,9 +1,9 @@
 #include "GraphUtils.hpp"
 #include "base/Define.hpp"
 #include "base/Graph.hpp"
-#include <nexusflow/common/Any.hpp>
-#include "nexusflow/Config.hpp"
-#include "nexusflow/Logging.hpp"
+#include <csflow/common/Any.hpp>
+#include "csflow/Config.hpp"
+#include "csflow/Logging.hpp"
 #include "yaml-cpp/node/node.h"
 #include "yaml-cpp/yaml.h"
 
@@ -51,8 +51,8 @@ inline bool isBool(const std::string& str, bool& out) {
 } // namespace detail
 
 // TODO: 待优化
-nexusflow::Any convertYamlNodeToAny(const YAML::Node& node) {
-    using nexusflow::Any;
+csflow::Any convertYamlNodeToAny(const YAML::Node& node) {
+    using csflow::Any;
     switch (node.Type()) {
         case YAML::NodeType::Null: return Any();
 
@@ -140,7 +140,7 @@ std::unique_ptr<Graph> CreateGraphFromYaml(const std::string& configPath) {
             std::string moduleClassName = moduleClassNode.as<std::string>();
 
             // parse custom config.
-            nexusflow::Config config;
+            csflow::Config config;
             const YAML::Node& configsNode = module_item["config"];
             if (configsNode && configsNode.IsMap()) {
                 for (const auto& kv : configsNode) {

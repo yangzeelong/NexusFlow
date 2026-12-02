@@ -1,9 +1,9 @@
 
 #include "MyDecoderModule.hpp"
 #include "../MyMessage.hpp"
-#include <nexusflow/Logging.hpp>
-#include "nexusflow/ErrorCode.hpp"
-#include "nexusflow/Message.hpp"
+#include <csflow/Logging.hpp>
+#include "csflow/ErrorCode.hpp"
+#include "csflow/Message.hpp"
 #include <thread>
 #include <type_traits>
 
@@ -14,13 +14,13 @@ MyDecoderModule::MyDecoderModule(const std::string& name) : Module(name) {
 
 MyDecoderModule::~MyDecoderModule() { LOG_TRACE("MyDecoderModule destructor, name={}", GetModuleName()); }
 
-nexusflow::ErrorCode MyDecoderModule::Configure(const nexusflow::Config& config) {
+csflow::ErrorCode MyDecoderModule::Configure(const csflow::Config& config) {
     m_skipInterval = config.GetValueOrDefault("skipInterval", 25);
     LOG_INFO("MyDecoderModule::Configure, name={}, skipInterval={}", GetModuleName(), m_skipInterval);
-    return nexusflow::ErrorCode::SUCCESS;
+    return csflow::ErrorCode::SUCCESS;
 }
 
-void MyDecoderModule::Process(nexusflow::Message& inputMessage) {
+void MyDecoderModule::Process(csflow::Message& inputMessage) {
     if (auto* msg = inputMessage.MutPtr<DecoderMessage>()) {
         if (m_frameIdx % m_skipInterval == 0) {
             msg->videoFrame.frameId = m_frameIdx;
@@ -28,7 +28,7 @@ void MyDecoderModule::Process(nexusflow::Message& inputMessage) {
             LOG_INFO("'{}' Send message to next module, data={}", GetModuleName(), msg->toString());
 
             auto outputMessage = ConvertDecoderMessageToInferenceMessage(*msg);
-            Broadcast(nexusflow::MakeMessage(std::move(outputMessage)));
+            Broadcast(csflow::MakeMessage(std::move(outputMessage)));
         }
         m_frameIdx++;
     }

@@ -1,9 +1,9 @@
 
 #include "MockInputModule.hpp"
-#include <nexusflow/Logging.hpp>
+#include <csflow/Logging.hpp>
 #include "MyMessage.hpp"
-#include "nexusflow/ErrorCode.hpp"
-#include "nexusflow/Message.hpp"
+#include "csflow/ErrorCode.hpp"
+#include "csflow/Message.hpp"
 #include <thread>
 #include <type_traits>
 
@@ -11,7 +11,7 @@ MockInputModule::MockInputModule(const std::string& name) : Module(name) { LOG_T
 
 MockInputModule::~MockInputModule() { LOG_TRACE("MockInputModule destructor, name={}", GetModuleName()); }
 
-nexusflow::ErrorCode MockInputModule::Configure(const nexusflow::Config& config) {
+csflow::ErrorCode MockInputModule::Configure(const csflow::Config& config) {
     LOG_INFO("Configure init, module={}", GetModuleName());
     m_sendIntervalMs = config.GetValueOrDefault("send_interval_ms", 1000);
     LOG_INFO("Configure done, m_sendIntervalMs={}", m_sendIntervalMs);
@@ -19,10 +19,10 @@ nexusflow::ErrorCode MockInputModule::Configure(const nexusflow::Config& config)
         LOG_INFO("param key={}, type={}", pair.first, pair.second.getType().name());
     }
 
-    return nexusflow::ErrorCode::SUCCESS;
+    return csflow::ErrorCode::SUCCESS;
 }
 
-void MockInputModule::Process(nexusflow::Message& inputMessage) {
+void MockInputModule::Process(csflow::Message& inputMessage) {
     // no input message
     if (inputMessage.HasData()) {
         LOG_WARN("MockInputModule: inputMessage is not nullptr");
@@ -37,6 +37,6 @@ void MockInputModule::Process(nexusflow::Message& inputMessage) {
     seqMsg->addData(GetModuleName() + "_" + std::to_string(counter++));
     LOG_INFO(GetModuleName() + ": send message: {}", seqMsg->toString());
 
-    auto newMsg = nexusflow::MakeMessage(std::move(seqMsg));
+    auto newMsg = csflow::MakeMessage(std::move(seqMsg));
     Broadcast(newMsg);
 }

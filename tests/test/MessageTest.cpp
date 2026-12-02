@@ -1,4 +1,4 @@
-#include "nexusflow/Message.hpp" // Assumes Message.hpp is in this include path
+#include "csflow/Message.hpp" // Assumes Message.hpp is in this include path
 #include "gtest/gtest.h"
 
 #include <algorithm>
@@ -9,8 +9,8 @@
 #include <thread>
 #include <vector>
 
-// Use the nexusflow namespace for convenience.
-using namespace nexusflow;
+// Use the csflow namespace for convenience.
+using namespace csflow;
 
 // --- Test Fixture ---
 // A test fixture can be used to share setup and teardown code between tests.

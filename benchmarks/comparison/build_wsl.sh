@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds all comparison programs inside WSL2. Not part of the CMake build.
 # g++-11 and -O3 -DNDEBUG are what CMake's Release configuration uses for the
-# NexusFlow side, so both sides of the comparison see the same code generator
+# CSFlow side, so both sides of the comparison see the same code generator
 # and the same optimisation level. oneTBB is the same 2021.13 as on Windows.
 set -eu
 SRC="$(cd "$(dirname "$0")" && pwd)"

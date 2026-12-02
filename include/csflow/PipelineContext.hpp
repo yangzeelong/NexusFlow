@@ -1,10 +1,10 @@
-#ifndef NEXUSFLOW_PIPELINE_CONTEXT_HPP
-#define NEXUSFLOW_PIPELINE_CONTEXT_HPP
+#ifndef CSFLOW_PIPELINE_CONTEXT_HPP
+#define CSFLOW_PIPELINE_CONTEXT_HPP
 
-#include <nexusflow/QueueFullPolicy.hpp>
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/MetricsCollector.hpp>
-#include <nexusflow/ThreadPoolMapping.hpp>
+#include <csflow/QueueFullPolicy.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/MetricsCollector.hpp>
+#include <csflow/ThreadPoolMapping.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -15,7 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace nexusflow {
+namespace csflow {
 
 class Pipeline;  // lifecycle owner; resets the stop token when a new run starts
 
@@ -251,6 +251,6 @@ private:
     std::atomic<bool> m_strictLifecycle{false};
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
-#endif // NEXUSFLOW_PIPELINE_CONTEXT_HPP
+#endif // CSFLOW_PIPELINE_CONTEXT_HPP

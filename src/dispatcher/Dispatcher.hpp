@@ -1,13 +1,13 @@
-#ifndef NEXUSFLOW_DISPATCHER_HPP
-#define NEXUSFLOW_DISPATCHER_HPP
+#ifndef CSFLOW_DISPATCHER_HPP
+#define CSFLOW_DISPATCHER_HPP
 
 #include "base/Define.hpp"
-#include <nexusflow/common/ViewPtr.hpp>
-#include "nexusflow/QueueFullPolicy.hpp"
-#include "nexusflow/Config.hpp"
-#include "nexusflow/Message.hpp"
-#include "nexusflow/ModuleTypes.hpp"
-#include "nexusflow/Logging.hpp"
+#include <csflow/common/ViewPtr.hpp>
+#include "csflow/QueueFullPolicy.hpp"
+#include "csflow/Config.hpp"
+#include "csflow/Message.hpp"
+#include "csflow/ModuleTypes.hpp"
+#include "csflow/Logging.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -19,7 +19,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace nexusflow { namespace dispatcher {
+namespace csflow { namespace dispatcher {
 
 /**
  * @class Dispatcher
@@ -278,6 +278,6 @@ private:
     std::atomic<bool>* m_shuttingDown = nullptr;
 };
 
-}} // namespace nexusflow::dispatcher
+}} // namespace csflow::dispatcher
 
-#endif // NEXUSFLOW_DISPATCHER_HPP
+#endif // CSFLOW_DISPATCHER_HPP

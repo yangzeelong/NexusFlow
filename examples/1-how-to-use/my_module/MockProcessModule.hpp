@@ -1,17 +1,17 @@
 #pragma once
 
-#include "nexusflow/ErrorCode.hpp"
-#include "nexusflow/Message.hpp"
-#include <nexusflow/Module.hpp>
+#include "csflow/ErrorCode.hpp"
+#include "csflow/Message.hpp"
+#include <csflow/Module.hpp>
 
-class MockProcessModule : public nexusflow::Module {
+class MockProcessModule : public csflow::Module {
 public:
     MockProcessModule(const std::string& name);
 
     ~MockProcessModule() override;
 
 protected:
-    void Process(nexusflow::Message& inputMessage) override;
+    void Process(csflow::Message& inputMessage) override;
 
 private:
     int m_count = 0;

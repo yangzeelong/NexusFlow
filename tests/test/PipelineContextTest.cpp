@@ -1,10 +1,10 @@
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineBuilder.hpp>
+#include <csflow/PipelineContext.hpp>
 
 #include <gtest/gtest.h>
 
@@ -18,7 +18,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 // Collects the records a sink receives so a test can inspect them.
 class MemorySink final : public log::LogSink {

@@ -1,7 +1,7 @@
-#ifndef NEXUSFLOW_THREADPOOLMAPPING_HPP
-#define NEXUSFLOW_THREADPOOLMAPPING_HPP
+#ifndef CSFLOW_THREADPOOLMAPPING_HPP
+#define CSFLOW_THREADPOOLMAPPING_HPP
 
-namespace nexusflow {
+namespace csflow {
 
 /**
  * @brief How a thread pool spreads modules over its threads.
@@ -19,6 +19,6 @@ enum class ThreadPoolMapping {
     kRoundRobin = 1,  ///< every stage lands on the next thread (maximum spread)
 };
 
-}  // namespace nexusflow
+}  // namespace csflow
 
-#endif  // NEXUSFLOW_THREADPOOLMAPPING_HPP
+#endif  // CSFLOW_THREADPOOLMAPPING_HPP

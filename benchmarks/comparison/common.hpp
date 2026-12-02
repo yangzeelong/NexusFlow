@@ -45,7 +45,7 @@ namespace cmp
 using Clock = std::chrono::steady_clock;
 
 /// Windows rounds a sleep up to the current timer tick (15.6 ms by default),
-/// while the NexusFlow harness raises it to 1 ms for its lifetime. Without the
+/// while the CSFlow harness raises it to 1 ms for its lifetime. Without the
 /// same guard a 2 ms slow stage means 15.6 ms here and the two are not
 /// comparable.
 class TimerResolutionGuard
@@ -147,7 +147,7 @@ inline std::size_t PayloadBytesFor(const std::string& name)
     return 0;
 }
 
-/// Deliberately the same arithmetic as NexusFlow's Compute workload
+/// Deliberately the same arithmetic as CSFlow's Compute workload
 /// (benchmarks/BenchmarkNodes.hpp, RunCompute): a serial sin/cos chain per
 /// stage. Keeping the arithmetic identical is what lets "500 iterations" mean
 /// the same thing in all three frameworks.
@@ -431,7 +431,7 @@ inline double ResidentMiB()
 
 /// Samples the resident set every 50 ms and keeps the maximum, so a large
 /// payload that only sits in the queues during the run is still visible after
-/// everything has drained. The NexusFlow harness samples the same quantity.
+/// everything has drained. The CSFlow harness samples the same quantity.
 class ResidentSampler
 {
 public:

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "nexusflow/Config.hpp"
+#include "csflow/Config.hpp"
 #include <cassert>
 #include <memory>
 #include <sstream>
@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace nexusflow {
+namespace csflow {
 class Module; // Forward declaration.
 }
 
@@ -22,21 +22,21 @@ struct Node {
 struct NodeWithModuleClassName : Node {
     using Super = Node;
     std::string moduleClassName;
-    nexusflow::Config config;
+    csflow::Config config;
 
-    NodeWithModuleClassName(std::string name, std::string moduleClassName, nexusflow::Config config)
+    NodeWithModuleClassName(std::string name, std::string moduleClassName, csflow::Config config)
         : Super(std::move(name)), moduleClassName(std::move(moduleClassName)), config(std::move(config)) {}
 };
 
 struct NodeWithModulePtr : Node {
     using Super = Node;
 
-    std::shared_ptr<nexusflow::Module> modulePtr = nullptr; // The instance of the module.
+    std::shared_ptr<csflow::Module> modulePtr = nullptr; // The instance of the module.
     // Per-module worker config. A module class built by the factory gets it on
     // its node; an instance passed to PipelineBuilder::AddModule() has none of
     // its own, so PipelineBuilder::SetModuleConfig() carries it here.
-    nexusflow::Config config;
-    NodeWithModulePtr(std::string name, const std::shared_ptr<nexusflow::Module>& modulePtr)
+    csflow::Config config;
+    NodeWithModulePtr(std::string name, const std::shared_ptr<csflow::Module>& modulePtr)
         : Super(std::move(name)), modulePtr(modulePtr) {}
 };
 

@@ -33,7 +33,7 @@
 #endif
 #endif
 
-namespace nexusflow {
+namespace csflow {
 namespace log {
 
 // Severity, ordered from least to most severe. OFF disables logging entirely.
@@ -379,30 +379,30 @@ public:
 
 }  // namespace detail
 }  // namespace log
-}  // namespace nexusflow
+}  // namespace csflow
 
 // Basename of the current source file, without directories.
-#define FILENAME_ (::nexusflow::log::detail::FileName(__FILE__))
+#define FILENAME_ (::csflow::log::detail::FileName(__FILE__))
 
 //--------------------------------------------------------------------------------//
 // Core logging macros
 //--------------------------------------------------------------------------------//
 
-#define NEXUSFLOW_LOG_AT(level, ...)                                                        \
+#define CSFLOW_LOG_AT(level, ...)                                                        \
     do {                                                                                    \
-        if (::nexusflow::log::IsLevelEnabled(level)) {                                      \
-            ::nexusflow::log::detail::Write(level, FILENAME_, __LINE__, __FUNCTION__,       \
-                                            ::nexusflow::log::detail::Format(__VA_ARGS__)); \
+        if (::csflow::log::IsLevelEnabled(level)) {                                      \
+            ::csflow::log::detail::Write(level, FILENAME_, __LINE__, __FUNCTION__,       \
+                                            ::csflow::log::detail::Format(__VA_ARGS__)); \
         }                                                                                   \
     } while (0)
 
 // Kept for compatibility with call sites that spell the helper name directly.
-#define HELPER_LOG_TRACE(...) NEXUSFLOW_LOG_AT(::nexusflow::log::Level::TRACE, __VA_ARGS__)
-#define HELPER_LOG_DEBUG(...) NEXUSFLOW_LOG_AT(::nexusflow::log::Level::DEBUG, __VA_ARGS__)
-#define HELPER_LOG_INFO(...) NEXUSFLOW_LOG_AT(::nexusflow::log::Level::INFO, __VA_ARGS__)
-#define HELPER_LOG_WARN(...) NEXUSFLOW_LOG_AT(::nexusflow::log::Level::WARN, __VA_ARGS__)
-#define HELPER_LOG_ERROR(...) NEXUSFLOW_LOG_AT(::nexusflow::log::Level::ERR, __VA_ARGS__)
-#define HELPER_LOG_CRITICAL(...) NEXUSFLOW_LOG_AT(::nexusflow::log::Level::CRITICAL, __VA_ARGS__)
+#define HELPER_LOG_TRACE(...) CSFLOW_LOG_AT(::csflow::log::Level::TRACE, __VA_ARGS__)
+#define HELPER_LOG_DEBUG(...) CSFLOW_LOG_AT(::csflow::log::Level::DEBUG, __VA_ARGS__)
+#define HELPER_LOG_INFO(...) CSFLOW_LOG_AT(::csflow::log::Level::INFO, __VA_ARGS__)
+#define HELPER_LOG_WARN(...) CSFLOW_LOG_AT(::csflow::log::Level::WARN, __VA_ARGS__)
+#define HELPER_LOG_ERROR(...) CSFLOW_LOG_AT(::csflow::log::Level::ERR, __VA_ARGS__)
+#define HELPER_LOG_CRITICAL(...) CSFLOW_LOG_AT(::csflow::log::Level::CRITICAL, __VA_ARGS__)
 
 // Helper for CHECK_XX comparison macros.
 #define HELPER_CHECK_OP_FMT(val1, val2, op_str, op)                                           \
@@ -438,8 +438,8 @@ public:
     } while (0)
 #define LOG_EVERY_T(level, seconds, ...)                                    \
     do {                                                                    \
-        static ::nexusflow::log::detail::LogEveryTState state;              \
-        if (::nexusflow::log::detail::ShouldLogEveryT(state, seconds)) {    \
+        static ::csflow::log::detail::LogEveryTState state;              \
+        if (::csflow::log::detail::ShouldLogEveryT(state, seconds)) {    \
             LOG(level, __VA_ARGS__);                                        \
         }                                                                   \
     } while (0)
@@ -451,9 +451,9 @@ public:
 // --- 2. Stream-style logging ---
 
 #define LOG_STREAM(level) \
-    ::nexusflow::log::detail::StreamLogger(::nexusflow::log::Level::level, FILENAME_, __LINE__, __FUNCTION__)
+    ::csflow::log::detail::StreamLogger(::csflow::log::Level::level, FILENAME_, __LINE__, __FUNCTION__)
 #define LOG_STREAM_IF(level, condition) \
-    if (condition) LOG_STREAM(level) else ::nexusflow::log::detail::NullStream()
+    if (condition) LOG_STREAM(level) else ::csflow::log::detail::NullStream()
 #define LOG_STREAM_EVERY_N(level, n)                                         \
     (((n) > 0 &&                                                             \
       [] {                                                                   \
@@ -461,7 +461,7 @@ public:
           return counter.fetch_add(1, std::memory_order_relaxed) % (n) == 0; \
       }())                                                                   \
          ? LOG_STREAM(level)                                                 \
-         : ::nexusflow::log::detail::NullStream())
+         : ::csflow::log::detail::NullStream())
 
 // --- 3. Simplified level-only macros ---
 
@@ -477,8 +477,8 @@ public:
 #ifdef NDEBUG
 #define DLOG(level, ...) (void)0
 #define DLOG_IF(level, ...) (void)0
-#define DLOG_STREAM(level) ::nexusflow::log::detail::NullStream()
-#define DLOG_STREAM_IF(level, condition) ::nexusflow::log::detail::NullStream()
+#define DLOG_STREAM(level) ::csflow::log::detail::NullStream()
+#define DLOG_STREAM_IF(level, condition) ::csflow::log::detail::NullStream()
 #else
 #define DLOG(level, ...) LOG(level, __VA_ARGS__)
 #define DLOG_IF(level, condition, ...) LOG_IF(level, condition, __VA_ARGS__)
@@ -508,25 +508,25 @@ public:
     if (condition)                                                                                  \
         (void)0;                                                                                    \
     else                                                                                            \
-        ::nexusflow::log::detail::FatalStream(::nexusflow::log::Level::CRITICAL, FILENAME_, __LINE__, \
+        ::csflow::log::detail::FatalStream(::csflow::log::Level::CRITICAL, FILENAME_, __LINE__, \
                                               __FUNCTION__)                                         \
                 .stream()                                                                           \
             << "Check failed: " #condition ". "
 
 //--------------------------------------------------------------------------------//
-// Backwards-compatible spelling: nexusflow::logger
+// Backwards-compatible spelling: csflow::logger
 //--------------------------------------------------------------------------------//
 
-namespace nexusflow {
+namespace csflow {
 namespace logger {
 
-using LogLevel = ::nexusflow::log::Level;
-using LoggerParam = ::nexusflow::log::LoggerParam;
+using LogLevel = ::csflow::log::Level;
+using LoggerParam = ::csflow::log::LoggerParam;
 
-using ::nexusflow::log::GetLogLevel;
-using ::nexusflow::log::InitializeGlobalLogger;
-using ::nexusflow::log::IsLevelEnabled;
-using ::nexusflow::log::SetLogLevel;
+using ::csflow::log::GetLogLevel;
+using ::csflow::log::InitializeGlobalLogger;
+using ::csflow::log::IsLevelEnabled;
+using ::csflow::log::SetLogLevel;
 
 }  // namespace logger
-}  // namespace nexusflow
+}  // namespace csflow

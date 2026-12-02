@@ -2,8 +2,8 @@
 
 #include "VideoReader.hpp"
 
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/MetricsCollector.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/MetricsCollector.hpp>
 
 #include <algorithm>
 #include <array>
@@ -144,7 +144,7 @@ std::vector<pose::HRNetPoseEstimatorInfer::PersonInput> MakeInputs(
 }
 
 void PrintPoseTimers() {
-    auto stats = nexusflow::profiling::MetricsCollector::Instance().Snapshot();
+    auto stats = csflow::profiling::MetricsCollector::Instance().Snapshot();
     std::sort(stats.begin(), stats.end(), [](const auto& lhs, const auto& rhs) {
         return lhs.name < rhs.name;
     });
@@ -176,7 +176,7 @@ bool RunBatch(const Options& options,
         }
     }
 
-    nexusflow::profiling::MetricsCollector::Instance().Reset();
+    csflow::profiling::MetricsCollector::Instance().Reset();
     results.clear();
     const auto started = std::chrono::steady_clock::now();
     for (int i = 0; i < options.iterations; ++i) {
@@ -213,7 +213,7 @@ int main(int argc, char** argv) {
     Options options;
     if (!ParseOptions(argc, argv, options)) return argc > 1 ? 1 : 0;
 
-    nexusflow::logger::InitializeGlobalLogger({nexusflow::logger::LogLevel::WARN});
+    csflow::logger::InitializeGlobalLogger({csflow::logger::LogLevel::WARN});
 
     aifootball::DecodedFrameView frame;
     if (!LoadFirstFrame(options.videoPath, frame)) return 2;

@@ -1,7 +1,7 @@
 #ifndef MY_MESSAGE_HPP
 #define MY_MESSAGE_HPP
 
-#include <nexusflow/Message.hpp>
+#include <csflow/Message.hpp>
 #include <memory>
 #include <sstream>
 #include <string>

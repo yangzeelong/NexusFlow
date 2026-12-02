@@ -1,7 +1,7 @@
 #pragma once
 
-#include "nexusflow/ErrorCode.hpp"
-#include <nexusflow/Nexusflow.hpp>
+#include "csflow/ErrorCode.hpp"
+#include <csflow/CSFlow.hpp>
 #include "common/MyMessage.hpp"
 #include "HRNetPoseEstimatorInfer.hpp"
 
@@ -10,10 +10,10 @@
 #include <string>
 #include <vector>
 
-namespace ns = nexusflow;
+namespace ns = csflow;
 
 /**
- * @brief HRNetPoseEstimator - Nexusflow Module wrapper for HRNet-W48-DARK pose.
+ * @brief HRNetPoseEstimator - CSFlow Module wrapper for HRNet-W48-DARK pose.
  *
  * Responsibilities:
  *   - Message routing (TrackedDetectionMessage in → PoseMessage out)
@@ -37,7 +37,7 @@ protected:
 private:
     struct PendingFrame {
         TrackedDetectionMessage message;
-        nexusflow::MessageMeta metadata;
+        csflow::MessageMeta metadata;
     };
 
     bool InferPersons(
@@ -53,4 +53,4 @@ private:
     std::size_t m_pendingPersons = 0;
 };
 
-NEXUSFLOW_REGISTER_MODULE(HRNetPoseEstimator);
+CSFLOW_REGISTER_MODULE(HRNetPoseEstimator);

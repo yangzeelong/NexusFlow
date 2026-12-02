@@ -1,10 +1,10 @@
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
-#include <nexusflow/Stats.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineBuilder.hpp>
+#include <csflow/PipelineContext.hpp>
+#include <csflow/Stats.hpp>
 
 #include "../../src/base/Define.hpp"
 
@@ -23,7 +23,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 constexpr int kEmitCount = 8;
 
@@ -266,7 +266,7 @@ TEST(PipelineDrainTest, StopDeliversTheOutputOfASourcesCurrentCall) {
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 // Strict-mode positive acceptance (fix-plan R3b test list): a small-capacity,
 // multi-stage chain with a slow sink must deliver every pushed sequence number

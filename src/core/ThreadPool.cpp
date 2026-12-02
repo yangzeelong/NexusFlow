@@ -9,7 +9,7 @@
 #include <immintrin.h>
 #endif
 
-namespace nexusflow {
+namespace csflow {
 namespace core {
 
 ThreadPool::ThreadPool(std::size_t threadCount, ThreadPoolMapping mapping)
@@ -206,4 +206,4 @@ void ThreadPool::Loop(std::size_t index) {
 }
 
 }  // namespace core
-}  // namespace nexusflow
+}  // namespace csflow

@@ -1,5 +1,5 @@
-#ifndef NEXUSFLOW_BENCHMARKS_PROCESS_CPU_TIME_HPP
-#define NEXUSFLOW_BENCHMARKS_PROCESS_CPU_TIME_HPP
+#ifndef CSFLOW_BENCHMARKS_PROCESS_CPU_TIME_HPP
+#define CSFLOW_BENCHMARKS_PROCESS_CPU_TIME_HPP
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -13,7 +13,7 @@
 #include <sys/resource.h>
 #endif
 
-namespace nexusflow_bench {
+namespace csflow_bench {
 
 /**
  * @brief CPU time consumed by this process so far, in seconds.
@@ -49,6 +49,6 @@ inline double ProcessCpuSeconds() {
 #endif
 }
 
-} // namespace nexusflow_bench
+} // namespace csflow_bench
 
-#endif // NEXUSFLOW_BENCHMARKS_PROCESS_CPU_TIME_HPP
+#endif // CSFLOW_BENCHMARKS_PROCESS_CPU_TIME_HPP

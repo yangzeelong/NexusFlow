@@ -4,7 +4,7 @@ Status: plan only. Nothing here has been measured yet; this directory is the
 home for the GPU benchmark, separate from `extensions/aifootball` (which is a
 real application, not a benchmark).
 
-Goal: compare the same GPU pipeline shapes on NexusFlow and DeepStream 7.1 —
+Goal: compare the same GPU pipeline shapes on CSFlow and DeepStream 7.1 —
 frames/s per GPU, CPU per frame, latency, and where each saturates.
 
 ## Presets
@@ -65,8 +65,8 @@ host, and record the level next to the numbers.
 | HRNet-W32 | 3 × 256 × 192 | 1 / 4 / 8 |
 
 The maximum covers the 8- and 16-stream tiers (DeepStream batches across
-streams, NexusFlow batches inside a stream); the optimum matches the
-single-stream batch. NMS stays out of the engine on the NexusFlow side;
+streams, CSFlow batches inside a stream); the optimum matches the
+single-stream batch. NMS stays out of the engine on the CSFlow side;
 DeepStream applies its own NMS in `nvinfer` with the same confidence and IoU.
 
 Engines are machine-specific: builder tactics depend on the GPU, so they are
@@ -78,7 +78,7 @@ ONNX run on ~100 frames — aifootball's RF-DETR fp16 build dropped a person at
 
 ## Executor mapping
 
-* NexusFlow: one pipeline per stream, batch 1 or 4 inside the stream, JSONL sink.
+* CSFlow: one pipeline per stream, batch 1 or 4 inside the stream, JSONL sink.
 * DeepStream: one pipeline, `nvstreammux` batches across streams (batch-size 16),
   `nvinfer` per stage, NvDCF for preset D.
 * Both sides use the same engines, confidence/IoU and ROI semantics. D is a
@@ -96,5 +96,5 @@ batched pipeline can starve one stream while the average looks fine).
   layout
 * measurement host needs CUDA Toolkit, TensorRT, FFmpeg, the engines, and a
   running Docker engine for the DeepStream 7.1 container
-* decide whether DeepStream runs in the container while NexusFlow runs on the
+* decide whether DeepStream runs in the container while CSFlow runs on the
   host, or both in containers with the same GPU access

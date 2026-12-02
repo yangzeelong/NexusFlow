@@ -1,6 +1,6 @@
 #include "Sink.hpp"
 
-#include <nexusflow/Logging.hpp>
+#include <csflow/Logging.hpp>
 
 namespace aifootball {
 
@@ -32,7 +32,7 @@ void Sink::Close() {
     m_condition.notify_all();
 }
 
-void Sink::Process(nexusflow::Message& inputMessage) {
+void Sink::Process(csflow::Message& inputMessage) {
     const auto* message = inputMessage.BorrowPtr<BallTrackMessage>();
     if (!message) {
         LOG_WARN("Sink: message is not BallTrackMessage, ignoring");

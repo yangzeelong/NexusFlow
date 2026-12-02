@@ -25,10 +25,10 @@
  * variable so multiple defers can coexist in one scope.
  */
 
-#ifndef NEXUSFLOW_COMMON_DEFER_HPP
-#define NEXUSFLOW_COMMON_DEFER_HPP
+#ifndef CSFLOW_COMMON_DEFER_HPP
+#define CSFLOW_COMMON_DEFER_HPP
 
-namespace nexusflow {
+namespace csflow {
 namespace detail {
 
 struct DeferDummy {};
@@ -45,10 +45,10 @@ Deferrer<F> operator*(DeferDummy, F f) {
 }
 
 } // namespace detail
-} // namespace nexusflow
+} // namespace csflow
 
-#define NEXUSFLOW_DEFER_(LINE) nexusflow_defer_##LINE
-#define NEXUSFLOW_DEFER(LINE)  NEXUSFLOW_DEFER_(LINE)
+#define CSFLOW_DEFER_(LINE) csflow_defer_##LINE
+#define CSFLOW_DEFER(LINE)  CSFLOW_DEFER_(LINE)
 
 /**
  * @brief Go-style defer. Captures by reference [&] by default.
@@ -57,6 +57,6 @@ Deferrer<F> operator*(DeferDummy, F f) {
  *   defer { cleanup(); };
  *   defer { LOG_INFO("leaving scope"); };
  */
-#define defer auto NEXUSFLOW_DEFER(__LINE__) = ::nexusflow::detail::DeferDummy{} *[&]()
+#define defer auto CSFLOW_DEFER(__LINE__) = ::csflow::detail::DeferDummy{} *[&]()
 
-#endif // NEXUSFLOW_COMMON_DEFER_HPP
+#endif // CSFLOW_COMMON_DEFER_HPP

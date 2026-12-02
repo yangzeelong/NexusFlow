@@ -1,12 +1,12 @@
 # =============================================================================
-# Nexusflow extension: AI-Football
+# CSFlow extension: AI-Football
 #
 # Ships the AI-Football algorithm SDK (RF-DETR detector, ByteTracker, HRNet
 # pose, keypoint smoother, football tracker), the offline demo app and the
 # touch-eval tooling. Everything AI-Football specific lives in this directory;
 # the framework only knows about extensions/<name>.
 #
-# Enable with: -DNEXUSFLOW_EXTENSIONS=aifootball
+# Enable with: -DCSFLOW_EXTENSIONS=aifootball
 #
 # Optional dependency roots (auto-detect by default):
 #   -DAIFOOTBALL_CUDA_ROOT=/path/to/cuda
@@ -14,10 +14,10 @@
 #   -DAIFOOTBALL_FFMPEG_ROOT=/path/to/ffmpeg
 # =============================================================================
 
-if(NOT TARGET nexusflow)
+if(NOT TARGET csflow)
     message(FATAL_ERROR
-        "The AI-Football extension must be configured as part of a Nexusflow "
-        "build: pass -DNEXUSFLOW_EXTENSIONS=aifootball.")
+        "The AI-Football extension must be configured as part of a CSFlow "
+        "build: pass -DCSFLOW_EXTENSIONS=aifootball.")
 endif()
 
 # --- Options ----------------------------------------------------------------
@@ -111,7 +111,7 @@ if(AIFOOTBALL_CUDA_AVAILABLE AND AIFOOTBALL_TRT_FOUND)
 endif()
 
 add_library(aifootball_sdk STATIC ${AIFOOTBALL_SDK_SOURCES})
-add_library(Nexusflow::aifootball_sdk ALIAS aifootball_sdk)
+add_library(CSFlow::aifootball_sdk ALIAS aifootball_sdk)
 
 target_include_directories(aifootball_sdk
     PUBLIC
@@ -134,7 +134,7 @@ target_compile_definitions(aifootball_sdk PRIVATE
     $<$<BOOL:${AIFOOTBALL_CUDA_AVAILABLE}>:WITH_CUDA>
     $<$<BOOL:${AIFOOTBALL_TRT_FOUND}>:$<$<BOOL:${AIFOOTBALL_CUDA_AVAILABLE}>:WITH_CUDA_KERNELS>>)
 
-target_link_libraries(aifootball_sdk PUBLIC nexusflow)
+target_link_libraries(aifootball_sdk PUBLIC csflow)
 if(AIFOOTBALL_CUDA_LIBRARIES)
     target_link_libraries(aifootball_sdk PUBLIC ${AIFOOTBALL_CUDA_LIBRARIES})
 endif()

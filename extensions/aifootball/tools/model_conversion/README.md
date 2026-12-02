@@ -244,7 +244,7 @@ Set `RFDetrDetector.maxBatchSize` and `HRNetPoseEstimator.maxBatch` to values
 the engine profile can serve. A dynamic engine reports no static batch, so the
 modules do not clamp `maxBatch` to the profile maximum on their own.
 
-From the Nexusflow repository root, build and run the complete pipeline:
+From the CSFlow repository root, build and run the complete pipeline:
 
 ```bash
 cmake --build build --parallel 4

@@ -1,13 +1,15 @@
 # Changelog
 
-本文件记录 NexusFlow 的对外变更。格式参考
+本文件记录 CSFlow 的对外变更。格式参考
 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循
 [Semantic Versioning](https://semver.org/)。v1.0.0 起，公开头文件
-(`include/nexusflow/`) 中的 API 按 semver 承诺。
+(`include/csflow/`) 中的 API 按 semver 承诺。历史版本（2.0.0 之前）的条目保留
+当时的名称 NexusFlow 与 `include/nexusflow/`，用于准确描述已发布的旧版本。
 
 ## [2.0.0] - 2026-12-02
 
 2.0.0 收敛执行契约与停机语义：一条消息一次 `Process`，模块获得可冲刷、可清理的停止钩子。
+同一版本还完成了项目品牌迁移：正式名称由 NexusFlow 变更为 **CSFlow**。
 
 ### Removed
 
@@ -47,6 +49,14 @@
 
 ### Changed
 
+- **breaking（品牌迁移）**：项目正式名称由 NexusFlow 变更为 **CSFlow**。
+  公开命名空间 `nexusflow` → `csflow`；公开头文件目录 `include/nexusflow/` →
+  `include/csflow/`，umbrella header 改为 `<csflow/CSFlow.hpp>`；宏前缀
+  `NEXUSFLOW_` → `CSFLOW_`（含 `CSFLOW_REGISTER_MODULE`）；CMake 项目/包名
+  `CSFlow`，扩展开关 `CSFLOW_EXTENSIONS`；安装后 `find_package(CSFlow CONFIG)`，
+  导出目标 `CSFlow::CSFlow` 与 `CSFlow::CSFlowCommon`；测试可执行文件
+  `csflow_tests`。2.0.0 是有意的破坏性迁移，不提供 `nexusflow/` 兼容头文件。
+  历史 tag/Release 与旧版本文档不改写。
 - **breaking**：框架里“汇合”这套概念统一改名为 join，与公开头文件注释和示例目录一致：
   `Worker::RunJoin()`、`Worker::HasJoinInputs()`、`ModuleSnapshot::joinExpiredTotal`、
   `Worker::AddJoinExpired()`、`Worker::m_joinTimeout`；旧名 `fusion*` 全部移除。

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "nexusflow/ErrorCode.hpp"
-#include <nexusflow/Nexusflow.hpp>
+#include "csflow/ErrorCode.hpp"
+#include <csflow/CSFlow.hpp>
 #include "common/MyMessage.hpp"
 #include "RFDetrDetectorInfer.hpp"
 
@@ -12,10 +12,10 @@
 #include <string>
 #include <vector>
 
-namespace ns = nexusflow;
+namespace ns = csflow;
 
 /**
- * @brief RFDetrDetector - Nexusflow Module wrapper for RF-DETR inference.
+ * @brief RFDetrDetector - CSFlow Module wrapper for RF-DETR inference.
  *
  * Responsibilities:
  *   - Message routing (FrameMessage in → DetectionMessage out)
@@ -67,4 +67,4 @@ private:
     int m_framesSinceFlush = 0;
 };
 
-NEXUSFLOW_REGISTER_MODULE(RFDetrDetector);
+CSFLOW_REGISTER_MODULE(RFDetrDetector);

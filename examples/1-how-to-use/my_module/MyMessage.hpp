@@ -1,7 +1,7 @@
 #ifndef MY_MESSAGE_HPP
 #define MY_MESSAGE_HPP
 
-#include <nexusflow/Message.hpp>
+#include <csflow/Message.hpp>
 
 // SeqMessage 有值(m_dataVec)以及资源(m_mutex)
 struct SeqMessage {

@@ -3,7 +3,7 @@
 // chain, the same sink-side latency histogram.
 //
 // Mapping: ff_pipeline runs one thread per stage, so the graph has the shape of
-// raw and NexusFlow's default setting (source + `--stages` + sink = 6 threads at
+// raw and CSFlow's default setting (source + `--stages` + sink = 6 threads at
 // the default four stages); `--workers` is ignored (there is no pool to size).
 //
 // Capacity: FastFlow leaves its inter-stage queues *unbounded* by default
@@ -109,7 +109,7 @@ int main(int argc, char** argv)
     const cmp::Options opt = cmp::ParseOptions(argc, argv);
     if (opt.branches > 0)
     {
-        std::fprintf(stderr, "fastflow: --branches is not supported (ff_pipeline is a linear chain); use raw/nexusflow\n");
+        std::fprintf(stderr, "fastflow: --branches is not supported (ff_pipeline is a linear chain); use raw/csflow\n");
         return 2;
     }
     if (opt.cpus > 0)

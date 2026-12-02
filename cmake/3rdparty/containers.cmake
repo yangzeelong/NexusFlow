@@ -4,11 +4,11 @@
 # The project's own CMake is run so its per-component targets exist; the harness
 # links `Containers::cli` (the narrow target for `containers/cli/*.hpp`).
 #
-# Two of its options are unprefixed and would otherwise read NexusFlow's cache
+# Two of its options are unprefixed and would otherwise read CSFlow's cache
 # values: with WITH_TESTING/WITH_BENCHMARK ON it would add its own tests and
 # benchmarks and pull googletest/googlebenchmark a second time. They are shadowed
 # with normal variables for the duration of the call (CMP0077 makes option()
-# honour them) and removed right after, so NexusFlow's own values are untouched.
+# honour them) and removed right after, so CSFlow's own values are untouched.
 include(FetchContent)
 
 FetchContent_Declare(

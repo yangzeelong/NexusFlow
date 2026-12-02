@@ -1,11 +1,11 @@
-#ifndef NEXUSFLOW_BENCHMARKS_RAW_PIPELINE_HPP
-#define NEXUSFLOW_BENCHMARKS_RAW_PIPELINE_HPP
+#ifndef CSFLOW_BENCHMARKS_RAW_PIPELINE_HPP
+#define CSFLOW_BENCHMARKS_RAW_PIPELINE_HPP
 
 #include "BenchmarkNodes.hpp"
 #include "BenchmarkTopology.hpp"
 #include "LatencyHistogram.hpp"
 
-#include <nexusflow/common/SpscQueue.hpp>
+#include <csflow/common/SpscQueue.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-namespace nexusflow_bench {
+namespace csflow_bench {
 
 /// Counters a raw run exposes after Stop(), shaped like the framework's edges.
 struct RawCounters {
@@ -107,7 +107,7 @@ struct RawBoxedFactory {
 };
 
 /**
- * @brief Raw message that is the framework's own `nexusflow::Message`.
+ * @brief Raw message that is the framework's own `csflow::Message`.
  *
  * The framework's edge queue is `SpscQueue<Message>`, so this factory keeps both
  * the queue and the message layer identical and leaves only Module / Worker /
@@ -116,7 +116,7 @@ struct RawBoxedFactory {
  * erasure, COW) and "the dispatch around it".
  */
 struct RawMessageFactory {
-    using Message = nexusflow::Message;
+    using Message = csflow::Message;
 
     RawMessageFactory(PayloadSpec spec, bool freshPerMessage, bool measureLatency = true)
         : m_spec(spec), m_fresh(freshPerMessage), m_measure(measureLatency) {}
@@ -136,7 +136,7 @@ struct RawMessageFactory {
                 payload.frame = m_sharedFrame;
             }
         }
-        return nexusflow::MakeMessage(payload);
+        return csflow::MakeMessage(payload);
     }
 
     static Clock::time_point CreatedAt(const Message& message) {
@@ -179,8 +179,8 @@ public:
         const std::size_t edges = m_stages - 1;
         m_edges.reserve(edges);
         for (std::size_t i = 0; i < edges; ++i) {
-            m_edges.push_back(std::unique_ptr<nexusflow::SpscQueue<Message>>(
-                new nexusflow::SpscQueue<Message>(static_cast<int>(capacity))));
+            m_edges.push_back(std::unique_ptr<csflow::SpscQueue<Message>>(
+                new csflow::SpscQueue<Message>(static_cast<int>(capacity))));
         }
         m_pushed.assign(edges, 0);
         m_popped.assign(edges, 0);
@@ -284,7 +284,7 @@ private:
     bool m_measure = true;
     Factory m_factory;
     std::atomic<bool> m_stop{false};
-    std::vector<std::unique_ptr<nexusflow::SpscQueue<Message>>> m_edges;
+    std::vector<std::unique_ptr<csflow::SpscQueue<Message>>> m_edges;
     std::vector<std::thread> m_threads;
     /// One writer per entry (edge i is written by stage i and read by stage i+1),
     /// which is why plain integers are enough: they are only read after Stop().
@@ -294,6 +294,6 @@ private:
     std::uint64_t m_delivered = 0;
 };
 
-} // namespace nexusflow_bench
+} // namespace csflow_bench
 
-#endif // NEXUSFLOW_BENCHMARKS_RAW_PIPELINE_HPP
+#endif // CSFLOW_BENCHMARKS_RAW_PIPELINE_HPP

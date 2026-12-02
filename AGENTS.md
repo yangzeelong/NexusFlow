@@ -1,4 +1,4 @@
-# AGENTS.md — NexusFlow 框架开发规则
+# AGENTS.md — CSFlow 框架开发规则
 
 面向**在本仓库工作的 agent**。人类向总览见 `README.md`。本文件只写框架本体的
 规则；扩展专属规程在 `extensions/<name>/AGENTS.md`（AI-Football 见
@@ -8,24 +8,24 @@
 
 ## 1. 这是什么项目
 
-**NexusFlow**：C++14 的数据流/DAG 流水线框架——`include/nexusflow/` + `src/`。
+**CSFlow**：C++14 的数据流/DAG 流水线框架——`include/csflow/` + `src/`。
 核心概念：`Message`（Copy-On-Write）、`Module`（每个模块一个工作线程）、
 `Pipeline`（YAML 声明式建图 / `PipelineBuilder` 编程式建图）、`Dispatcher`
 （每个订阅者各拿一份 Message 拷贝；Message 拷贝只是 shared_ptr 引用计数）、
-`MetricsCollector`（命名空间 `nexusflow::profiling`，单轴计时 + p95 滑窗）。
+`MetricsCollector`（命名空间 `csflow::profiling`，单轴计时 + p95 滑窗）。
 
 可选功能（AI-Football 算法流水线等）放在 `extensions/<name>/`，通过
-`-DNEXUSFLOW_EXTENSIONS=<name>` 启用。**框架核心不得依赖任何扩展**：核心
+`-DCSFLOW_EXTENSIONS=<name>` 启用。**框架核心不得依赖任何扩展**：核心
 CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体扩展名。
 
 | 路径 | 作用 |
 | --- | --- |
-| `include/nexusflow/` | 公开头文件（Message/Module/Pipeline/PipelineBuilder/ModuleFactory/MetricsCollector/Logging…） |
+| `include/csflow/` | 公开头文件（Message/Module/Pipeline/PipelineBuilder/ModuleFactory/MetricsCollector/Logging…） |
 | `src/` | 框架实现：`base/`（Graph、队列）、`core/`（Worker）、`module/`（ModuleActor）、`dispatcher/`、`pipeline/impl/`、`common/`（MetricsCollector、Logging 实现） |
-| `include/nexusflow/common/` | 公开的 header-only 容器/工具：`Any`、`ConcurrentQueue`、`Optional`、`ViewPtr`（`Nexusflow::nexusflow_common` INTERFACE target） |
-| `tests/test/` | gtest 用例（`nexusflow_tests`，当前 237 个，见 §3）；**全部用例都在这一层**，没有第二处 test 目录 |
+| `include/csflow/common/` | 公开的 header-only 容器/工具：`Any`、`ConcurrentQueue`、`Optional`、`ViewPtr`（`CSFlow::CSFlowCommon` INTERFACE target） |
+| `tests/test/` | gtest 用例（`csflow_tests`，当前 237 个，见 §3）；**全部用例都在这一层**，没有第二处 test 目录 |
 | `examples/` | 3 个纯框架示例：`1-how-to-use`、`2-linear-vision-pipline`、`3-joined-vision-pipline` |
-| `benchmarks/` | 两个基准目标：Google Benchmark 用例（`nexusflow_benchmarks`）与端到端吞吐（`pipeline_benchmark`，`--capacity`）；**全部基准源码都在这一层**；测量规则见 [`benchmarks/README.md` 的「测量协议」节](benchmarks/README.md#测量协议) |
+| `benchmarks/` | 两个基准目标：Google Benchmark 用例（`csflow_benchmarks`）与端到端吞吐（`pipeline_benchmark`，`--capacity`）；**全部基准源码都在这一层**；测量规则见 [`benchmarks/README.md` 的「测量协议」节](benchmarks/README.md#测量协议) |
 | `cmake/` | `include.cmake`（第三方依赖 include）、`Summary.cmake`、`3rdparty/*.cmake`（FetchContent 定义） |
 | `extensions/` | 可选扩展；机制与新增扩展见 [`extensions/README.md`](extensions/README.md) |
 | `tools/` | 仓库级脚本（`clang-format-all.sh`） |
@@ -34,20 +34,20 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 
 | 想改的东西 | 文件 |
 | --- | --- |
-| 消息容器 / COW | `include/nexusflow/Message.hpp` |
-| 模块基类（`Process` 单消息单输出 / 广播发送；`OnStop`/`OnError`/`OnDropped` 生命周期钩子；逐跳计时链默认关闭，用 `PipelineContext::EnableModuleTimings()` 打开） | `include/nexusflow/Module.hpp`、`include/nexusflow/ModuleTypes.hpp` |
-| 流水线对外 API | `include/nexusflow/Pipeline.hpp`、`include/nexusflow/PipelineBuilder.hpp` |
+| 消息容器 / COW | `include/csflow/Message.hpp` |
+| 模块基类（`Process` 单消息单输出 / 广播发送；`OnStop`/`OnError`/`OnDropped` 生命周期钩子；逐跳计时链默认关闭，用 `PipelineContext::EnableModuleTimings()` 打开） | `include/csflow/Module.hpp`、`include/csflow/ModuleTypes.hpp` |
+| 流水线对外 API | `include/csflow/Pipeline.hpp`、`include/csflow/PipelineBuilder.hpp` |
 | 交付参数（容量 / 队列满策略） | `PipelineBuilder::Build(capacity)` 或 YAML `graph.messageQueueCapacity`；`PipelineContext::WithQueueFullPolicy`；YAML `graph.queueFullPolicy` |
 | 流水线实现 / 模块线程编排 | `src/pipeline/impl/PipelineImpl.hpp`、`src/module/ModuleActor.hpp`、`src/core/Worker.hpp` |
 | 消息分发 | `src/dispatcher/Dispatcher.hpp` |
 | YAML → DAG、拓扑排序 | `src/base/Graph.hpp`、`src/base/GraphUtils.*` |
-| 模块注册 | `include/nexusflow/ModuleFactory.hpp` |
-| 计时器 / profile（`nexusflow::profiling`，p95、单轴） | `include/nexusflow/MetricsCollector.hpp`、`src/common/MetricsCollector.cpp` |
-| 运行期快照（边/模块计数、`ToString()`） | `include/nexusflow/Stats.hpp`、`src/common/Stats.cpp` |
+| 模块注册 | `include/csflow/ModuleFactory.hpp` |
+| 计时器 / profile（`csflow::profiling`，p95、单轴） | `include/csflow/MetricsCollector.hpp`、`src/common/MetricsCollector.cpp` |
+| 运行期快照（边/模块计数、`ToString()`） | `include/csflow/Stats.hpp`、`src/common/Stats.cpp` |
 | 计数器/快照的命名与并发规则 | 本文件 §5 |
-| 容器/工具（Any、队列、Optional、ViewPtr、Timer） | `include/nexusflow/common/*.hpp` |
-| 日志 | `include/nexusflow/Logging.hpp`（公开门面：Level/LoggerParam/LogRecord/LogSink/SetSink，不 include spdlog）+ `src/common/Logging.cpp`（spdlog 后端） |
-| 每 pipeline 上下文（日志 sink / profiler / 自定义指标 / 停止令牌） | `include/nexusflow/PipelineContext.hpp`、`src/pipeline/PipelineContext.cpp` |
+| 容器/工具（Any、队列、Optional、ViewPtr、Timer） | `include/csflow/common/*.hpp` |
+| 日志 | `include/csflow/Logging.hpp`（公开门面：Level/LoggerParam/LogRecord/LogSink/SetSink，不 include spdlog）+ `src/common/Logging.cpp`（spdlog 后端） |
+| 每 pipeline 上下文（日志 sink / profiler / 自定义指标 / 停止令牌） | `include/csflow/PipelineContext.hpp`、`src/pipeline/PipelineContext.cpp` |
 | 单测 | `tests/test/*.cpp`（扁平一层，文件名以 `Test.cpp` 结尾就自动进构建） |
 
 ---
@@ -64,19 +64,19 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 16
 ```
 
-启用扩展：`cmake -S . -B build -DNEXUSFLOW_EXTENSIONS=aifootball`（详见
+启用扩展：`cmake -S . -B build -DCSFLOW_EXTENSIONS=aifootball`（详见
 `extensions/README.md`）。
 
-产物（Unix Makefiles）：库在 `build/src/libnexusflow.a`，测试在
-`build/tests/nexusflow_tests`，示例在 `build/examples/<name>/<exe>`。这份树没有设置
+产物（Unix Makefiles）：库在 `build/src/libcsflow.a`，测试在
+`build/tests/csflow_tests`，示例在 `build/examples/<name>/<exe>`。这份树没有设置
 任何 `*_OUTPUT_DIRECTORY`，所以是 CMake 的默认布局——**没有** `build/bin/` 或
 `build/lib/`。多配置生成器（Visual Studio）落在 `build/<subdir>/<Config>/`，
-例如 `build/src/Release/nexusflow.lib`。
+例如 `build/src/Release/csflow.lib`。
 
-安装/导出：`cmake --install build --prefix <dir>` 会装 `lib/libnexusflow.a`、
-`include/nexusflow/**`（含 `include/nexusflow/common/`）与
-`lib/cmake/Nexusflow/NexusflowConfig.cmake`（导出 `Nexusflow::nexusflow`、
-`Nexusflow::nexusflow_common`，下游 `find_package(Nexusflow CONFIG)`）。
+安装/导出：`cmake --install build --prefix <dir>` 会装 `lib/libcsflow.a`、
+`include/csflow/**`（含 `include/csflow/common/`）与
+`lib/cmake/CSFlow/CSFlowConfig.cmake`（导出 `CSFlow::CSFlow`、
+`CSFlow::CSFlowCommon`，下游 `find_package(CSFlow CONFIG)`）。
 同一次 install 也会把 `spdlog`、`yaml-cpp` 装进同一 prefix（嵌套 FetchContent 默认
 不装），因此导出的 target 能自解析依赖。
 
@@ -111,10 +111,10 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
       -DFETCHCONTENT_SOURCE_DIR_YAML=C:/Code/3rdparty/yaml-cpp-0.8.0 \
       -DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=C:/Code/3rdparty/googletest-1.15.2
 cmake --build build --config Release --parallel 16
-./build/tests/Release/nexusflow_tests.exe
+./build/tests/Release/csflow_tests.exe
 ```
 
-实测：`build/src/Release/nexusflow.lib` 编译通过，`nexusflow_tests` **237 tests
+实测：`build/src/Release/csflow.lib` 编译通过，`csflow_tests` **237 tests
 from 34 suites，PASSED 237**（MSVC 19.40）。
 
 ---
@@ -122,11 +122,11 @@ from 34 suites，PASSED 237**（MSVC 19.40）。
 ## 3. 测试
 
 ```bash
-./build/tests/nexusflow_tests   # Unix（Makefiles 默认布局）；Windows 见上（build/tests/Release/）
+./build/tests/csflow_tests   # Unix（Makefiles 默认布局）；Windows 见上（build/tests/Release/）
 ```
 
 - 当前 237 个用例（34 个 suite）：消息 9、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 5、日志 8、Config 3、MessageMeta 3、SpscQueue 19、SpscMessageStress 1、Timer 2、模块钩子 21、Pipeline 生命周期 6、Pipeline 严格生命周期 5、Pipeline 边模式 10、Pipeline 错误路径 15、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 9、Pipeline 上下文 12、Pipeline 排水 5、Pipeline 取消 7、Pipeline 停机计时 4、Pipeline 停止报告 3、Worker 行为 9、Worker 启动 3、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5。
-- 用例数随手改：`./build/tests/Release/nexusflow_tests.exe --gtest_list_tests` 数一遍，别照抄本节。
+- 用例数随手改：`./build/tests/Release/csflow_tests.exe --gtest_list_tests` 数一遍，别照抄本节。
 - 改框架（Message/Module/Pipeline/Dispatcher/Graph/Timer）**必须**跑；不要为了
   让测试通过而改测试语义。
 
@@ -134,11 +134,11 @@ from 34 suites，PASSED 237**（MSVC 19.40）。
 
 ## 4. 扩展
 
-- 启用：`-DNEXUSFLOW_EXTENSIONS=aifootball`（分号分隔多个）；未知名字在配置阶段
+- 启用：`-DCSFLOW_EXTENSIONS=aifootball`（分号分隔多个）；未知名字在配置阶段
   `FATAL_ERROR`。
 - 框架侧只做 `add_subdirectory("extensions/${ext}" "extensions/${ext}")`；扩展
   自己声明第三方依赖、自己的目标与 install 规则。
-- `-DNEXUSFLOW_EXTENSIONS` 为空时，删除整个 `extensions/` 目录不得影响框架构建。
+- `-DCSFLOW_EXTENSIONS` 为空时，删除整个 `extensions/` 目录不得影响框架构建。
 - 新增扩展的写法与验收标准见 [`extensions/README.md`](extensions/README.md)。
 
 ---
@@ -203,9 +203,9 @@ from 34 suites，PASSED 237**（MSVC 19.40）。
    留在工作区，并在汇报里说明未提交。
 2. **C++14**，不用 C++17+ 语法（结构化绑定、`if constexpr`、`std::optional`、
    `string_view`、inline 变量、if-init 等）。需要 optional 时用框架内的
-   `include/nexusflow/common/Optional.hpp`。
+   `include/csflow/common/Optional.hpp`。
 3. **构建目录固定为 `build`**；不要新建或沿用 `build-release` 等其他名字。
-4. 改完必须验证：构建退出码 0 + `nexusflow_tests` 全绿；**跑了就说跑了，没跑就
+4. 改完必须验证：构建退出码 0 + `csflow_tests` 全绿；**跑了就说跑了，没跑就
    明确说没跑**，不要含糊。
 5. **行尾**：提交前比对 `git diff --stat` 与 `git diff --stat --ignore-cr-at-eol`。
    本机 `git` 的 `core.autocrlf` 是 `true`（全局配置，不是仓库局部）。在 Windows

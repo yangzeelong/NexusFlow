@@ -1,9 +1,9 @@
 #include "Worker.hpp"
-#include "nexusflow/ErrorCode.hpp"
-#include "nexusflow/Message.hpp"
-#include "nexusflow/Logging.hpp"
-#include "nexusflow/PipelineContext.hpp"
-#include "nexusflow/MetricsCollector.hpp"
+#include "csflow/ErrorCode.hpp"
+#include "csflow/Message.hpp"
+#include "csflow/Logging.hpp"
+#include "csflow/PipelineContext.hpp"
+#include "csflow/MetricsCollector.hpp"
 #include <algorithm>
 #include <chrono>
 #include <memory>
@@ -11,7 +11,7 @@
 #include <thread>
 #include <unordered_map>
 
-namespace nexusflow { namespace core {
+namespace csflow { namespace core {
 
 /// Messages (or batches) one StepOnce() turn may move before it hands the
 /// slot back. Bounded so a busy module cannot starve its slot mates.
@@ -25,13 +25,13 @@ namespace {
 // scope holds no timer at all and touches nothing.
 class OptionalScopeTimer {
 public:
-    OptionalScopeTimer(bool enabled, ::nexusflow::profiling::MetricsCollector& registry,
-                       ::nexusflow::profiling::MetricsCollector::TimerHandle handle,
+    OptionalScopeTimer(bool enabled, ::csflow::profiling::MetricsCollector& registry,
+                       ::csflow::profiling::MetricsCollector::TimerHandle handle,
                        uint64_t windowMs, const char* file, int line)
         : m_registry(enabled ? &registry : nullptr), m_handle(handle) {
         if (m_registry != nullptr && m_handle != 0) {
             m_registry->StartAverage(
-                m_handle, ::nexusflow::profiling::TimerPrintPolicy::EveryMs(windowMs),
+                m_handle, ::csflow::profiling::TimerPrintPolicy::EveryMs(windowMs),
                 file, line);
         }
     }
@@ -46,8 +46,8 @@ public:
     OptionalScopeTimer& operator=(const OptionalScopeTimer&) = delete;
 
 private:
-    ::nexusflow::profiling::MetricsCollector* m_registry = nullptr;
-    ::nexusflow::profiling::MetricsCollector::TimerHandle m_handle = 0;
+    ::csflow::profiling::MetricsCollector* m_registry = nullptr;
+    ::csflow::profiling::MetricsCollector::TimerHandle m_handle = 0;
 };
 
 }  // namespace
@@ -71,7 +71,7 @@ Worker::Worker(const std::shared_ptr<Module>& modulePtr, const ViewPtr<Config>& 
 }
 
 profiling::MetricsCollector& Worker::Profiler() {
-    return m_context ? m_context->Profiler() : ::nexusflow::profiling::MetricsCollector::Instance();
+    return m_context ? m_context->Profiler() : ::csflow::profiling::MetricsCollector::Instance();
 }
 
 Worker::~Worker() {
@@ -220,7 +220,7 @@ void Worker::WorkLoop() {
     // Route this worker's records to the pipeline's sink when it installed one;
     // the thread-local override keeps the hot macro path free of plumbing.
     if (m_context && m_context->HasOwnSink()) {
-        ::nexusflow::log::detail::SetThreadSink(m_context->GetSink());
+        ::csflow::log::detail::SetThreadSink(m_context->GetSink());
     }
 
     bool isSourceModule = m_inputQueueMap.empty(); // Check if this is a source module.
@@ -303,7 +303,7 @@ void Worker::WorkLoop() {
 
                     if (m_profileTimers) {
                         Profiler().StartAverage(m_processTimer,
-                                                ::nexusflow::profiling::TimerPrintPolicy::EveryMs(5000),
+                                                ::csflow::profiling::TimerPrintPolicy::EveryMs(5000),
                                                 __FILE__, __LINE__);
                         Profiler().IncrementAverage(m_processTimer, 1);
                     }
@@ -335,7 +335,7 @@ void Worker::WorkLoop() {
     // outputs, so a tail message staged by OnStop(kNormal) still reaches a live edge.
     RunFinalCallback();
 
-    ::nexusflow::log::detail::ResetThreadSink();
+    ::csflow::log::detail::ResetThreadSink();
     // The loop is done writing, so a snapshot taken while we join still sees
     // every message this run recorded.
     PublishCounters();
@@ -780,4 +780,4 @@ bool Worker::PullMessage(Message& out, std::chrono::milliseconds timeout) {
     return false;
 }
 
-}} // namespace nexusflow::core
+}} // namespace csflow::core

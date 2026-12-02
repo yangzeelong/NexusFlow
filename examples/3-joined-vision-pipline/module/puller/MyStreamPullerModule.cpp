@@ -1,8 +1,8 @@
 
 #include "MyStreamPullerModule.hpp"
 #include "../MyMessage.hpp"
-#include <nexusflow/Logging.hpp>
-#include "nexusflow/Message.hpp"
+#include <csflow/Logging.hpp>
+#include "csflow/Message.hpp"
 #include <chrono>
 #include <thread>
 
@@ -30,7 +30,7 @@ MyStreamPullerModule::MyStreamPullerModule(const std::string& name) : Module(nam
 
 MyStreamPullerModule::~MyStreamPullerModule() { LOG_TRACE("MyStreamPullerModule destructor, name={}", GetModuleName()); }
 
-void MyStreamPullerModule::Process(nexusflow::Message& inputMessage) {
+void MyStreamPullerModule::Process(csflow::Message& inputMessage) {
     // no input message
     if (inputMessage.HasData()) {
         LOG_WARN("MyStreamPullerModule: inputMessage is not nullptr");
@@ -39,6 +39,6 @@ void MyStreamPullerModule::Process(nexusflow::Message& inputMessage) {
 
     constexpr uint32_t kFPS = 25;
     auto msg = CreateMessage(kFPS);
-    nexusflow::Message dispatchMsg(msg);
+    csflow::Message dispatchMsg(msg);
     Broadcast(dispatchMsg);
 }

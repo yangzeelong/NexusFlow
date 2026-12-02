@@ -1,10 +1,10 @@
 #include "ModuleActor.hpp"
-#include <nexusflow/PipelineContext.hpp>
-#include <nexusflow/QueueFullPolicy.hpp>
-#include "nexusflow/ErrorCode.hpp"
+#include <csflow/PipelineContext.hpp>
+#include <csflow/QueueFullPolicy.hpp>
+#include "csflow/ErrorCode.hpp"
 #include <memory>
 
-namespace nexusflow {
+namespace csflow {
 
 ModuleActor::ModuleActor(const std::shared_ptr<Module>& module, const Config& config,
                          const std::shared_ptr<PipelineContext>& context) {
@@ -134,4 +134,4 @@ ErrorCode ModuleActor::Stop() {
     return ErrorCode::SUCCESS;
 }
 
-} // namespace nexusflow
+} // namespace csflow

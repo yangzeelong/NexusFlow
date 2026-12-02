@@ -1,12 +1,12 @@
-#ifndef NEXUSFLOW_MODULE_HPP
-#define NEXUSFLOW_MODULE_HPP
+#ifndef CSFLOW_MODULE_HPP
+#define CSFLOW_MODULE_HPP
 
-#include <nexusflow/Config.hpp>
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/ModuleTypes.hpp>
-#include <nexusflow/TypeTraits.hpp>
-#include <nexusflow/common/Timer.hpp>
+#include <csflow/Config.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/ModuleTypes.hpp>
+#include <csflow/TypeTraits.hpp>
+#include <csflow/common/Timer.hpp>
 
 #include <memory>
 #include <map>
@@ -15,17 +15,17 @@
 
 // --- Forward Declarations ---
 // Forward-declare internal and framework classes to keep this header clean.
-namespace nexusflow { namespace dispatcher {
+namespace csflow { namespace dispatcher {
 class Dispatcher;
-}} // namespace nexusflow::dispatcher
+}} // namespace csflow::dispatcher
 
-namespace nexusflow {
+namespace csflow {
 class Pipeline;
 class PipelineContext;
 namespace core { class Worker; }
 }
 
-namespace nexusflow {
+namespace csflow {
 
 /**
  * @class Module
@@ -321,6 +321,6 @@ private:
     std::map<std::string, double> m_activeInputTimingMs;
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
-#endif // NEXUSFLOW_MODULE_HPP
+#endif // CSFLOW_MODULE_HPP

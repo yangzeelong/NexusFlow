@@ -1,7 +1,7 @@
-#ifndef NEXUSFLOW_MODULE_FACTORY_HPP
-#define NEXUSFLOW_MODULE_FACTORY_HPP
+#ifndef CSFLOW_MODULE_FACTORY_HPP
+#define CSFLOW_MODULE_FACTORY_HPP
 
-#include <nexusflow/Module.hpp>
+#include <csflow/Module.hpp>
 
 #include <functional>
 #include <memory>
@@ -9,7 +9,7 @@
 #include <type_traits>
 #include <unordered_map>
 
-namespace nexusflow {
+namespace csflow {
 
 /**
  * @class ModuleFactory
@@ -46,12 +46,12 @@ public:
      *
      * @example
      *   // In your application's setup code:
-     *   nexusflow::ModuleFactory::getInstance().Register<MySimpleModule>("MySimpleModule");
+     *   csflow::ModuleFactory::getInstance().Register<MySimpleModule>("MySimpleModule");
      */
     template <typename T>
     void Register(const std::string& className) {
         // Compile-time check to ensure T is derived from Module.
-        static_assert(std::is_base_of<Module, T>::value, "Registered type must be a descendant of nexusflow::Module.");
+        static_assert(std::is_base_of<Module, T>::value, "Registered type must be a descendant of csflow::Module.");
 
         // Compile-time check to ensure T has the required constructor T(std::string).
         static_assert(std::is_constructible<T, std::string>::value,
@@ -82,12 +82,12 @@ private:
     ModuleFactory() = default;
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
-#define NEXUSFLOW_REGISTER_MODULE(moduleClassName)                                           \
+#define CSFLOW_REGISTER_MODULE(moduleClassName)                                           \
     static bool registrar_##moduleClassName = []() {                                         \
-        nexusflow::ModuleFactory::GetInstance().Register<moduleClassName>(#moduleClassName); \
+        csflow::ModuleFactory::GetInstance().Register<moduleClassName>(#moduleClassName); \
         return true;                                                                         \
     }();
 
-#endif // NEXUSFLOW_MODULEFACTORY_HPP
+#endif // CSFLOW_MODULEFACTORY_HPP

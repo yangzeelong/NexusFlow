@@ -2,7 +2,7 @@
 
 #include "AppConfig.hpp"
 
-#include <nexusflow/Logging.hpp>
+#include <csflow/Logging.hpp>
 
 extern "C" {
 #include <libavcodec/avcodec.h>

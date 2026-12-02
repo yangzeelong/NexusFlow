@@ -2,7 +2,7 @@
 
 > 你写的代码，CPU 不是按字节执行的，而是按 64 字节一块一块搬的。理解这一点，很多「莫名其妙」的性能差异就解释得通了。
 >
-> 本文讲通用原理；NexusFlow 里一次真实的落地案例见 [六个微优化，空链吞吐 +32.6%](nexusflow-perf-six-optimizations.md)。
+> 本文讲通用原理；CSFlow 里一次真实的落地案例见 [六个微优化，空链吞吐 +32.6%](csflow-perf-six-optimizations.md)。
 
 ---
 
@@ -321,4 +321,4 @@ struct Point { int x; int y; };   // 8 B，1 行，没问题
 
 ---
 
-NexusFlow 里把这条原理落地的一次真实优化（`Message` 80 → 64 字节，空链吞吐 +12%），见 [六个微优化，空链吞吐 +32.6%](nexusflow-perf-six-optimizations.md)。
+CSFlow 里把这条原理落地的一次真实优化（`Message` 80 → 64 字节，空链吞吐 +12%），见 [六个微优化，空链吞吐 +32.6%](csflow-perf-six-optimizations.md)。

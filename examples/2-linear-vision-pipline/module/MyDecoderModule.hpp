@@ -1,20 +1,20 @@
 #pragma once
 
 
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
 
-class MyDecoderModule : public nexusflow::Module {
+class MyDecoderModule : public csflow::Module {
     
 
 public:
     MyDecoderModule(const std::string& name);
     ~MyDecoderModule() override;
 
-    nexusflow::ErrorCode Configure(const nexusflow::Config& config) override;
+    csflow::ErrorCode Configure(const csflow::Config& config) override;
 
 protected:
-    void Process(nexusflow::Message& inputMessage) override;
+    void Process(csflow::Message& inputMessage) override;
 
 private:
     uint32_t m_skipInterval = 1; // skip every n-th message

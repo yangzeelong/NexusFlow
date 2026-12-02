@@ -1,13 +1,17 @@
-# NexusFlow: A High-Performance, Modern C++ Dataflow Pipeline Framework
+# CSFlow: A High-Performance, Modern C++ Dataflow Pipeline Framework
 
 [![CI](https://github.com/yangzeelong/Nexusflow/actions/workflows/ci.yml/badge.svg)](https://github.com/yangzeelong/Nexusflow/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/yangzeelong/Nexusflow?sort=semver)](https://github.com/yangzeelong/Nexusflow/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![C++_Version](https://img.shields.io/badge/C++-14%2B-blue.svg)]()
 
-**NexusFlow** is a high-performance, highly-decoupled, and dynamically configurable dataflow pipeline framework designed for modern C++. It aims to help developers easily build complex, multi-stage data processing tasks, such as video analytics pipelines, real-time ETL, industrial sensor data processing, and more.
+**CSFlow** — *A High-Performance C++ Dataflow Framework*. It is a high-performance, highly-decoupled, and dynamically configurable dataflow pipeline framework designed for modern C++. It aims to help developers easily build complex, multi-stage data processing tasks, such as video analytics pipelines, real-time ETL, industrial sensor data processing, and more.
 
 The core idea of the framework is to decompose complex processing workflows into a series of independent **Modules**, which can then be connected like LEGO bricks into a powerful **Directed Acyclic Graph (DAG)** using simple configurations.
+
+> **2.0.0** is a breaking release: the project is now **CSFlow** (formerly NexusFlow).
+> The C++ namespace is `csflow`, public headers live under `include/csflow/`, and the
+> CMake package is `CSFlow`. See [Migrating from Nexusflow](#migrating-from-nexusflow).
 
 ## At a glance
 
@@ -18,7 +22,7 @@ The core idea of the framework is to decompose complex processing workflows into
 | `--topology linear --modules 4 --capacity 16 --pool-size 4`<br>(Windows, 300 s) | **3.00 M msg/s** — 105% of the `--pool-size 0` row above |
 | `--topology linear --modules 16 --capacity 8 --pool-size 4`<br>(Windows, 5 s × 3) | **1.41 M msg/s**, +44% after the Windows timer fix |
 | `--topology inject --modules 6 --capacity 64`<br>(WSL2, 5 s × 3, cycle cost) | **5,005 cycles/msg**, about 1,000 per hop |
-| `nexusflow_tests` | **232 tests / 34 suites**, Windows MSVC + Linux GCC |
+| `csflow_tests` | **237 tests / 34 suites**, Windows MSVC + Linux GCC |
 
 ### What those numbers mean
 
@@ -75,7 +79,7 @@ fixed thread so the single-writer counter contract still holds.
 # Linux / WSL2
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWITH_BENCHMARK=ON
 cmake --build build --parallel
-./build/tests/nexusflow_tests
+./build/tests/csflow_tests
 ./build/benchmarks/pipeline_benchmark --topology linear --modules 6 --capacity 16 --duration 10
 ```
 
@@ -83,7 +87,7 @@ cmake --build build --parallel
 # Windows (MSVC)
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DWITH_BENCHMARK=ON
 cmake --build build --config Release --parallel
-.\build\tests\Release\nexusflow_tests.exe
+.\build\tests\Release\csflow_tests.exe
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 6 --capacity 16 --duration 10
 ```
 
@@ -110,7 +114,7 @@ for the full tables.
 *   **Dynamic Configuration, Powerful & Flexible**: Use simple YAML files to define the entire pipeline topology, module types, and parameters. Reconfigure and refactor complex business flows without recompiling your code.
 *   **Automatic Concurrency, Simplified Development**: The framework automatically assigns dedicated threads to drive each module (or uses a defined strategy). You can focus on your business logic without manually managing complex thread synchronization and lifecycles.
 *   **Clean API, Easy to Use**: Provides two primary ways to construct a pipeline: a **programmatic approach (`PipelineBuilder`)** for rapid development and testing, and a **declarative approach (from YAML)** for production environments.
-*   **High-Performance & Modern C++**: Core components are designed for performance, leveraging modern C++ features. Its core data container, `nexusflow::Message`, uses **Copy-On-Write (COW)** semantics for extreme efficiency in broadcast scenarios.
+*   **High-Performance & Modern C++**: Core components are designed for performance, leveraging modern C++ features. Its core data container, `csflow::Message`, uses **Copy-On-Write (COW)** semantics for extreme efficiency in broadcast scenarios.
 
 ---
 
@@ -118,7 +122,7 @@ for the full tables.
 
 Optional functionality ships as extensions under `extensions/`. The framework
 core does not depend on any of them: an extension is built only when it is
-listed in `-DNEXUSFLOW_EXTENSIONS=<name>` (semicolon-separated for several).
+listed in `-DCSFLOW_EXTENSIONS=<name>` (semicolon-separated for several).
 
 | Extension | Description | Requirements |
 | --- | --- | --- |
@@ -135,7 +139,7 @@ The following example demonstrates how to build a pipeline with four modules: on
 
 ### Option 1: Declarative Build via YAML (Recommended)
 
-This is the most powerful and recommended way to use NexusFlow. It allows you to define your entire system through a configuration file, providing maximum flexibility.
+This is the most powerful and recommended way to use CSFlow. It allows you to define your entire system through a configuration file, providing maximum flexibility.
 
 #### 1. Create a Configuration File (`graph.yaml`)
 
@@ -172,12 +176,12 @@ graph:
 #### 2. Write the C++ Entry Point (`example.cpp`)
 
 ```cpp
-#include "nexusflow/Pipeline.hpp"
-#include "nexusflow/ModuleFactory.hpp"
+#include "csflow/Pipeline.hpp"
+#include "csflow/ModuleFactory.hpp"
 #include "my_module/MockInputModule.hpp"    // Include your custom module headers
 #include "my_module/MockProcessModule.hpp"
 #include "my_module/MockOutputModule.hpp"
-#include "nexusflow/Logging.hpp"               // Your logging utility
+#include "csflow/Logging.hpp"               // Your logging utility
 
 #include <iostream>
 #include <chrono>
@@ -185,13 +189,13 @@ graph:
 #include <stdexcept>
 #include <memory>
 
-using namespace nexusflow;
+using namespace csflow;
 
 // Register all custom modules with the factory at application startup.
 void registerAllModules() {
-    NEXUSFLOW_REGISTER_MODULE(MockInputModule);
-    NEXUSFLOW_REGISTER_MODULE(MockProcessModule);
-    NEXUSFLOW_REGISTER_MODULE(MockOutputModule);
+    CSFLOW_REGISTER_MODULE(MockInputModule);
+    CSFLOW_REGISTER_MODULE(MockProcessModule);
+    CSFLOW_REGISTER_MODULE(MockOutputModule);
 }
 
 // A helper function to encapsulate the pipeline execution and teardown logic.
@@ -242,8 +246,8 @@ int main(int argc, char* argv[]) {
 This approach is suitable for simple applications, unit tests, or scenarios where the topology needs to be generated dynamically in code.
 
 ```cpp
-#include "nexusflow/Pipeline.hpp"
-#include "nexusflow/PipelineBuilder.hpp"
+#include "csflow/Pipeline.hpp"
+#include "csflow/PipelineBuilder.hpp"
 // ... other necessary headers ...
 
 void runWithBuilder() {
@@ -293,7 +297,7 @@ graph:
 Programmatically:
 
 ```cpp
-auto pipeline = nexusflow::PipelineBuilder()
+auto pipeline = csflow::PipelineBuilder()
     .AddModule(source)
     .AddModule(sink)
     .Connect("source", "sink")
@@ -306,7 +310,7 @@ auto pipeline = nexusflow::PipelineBuilder()
 stopping the pipeline:
 
 ```cpp
-const nexusflow::PipelineSnapshot snapshot = pipeline->GetSnapshot();
+const csflow::PipelineSnapshot snapshot = pipeline->GetSnapshot();
 
 for (const auto& edge : snapshot.edges) {
     // edge.from, edge.to, edge.capacity, edge.size, edge.maxSize,
@@ -391,17 +395,17 @@ data (a decoder, a socket, a test driver) the source can instead be *passive*: o
 `Pipeline::Push()` / `TryPush()` on the running pipeline.
 
 ```cpp
-class InletModule : public nexusflow::Module {
+class InletModule : public csflow::Module {
 public:
     InletModule() : Module("inlet") {}
     bool IsPassiveSource() const override { return true; }
-    void Process(nexusflow::Message&) override {}   // never produces on its own
+    void Process(csflow::Message&) override {}   // never produces on its own
 };
 
 // ... build the pipeline with InletModule connected downstream, then Init() and Start()
-nexusflow::Message msg = nexusflow::MakeMessage(frame, "inlet");  // payload is a shared_ptr
+csflow::Message msg = csflow::MakeMessage(frame, "inlet");  // payload is a shared_ptr
 const auto result = pipeline->Push("inlet", msg);   // blocks while an output edge is full
-if (result != nexusflow::PushResult::kOk) {
+if (result != csflow::PushResult::kOk) {
     LOG_WARN("inlet push rejected: {}", static_cast<int>(result));
 }
 ```
@@ -443,7 +447,7 @@ Each pipeline owns one context object that its modules can reach through
 whole pipeline, instead of forcing them through process-wide singletons:
 
 ```cpp
-auto pipeline = nexusflow::Pipeline::CreateFromYaml("graph.yaml");
+auto pipeline = csflow::Pipeline::CreateFromYaml("graph.yaml");
 pipeline->Init();
 
 auto context = pipeline->GetContext();
@@ -469,7 +473,7 @@ const bool stopping = context->StopRequested();
   would be indistinguishable.
 - `RequestStop` is called by `Pipeline::Stop()` / `Pipeline::Cancel()` before the queues
   are shut down, so long-running modules can leave their loop cooperatively.
-- `Profiler()` returns a per-pipeline `nexusflow::profiling::MetricsCollector`, so two
+- `Profiler()` returns a per-pipeline `csflow::profiling::MetricsCollector`, so two
   pipelines that use identical module names no longer merge their timing samples.
 
 The context is created by `Pipeline::Impl` during `Init()`; modules that never call
@@ -477,11 +481,11 @@ The context is created by `Pipeline::Impl` during `Init()`; modules that never c
 
 ## Profiling a Module
 
-`nexusflow::profiling::MetricsCollector` collects timing samples. Inside a module,
+`csflow::profiling::MetricsCollector` collects timing samples. Inside a module,
 the `TIMER_START_*` macros time a scope and report on the policy they name:
 
 ```cpp
-#include "nexusflow/MetricsCollector.hpp"
+#include "csflow/MetricsCollector.hpp"
 
 {
     TIMER_START_AVERAGE_MS("detect.infer", 1000);   // report every second
@@ -490,7 +494,7 @@ the `TIMER_START_*` macros time a scope and report on the policy they name:
 }
 
 auto& collector = GetContext()->Profiler();        // per pipeline, not global
-nexusflow::profiling::MetricSamples samples;
+csflow::profiling::MetricSamples samples;
 if (collector.GetStats("detect.infer", samples)) {
     // samples.items, samples.sumMs, samples.AvgItemMs(), samples.p95Ms,
     // samples.p99Ms, samples.windowItems, samples.windowSpanMs,
@@ -518,9 +522,9 @@ const double wallS = std::chrono::duration<double>(
 const double itemsPerSecond = (itemsNow - itemsThen) / wallS;
 ```
 
-## Core Component: The `nexusflow::Message`
+## Core Component: The `csflow::Message`
 
-The `nexusflow::Message` is the universal, thread-safe data wrapper that flows through the pipeline. It is designed to be both highly performant and exceptionally safe.
+The `csflow::Message` is the universal, thread-safe data wrapper that flows through the pipeline. It is designed to be both highly performant and exceptionally safe.
 
 ### Design Philosophy
 
@@ -533,15 +537,15 @@ The `nexusflow::Message` is the universal, thread-safe data wrapper that flows t
 ### How to Use `Message`
 
 #### Creating a Message
-The recommended way is to use the `nexusflow::MakeMessage` factory function.
+The recommended way is to use the `csflow::MakeMessage` factory function.
 ```cpp
-#include "nexusflow/Message.hpp"
+#include "csflow/Message.hpp"
 
 // Create a message containing a string
-auto msg1 = nexusflow::MakeMessage(std::string("Hello, Pipeline!"));
+auto msg1 = csflow::MakeMessage(std::string("Hello, Pipeline!"));
 
 // Create a message containing a vector, specifying its source
-auto msg2 = nexusflow::MakeMessage(std::vector<int>{1, 2, 3}, "SensorModule");
+auto msg2 = csflow::MakeMessage(std::vector<int>{1, 2, 3}, "SensorModule");
 ```
 
 #### Immutable Access (Borrowing)
@@ -576,7 +580,7 @@ if (auto* vec_ptr = msg2.MutPtr<std::vector<int>>()) {
 
 ```cpp
 // 1. Create an original message (SharedCount: 1)
-auto original_msg = nexusflow::MakeMessage(std::vector<int>{10, 20, 30});
+auto original_msg = csflow::MakeMessage(std::vector<int>{10, 20, 30});
 
 // 2. Create a shared copy (SharedCount becomes 2)
 auto shared_copy = original_msg;
@@ -597,20 +601,20 @@ std::cout << shared_copy.Borrow<std::vector<int>>()[1];  // -> 99
 
 Creating a new module is a simple two-step process:
 
-#### 1. Inherit from `nexusflow::Module` and implement `Process`
+#### 1. Inherit from `csflow::Module` and implement `Process`
 
 ```cpp
 // modules/MultiplierModule.hpp
-#include "nexusflow/Module.hpp"
-#include "nexusflow/Message.hpp"
+#include "csflow/Module.hpp"
+#include "csflow/Message.hpp"
 
-class MultiplierModule : public nexusflow::Module {
+class MultiplierModule : public csflow::Module {
 public:
     // Every module must have a constructor that accepts a name.
-    explicit MultiplierModule(std::string name) : nexusflow::Module(std::move(name)) {}
+    explicit MultiplierModule(std::string name) : csflow::Module(std::move(name)) {}
 
     // Implement the core processing logic.
-    void Process(nexusflow::Message& msg) override {
+    void Process(csflow::Message& msg) override {
         // Use MutPtr for safe, mutable access.
         if (auto* data = msg.MutPtr<int>()) {
             // Multiply the received number by 2.
@@ -628,12 +632,12 @@ public:
 
 ```cpp
 // main.cpp
-#include "nexusflow/ModuleFactory.hpp"
+#include "csflow/ModuleFactory.hpp"
 #include "modules/MultiplierModule.hpp"
 
 void registerAllModules() {
     // Register the MultiplierModule with the factory.
-    NEXUSFLOW_REGISTER_MODULE(MultiplierModule);
+    CSFLOW_REGISTER_MODULE(MultiplierModule);
 }
 ```
 That's it! You can now use `class: "MultiplierModule"` in your `graph.yaml` file.
@@ -649,10 +653,10 @@ cmake --build build --parallel 16
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `WITH_TESTING` | `ON` | Build the GoogleTest suite (`nexusflow_tests`). |
+| `WITH_TESTING` | `ON` | Build the GoogleTest suite (`csflow_tests`). |
 | `WITH_EXAMPLES` | `ON` | Build the example pipelines under `examples/`. |
 | `WITH_BENCHMARK` | `ON` | Build the Google Benchmark targets under `benchmarks/`. |
-| `NEXUSFLOW_EXTENSIONS` | empty | Semicolon-separated extensions to build from `extensions/<name>` (see [Extensions](#extensions)). |
+| `CSFLOW_EXTENSIONS` | empty | Semicolon-separated extensions to build from `extensions/<name>` (see [Extensions](#extensions)). |
 
 Third-party dependencies (spdlog, yaml-cpp, jsoncpp, GoogleTest, Google
 Benchmark) are pulled in with CMake `FetchContent`. On an offline machine point
@@ -664,8 +668,8 @@ generators (Visual Studio) add a per-configuration directory such as
 `build/src/Release/`.
 
 ```bash
-./build/tests/nexusflow_tests                                      # unit tests
-./build/examples/1-how-to-use/nexusflow_how_to_use examples/1-how-to-use/config.yaml
+./build/tests/csflow_tests                                      # unit tests
+./build/examples/1-how-to-use/csflow_how_to_use examples/1-how-to-use/config.yaml
 ```
 
 ### Installing and Exporting the Package
@@ -676,12 +680,12 @@ cmake --install build --prefix <install-dir>
 
 The install rule publishes:
 
-- `lib/libnexusflow.a` (or the MSVC `.lib`) — the framework library;
-- `include/nexusflow/**` — public headers, including the header-only utilities in
-  `include/nexusflow/common/` (`Any`, `ConcurrentQueue`, `Optional`, `ViewPtr`);
-- `lib/cmake/Nexusflow/` — `NexusflowConfig.cmake`,
-  `NexusflowConfigVersion.cmake` and `nexusflowTargets.cmake` (namespace
-  `Nexusflow::`).
+- `lib/libcsflow.a` (or the MSVC `.lib`) — the framework library;
+- `include/csflow/**` — public headers, including the header-only utilities in
+  `include/csflow/common/` (`Any`, `ConcurrentQueue`, `Optional`, `ViewPtr`);
+- `lib/cmake/CSFlow/` — `CSFlowConfig.cmake`,
+  `CSFlowConfigVersion.cmake` and `CSFlowTargets.cmake` (namespace
+  `CSFlow::`).
 
 The bundled `spdlog` and `yaml-cpp` builds are installed into the same prefix, so
 the exported targets can resolve their dependencies without a second install.
@@ -689,15 +693,43 @@ the exported targets can resolve their dependencies without a second install.
 A downstream CMake project can then write:
 
 ```cmake
-find_package(Nexusflow CONFIG REQUIRED)
-target_link_libraries(my_app PRIVATE Nexusflow::nexusflow)
+find_package(CSFlow CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE CSFlow::CSFlow)
 ```
 
-`Nexusflow::nexusflow_common` is the header-only INTERFACE target for the
+`CSFlow::CSFlowCommon` is the header-only INTERFACE target for the
 containers and utilities and is exported as well. The exported targets link
 `spdlog::spdlog` and `yaml-cpp::yaml-cpp`, so a consumer must be able to resolve
-those targets; `nexusflowConfig.cmake` calls `find_dependency` when they are
+those targets; `CSFlowConfig.cmake` calls `find_dependency` when they are
 missing.
+
+## Migrating from Nexusflow
+
+2.0.0 renames the project from NexusFlow to **CSFlow**. The rename is deliberate
+and breaking; there is no `nexusflow/` compatibility header, so downstream code
+must update its includes and namespace:
+
+| Before | After |
+| --- | --- |
+| `namespace nexusflow` | `namespace csflow` |
+| `#include <nexusflow/Pipeline.hpp>` | `#include <csflow/Pipeline.hpp>` |
+| `#include <nexusflow/Nexusflow.hpp>` (umbrella) | `#include <csflow/CSFlow.hpp>` |
+| `NEXUSFLOW_REGISTER_MODULE(...)` | `CSFLOW_REGISTER_MODULE(...)` |
+| `-DNEXUSFLOW_EXTENSIONS=aifootball` | `-DCSFLOW_EXTENSIONS=aifootball` |
+| `find_package(Nexusflow CONFIG)` | `find_package(CSFlow CONFIG)` |
+| `Nexusflow::nexusflow` / `Nexusflow::nexusflow_common` | `CSFlow::CSFlow` / `CSFlow::CSFlowCommon` |
+| `build/tests/nexusflow_tests` | `build/tests/csflow_tests` |
+
+Historical tags, releases and changelog entries keep their original NexusFlow
+names; only the current API and usage have moved to CSFlow. The GitHub
+repository URL and CI badges still use the current `yangzeelong/Nexusflow` path
+until the repository owner renames it. Full per-release details are in the
+[2.0.0 release notes](docs/release-notes/2.0.0.md).
+
+The Python SDK is **not** part of 2.0.0: there are no Python bindings, wheels or
+PyPI releases in this version. The Python scripts under
+`extensions/aifootball/` are the extension's own evaluation tooling and are not a
+framework SDK.
 
 ## Contributing
 

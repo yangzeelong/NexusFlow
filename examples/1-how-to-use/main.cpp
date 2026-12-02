@@ -1,25 +1,25 @@
-#include <nexusflow/Logging.hpp>
+#include <csflow/Logging.hpp>
 #include "my_module/MockInputModule.hpp"
 #include "my_module/MockOutputModule.hpp"
 #include "my_module/MockProcessModule.hpp"
-#include "nexusflow/Module.hpp"
-#include "nexusflow/ModuleFactory.hpp"
+#include "csflow/Module.hpp"
+#include "csflow/ModuleFactory.hpp"
 #include <chrono>
 #include <iostream>
 
-#include <nexusflow/Nexusflow.hpp>
+#include <csflow/CSFlow.hpp>
 #include <thread>
 
-using namespace nexusflow;
+using namespace csflow;
 
 // --- Helper Functions ---
 
 void waitFor(const std::chrono::seconds& duration) { std::this_thread::sleep_for(duration); }
 
 void registerAllModules() {
-    NEXUSFLOW_REGISTER_MODULE(MockInputModule);
-    NEXUSFLOW_REGISTER_MODULE(MockProcessModule);
-    NEXUSFLOW_REGISTER_MODULE(MockOutputModule);
+    CSFLOW_REGISTER_MODULE(MockInputModule);
+    CSFLOW_REGISTER_MODULE(MockProcessModule);
+    CSFLOW_REGISTER_MODULE(MockOutputModule);
 }
 
 void executePipeline(Pipeline& pipeline) {

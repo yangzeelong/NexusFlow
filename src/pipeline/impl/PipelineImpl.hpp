@@ -1,20 +1,20 @@
-#ifndef NEXUSFLOW_PIPELINE_PIPELINEIMPL_HPP
-#define NEXUSFLOW_PIPELINE_PIPELINEIMPL_HPP
+#ifndef CSFLOW_PIPELINE_PIPELINEIMPL_HPP
+#define CSFLOW_PIPELINE_PIPELINEIMPL_HPP
 
 #include "base/Define.hpp"
 #include "base/Graph.hpp"
 #include "core/Worker.hpp"
 #include "dispatcher/Dispatcher.hpp"
 #include "module/ModuleActor.hpp"
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineContext.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineContext.hpp>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <string>
 #include <vector>
 
-namespace nexusflow {
+namespace csflow {
 
 // Forward declarations
 class Pipeline;
@@ -173,6 +173,6 @@ private:
     std::shared_ptr<ActorNode> GetOrCreateActorNode(const std::shared_ptr</*Graph::*/ Node>& node);
 };
 
-} // namespace nexusflow
+} // namespace csflow
 
-#endif // NEXUSFLOW_PIPELINE_PIPELINEIMPL_HPP
+#endif // CSFLOW_PIPELINE_PIPELINEIMPL_HPP

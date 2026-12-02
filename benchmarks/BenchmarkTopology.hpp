@@ -1,19 +1,19 @@
-#ifndef NEXUSFLOW_BENCHMARKS_BENCHMARK_TOPOLOGY_HPP
-#define NEXUSFLOW_BENCHMARKS_BENCHMARK_TOPOLOGY_HPP
+#ifndef CSFLOW_BENCHMARKS_BENCHMARK_TOPOLOGY_HPP
+#define CSFLOW_BENCHMARKS_BENCHMARK_TOPOLOGY_HPP
 
 #include "BenchmarkNodes.hpp"
 
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
+#include <csflow/Config.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineBuilder.hpp>
 
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
-namespace nexusflow_bench {
+namespace csflow_bench {
 
 /**
  * @brief The pipeline's real shape, as it will be built.
@@ -62,17 +62,17 @@ inline TopologyShape ShapeOf(bool linear, int modules, int branches) {
  * `PassiveSourceModule` for inject, so it is typed as the base interface.
  */
 struct BuiltTopology {
-    std::unique_ptr<nexusflow::Pipeline> pipeline;
-    std::shared_ptr<nexusflow::Module> source;
+    std::unique_ptr<csflow::Pipeline> pipeline;
+    std::shared_ptr<csflow::Module> source;
     std::shared_ptr<SinkModule> sink;
-    std::vector<std::shared_ptr<nexusflow::Module>> modules;
+    std::vector<std::shared_ptr<csflow::Module>> modules;
     TopologyShape shape;
 };
 
 /// A pass-through stage, unless a workload was requested for the intermediate
 /// stages. Keeping the zero-work node for `none` means the framework-only numbers
 /// stay comparable with the previous report.
-inline std::shared_ptr<nexusflow::Module> MakeStageModule(const std::string& name, const WorkloadSpec& workload) {
+inline std::shared_ptr<csflow::Module> MakeStageModule(const std::string& name, const WorkloadSpec& workload) {
     if (workload.empty()) {
         return std::make_shared<PassThroughModule>(name);
     }
@@ -100,7 +100,7 @@ inline BuiltTopology BuildLinear(const TopologyShape& shape, std::size_t capacit
     built.source = std::make_shared<SourceModule>("source", spec, freshPayload, measureLatency, pacing);
     built.sink = std::make_shared<SinkModule>("sink", measureLatency);
 
-    nexusflow::PipelineBuilder builder;
+    csflow::PipelineBuilder builder;
     builder.AddModule(built.source);
     built.modules.push_back(built.source);
 
@@ -150,7 +150,7 @@ inline BuiltTopology BuildDiamond(const TopologyShape& shape, std::size_t capaci
     built.source = std::make_shared<SourceModule>("source", spec, freshPayload, measureLatency, pacing);
     built.sink = std::make_shared<SinkModule>("sink", measureLatency);
 
-    nexusflow::PipelineBuilder builder;
+    csflow::PipelineBuilder builder;
     builder.AddModule(built.source);
     built.modules.push_back(built.source);
 
@@ -174,7 +174,7 @@ inline BuiltTopology BuildDiamond(const TopologyShape& shape, std::size_t capaci
     if (syncInputs) {
         // Only the sink may join: a branch has one input, so `syncInputs` there
         // would turn it into a join worker waiting for inputs that never come.
-        nexusflow::Config sinkConfig;
+        csflow::Config sinkConfig;
         sinkConfig.Add<bool>("syncInputs", true);
         builder.SetModuleConfig("sink", sinkConfig);
     }
@@ -202,7 +202,7 @@ inline BuiltTopology BuildInjection(int modules, std::size_t capacity, bool meas
     built.source = std::make_shared<PassiveSourceModule>("source");
     built.sink = std::make_shared<SinkModule>("sink", measureLatency);
 
-    nexusflow::PipelineBuilder builder;
+    csflow::PipelineBuilder builder;
     builder.AddModule(built.source);
     built.modules.push_back(built.source);
 
@@ -224,6 +224,6 @@ inline BuiltTopology BuildInjection(int modules, std::size_t capacity, bool meas
     return built;
 }
 
-} // namespace nexusflow_bench
+} // namespace csflow_bench
 
-#endif // NEXUSFLOW_BENCHMARKS_BENCHMARK_TOPOLOGY_HPP
+#endif // CSFLOW_BENCHMARKS_BENCHMARK_TOPOLOGY_HPP

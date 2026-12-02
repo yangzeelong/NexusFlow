@@ -1,10 +1,10 @@
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/ModuleFactory.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/ModuleFactory.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineBuilder.hpp>
+#include <csflow/PipelineContext.hpp>
 
 #include <gtest/gtest.h>
 
@@ -19,7 +19,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 constexpr int kRunMs = 60;
 
@@ -58,8 +58,8 @@ protected:
     }
 };
 
-NEXUSFLOW_REGISTER_MODULE(MetricsSourceModule);
-NEXUSFLOW_REGISTER_MODULE(MetricsSinkModule);
+CSFLOW_REGISTER_MODULE(MetricsSourceModule);
+CSFLOW_REGISTER_MODULE(MetricsSinkModule);
 
 // Throws on every invocation, to prove a failing Process is counted rather than
 // disappearing from the accounting.
@@ -71,7 +71,7 @@ protected:
     void Process(Message&) override { throw std::runtime_error("sink always throws"); }
 };
 
-NEXUSFLOW_REGISTER_MODULE(ThrowingSinkModule);
+CSFLOW_REGISTER_MODULE(ThrowingSinkModule);
 
 // Writes a temporary YAML config next to gtest's working directory and removes
 // it again, so the metrics test does not need a fixtures directory.
@@ -79,7 +79,7 @@ class TempYamlFile {
 public:
     explicit TempYamlFile(const std::string& content) {
         static int counter = 0;
-        m_path = "nexusflow_metrics_test_" + std::to_string(counter++) + ".yaml";
+        m_path = "csflow_metrics_test_" + std::to_string(counter++) + ".yaml";
         std::ofstream out(m_path);
         out << content;
     }
@@ -193,8 +193,8 @@ protected:
     }
 };
 
-NEXUSFLOW_REGISTER_MODULE(MetricsStreamSourceModule);
-NEXUSFLOW_REGISTER_MODULE(MetricsIdleSinkModule);
+CSFLOW_REGISTER_MODULE(MetricsStreamSourceModule);
+CSFLOW_REGISTER_MODULE(MetricsIdleSinkModule);
 
 TEST(PipelineMetricsTest, StopLeavesEveryEmittedMessageAccountedFor) {
     auto source = std::make_shared<MetricsStreamSourceModule>("stream-source");

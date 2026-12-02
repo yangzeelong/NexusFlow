@@ -1,5 +1,9 @@
 # 下个版本开工单
 
+> **2026-12-02 状态**：2.0.0 已以 **CSFlow** 名称发布（品牌由 NexusFlow 迁移为
+> CSFlow）。本文件保留 2.0.0 的原始开工单作为历史记录；下一版的工作项需要在本版
+> 发布后重新填写，不再沿用下面的 2.0 条目。
+>
 > **2026-11-29 更新**：本版目标调整为 **2.0.0 单消息执行契约**（见
 > [implementation-plan.md](tmp/plans/nexusflow/implementation-plan.md) §0）。下文“让批处理真的是
 > 批处理”“恢复框架攒批”的旧方向**已被取代**：框架不再攒批，一次 `Process()` 处理一条消息、
@@ -39,10 +43,10 @@
 **不定就别动 §3 的实现**（它们会改公开 API 或大面积重命名）。
 
 1. **Containers / `Result` 怎么接**
-   - (a) 源码内化：拷进 `include/nexusflow/`，零外部依赖，符合「核心不依赖扩展」。
+   - (a) 源码内化：拷进 `include/csflow/`，零外部依赖，符合「核心不依赖扩展」。
    - (b) FetchContent 引入：版本好升级，但离线构建要多传一个 `FETCHCONTENT_SOURCE_DIR_*`。
    - **注意**：`Init/Start/Stop/DeInit` 改返回 `Result` 是破坏性变更 → 走 major 版本，并同步改 `PipelineBuilder`、examples、扩展、全部用例。
-   - 现状不是"要不要返回错误"，而是"返回什么错误"：[`ErrorCode.hpp`](include/nexusflow/ErrorCode.hpp) 是 8 值裸 `enum`，[`Pipeline.hpp`](include/nexusflow/Pipeline.hpp) 的 `Init/Start/Stop/Cancel/DeInit` 已经返回它。
+   - 现状不是"要不要返回错误"，而是"返回什么错误"：[`ErrorCode.hpp`](include/csflow/ErrorCode.hpp) 是 8 值裸 `enum`，[`Pipeline.hpp`](include/csflow/Pipeline.hpp) 的 `Init/Start/Stop/Cancel/DeInit` 已经返回它。
 2. **边计数改名** `pushedTotal/poppedTotal` → `enqueuedTotal/dequeuedTotal`。实测面：**12 个文件 45 处**（含 4 个用例文件 26 处）。单独 PR，纯重命名，改完 `git grep` 必须为 0。
 3. **模块输出命名** `moduleNameA_OUTPUT_moduleNameB`（让边的身份自解释）。会影响 `queueNames` 拼装、`EdgeSnapshot::from/to`、若干测试断言。
 
@@ -115,7 +119,7 @@
 **P0：低速率/空闲路径的 15.6 ms 定时器地板**
 
 - 已证实：Windows 11 在进程运行数秒后不再兑现 `timeBeginPeriod` 对 `sleep_for`/短超时等待的精度。独立探针里 `Sleep(2ms)` 从 2.35 ms 变成 14.75–15.49 ms，而高精度 waitable timer 稳定 2.33–2.38 ms；`NtQueryTimerResolution` 一直报 current=1.0 ms，说明是调度合并，不是请求丢失。
-- 现状：只有 delay 工作负载改用高精度定时器绕开了；框架自身仍在用普通等待：`src/core/Worker.cpp:98` 的 `IdleAfterEmptyOutput`（source 空闲 `sleep_for(1ms)` / `waitForRoom(1ms)`）、`include/nexusflow/common/SpscQueue.hpp` 的 `kParkTimeoutMs = 5`、`Worker.hpp` 的 batch timeout 100 ms。
+- 现状：只有 delay 工作负载改用高精度定时器绕开了；框架自身仍在用普通等待：`src/core/Worker.cpp:98` 的 `IdleAfterEmptyOutput`（source 空闲 `sleep_for(1ms)` / `waitForRoom(1ms)`）、`include/csflow/common/SpscQueue.hpp` 的 `kParkTimeoutMs = 5`、`Worker.hpp` 的 batch timeout 100 ms。
 - 另一个未解释的跳变：16 模块 `stopMs` 15.6 ms，浅链只要 0.2–0.27 ms。
 - 要做：把所有 idle/超时等待换成高精度可等待定时器（Windows）或 `eventfd`（Linux），超时只做兜底、正常唤醒走事件；给 HARNESS 加**低速率阶梯**（10/100/1000 msg/s × 30 s），把 p99 与 15.6 ms 量化写进报告。
 - 验收：100 msg/s 持续 30 s，p99 < 2 ms；16 模块 `stopMs` ≤ 2 ms。

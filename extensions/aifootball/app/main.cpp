@@ -5,8 +5,8 @@
 #include "VideoRenderer.hpp"
 
 #include <aifootball/AIFootball.hpp>
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/MetricsCollector.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/MetricsCollector.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -63,7 +63,7 @@ RunOptions ReadOptions(const app::CommandParser& cli,
 }
 
 void PrintTimerSnapshot() {
-    auto stats = nexusflow::profiling::MetricsCollector::Instance().Snapshot();
+    auto stats = csflow::profiling::MetricsCollector::Instance().Snapshot();
     std::sort(stats.begin(), stats.end(), [](const auto& lhs, const auto& rhs) {
         return lhs.sumMs > rhs.sumMs;
     });
@@ -189,7 +189,7 @@ using ResultFuture = aifootball::ProcessFuture;
 bool HandleResult(aifootball::ProcessFutureResult value,
                   aifootball_app::JsonlWriter& writer,
                   aifootball_app::VideoRenderer& renderer) {
-    if (value.status != nexusflow::SUCCESS) {
+    if (value.status != csflow::SUCCESS) {
         LOG_ERROR("AI-Football SDK failed for frame {} with status {}",
                   value.result.frameId, value.status);
         return false;
@@ -267,7 +267,7 @@ bool ProcessVideo(const RunOptions& options, AppResources& resources,
             if (future.IsReady()) {
                 try {
                     auto value = future.Get();
-                    if (value.status != nexusflow::SUCCESS) {
+                    if (value.status != csflow::SUCCESS) {
                         LOG_ERROR("AI-Football SDK failed for frame {} with status {}",
                                   frame.frameId, value.status);
                         failed = true;
@@ -315,7 +315,7 @@ bool ProcessVideo(const RunOptions& options, AppResources& resources,
         LOG_ERROR("VideoReader failed while decoding '{}'", options.videoPath);
         return false;
     }
-    if (pipeline.Drain() != nexusflow::SUCCESS) {
+    if (pipeline.Drain() != csflow::SUCCESS) {
         LOG_ERROR("Failed to drain AI-Football SDK pipeline");
         return false;
     }
@@ -337,7 +337,7 @@ int RunApp(const RunOptions& options, const aifootball_app::AppConfig& config) {
         context.deviceId = options.deviceId;
 
         auto pipeline = aifootball::AIFootballPipeline::Create(context);
-        if (!pipeline || pipeline->Init() != nexusflow::SUCCESS) {
+        if (!pipeline || pipeline->Init() != csflow::SUCCESS) {
             LOG_ERROR("AI-Football SDK initialization failed");
             return 2;
         }
@@ -351,7 +351,7 @@ int RunApp(const RunOptions& options, const aifootball_app::AppConfig& config) {
             return 2;
         }
         const auto processingEnded = std::chrono::steady_clock::now();
-        if (pipeline->DeInit() != nexusflow::SUCCESS) {
+        if (pipeline->DeInit() != csflow::SUCCESS) {
             LOG_ERROR("Failed to deinitialize AI-Football SDK pipeline");
             return 2;
         }
@@ -398,12 +398,12 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    nexusflow::logger::LoggerParam logParams;
+    csflow::logger::LoggerParam logParams;
     logParams.logLevel = cli.IsFlagSet("verbose")
-        ? nexusflow::logger::LogLevel::DEBUG
-        : cli.IsFlagSet("quiet") ? nexusflow::logger::LogLevel::WARN
-                                  : nexusflow::logger::LogLevel::INFO;
-    nexusflow::logger::InitializeGlobalLogger(logParams);
+        ? csflow::logger::LogLevel::DEBUG
+        : cli.IsFlagSet("quiet") ? csflow::logger::LogLevel::WARN
+                                  : csflow::logger::LogLevel::INFO;
+    csflow::logger::InitializeGlobalLogger(logParams);
 
     try {
         // Parse the configuration once and share it with every consumer.

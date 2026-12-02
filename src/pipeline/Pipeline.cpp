@@ -2,30 +2,30 @@
 #include "base/Define.hpp"
 #include "base/Graph.hpp"
 #include "base/GraphUtils.hpp"
-#include <nexusflow/common/Timer.hpp>
-#include <nexusflow/common/ViewPtr.hpp>
+#include <csflow/common/Timer.hpp>
+#include <csflow/common/ViewPtr.hpp>
 #include "core/ThreadPool.hpp"
 #include "core/Worker.hpp"
 #include "dispatcher/Dispatcher.hpp"
-#include "nexusflow/Logging.hpp"
-#include <nexusflow/ModuleFactory.hpp>
+#include "csflow/Logging.hpp"
+#include <csflow/ModuleFactory.hpp>
 
 #include "impl/PipelineImpl.hpp"
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <chrono>
 #include <memory>
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/PipelineContext.hpp>
-#include <nexusflow/Pipeline.hpp>
+#include <csflow/ErrorCode.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/PipelineContext.hpp>
+#include <csflow/Pipeline.hpp>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
-namespace nexusflow {
+namespace csflow {
 
 namespace {
 
@@ -74,7 +74,7 @@ ModuleSnapshot TakeModuleSnapshot(const ModuleActor& actor) {
     return module;
 }
 
-// Milliseconds between two points of the stop are read through nexusflow::time;
+// Milliseconds between two points of the stop are read through csflow::time;
 // Stop() only ever feeds strictly increasing readings, so the result cannot be
 // negative.
 
@@ -829,4 +829,4 @@ std::shared_ptr<PipelineContext> Pipeline::GetContext() const {
     return m_pImpl->context;
 }
 
-}; // namespace nexusflow
+}; // namespace csflow

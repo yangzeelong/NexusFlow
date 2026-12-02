@@ -1,8 +1,8 @@
 #include "KeypointSmoother.hpp"
 #include "common/MyMessage.hpp"
 
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/Message.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/Message.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -241,7 +241,7 @@ void KeypointSmoother::Process(ns::Message& inputMessage) {
     out.timestamp        = poseMsg->timestamp;
     out.timestampSec     = poseMsg->timestampSec;
 
-    if (poseMsg->isEnd) { Broadcast(nexusflow::Message(std::move(out))); return; }
+    if (poseMsg->isEnd) { Broadcast(csflow::Message(std::move(out))); return; }
 
     out.persons.reserve(poseMsg->persons.size());
     for (const auto& p : poseMsg->persons) {
@@ -266,5 +266,5 @@ void KeypointSmoother::Process(ns::Message& inputMessage) {
     LOG_DEBUG("KeypointSmoother: frame={} persons={} tracks={}",
               poseMsg->videoFrame ? poseMsg->videoFrame->frameId : 0,
               out.persons.size(), m_tracks.size());
-    Broadcast(nexusflow::Message(std::move(out)));
+    Broadcast(csflow::Message(std::move(out)));
 }

@@ -29,7 +29,7 @@
 ## 怎么验证的
 
 - [ ] 构建零错误（`cmake --build build --config Release --parallel`）
-- [ ] `nexusflow_tests` 全绿（__ tests / __ suites）
+- [ ] `csflow_tests` 全绿（__ tests / __ suites）
 - [ ] 性能相关：给了对比表（机器名、窗口、重复次数、噪声范围）
 - [ ] 跨平台：MSVC 与 WSL2 都跑过，或写明为什么不需要
 - [ ] 公开接口有变更：`CHANGELOG.md` 与 `docs/` 已同步

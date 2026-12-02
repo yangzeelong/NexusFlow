@@ -1,4 +1,4 @@
-#include <nexusflow/Logging.hpp>
+#include <csflow/Logging.hpp>
 
 #include <gtest/gtest.h>
 
@@ -14,7 +14,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 class MemorySink final : public log::LogSink {
 public:
@@ -148,18 +148,18 @@ std::string TodayDateSuffix() {
 }  // namespace
 
 TEST(LoggingTest, DefaultSinkWritesToADailyRotatedFile) {
-    const std::string name = "nexusflow_logging_test";
-    nexusflow::log::LoggerParam param;
-    param.logLevel = nexusflow::log::Level::INFO;
+    const std::string name = "csflow_logging_test";
+    csflow::log::LoggerParam param;
+    param.logLevel = csflow::log::Level::INFO;
     param.logDir = ".";
     param.logName = name;
     param.maxRetentionDays = 1;
-    nexusflow::log::InitializeGlobalLogger(param);
+    csflow::log::InitializeGlobalLogger(param);
 
     LOG_INFO("written to the file sink");
 
     // Back to the console-only built-in sink so the file handle is released.
-    nexusflow::log::InitializeGlobalLogger(nexusflow::log::LoggerParam());
+    csflow::log::InitializeGlobalLogger(csflow::log::LoggerParam());
 
     const std::string path = name + "_" + TodayDateSuffix() + ".log";
     std::ifstream file(path.c_str());
@@ -177,12 +177,12 @@ TEST(LoggingTest, DefaultSinkWritesToADailyRotatedFile) {
 // Changing LoggerParam's default or CurrentLevel()'s initial value must be a
 // deliberate, test-breaking decision rather than an accident.
 TEST(LoggingTest, DefaultLevelIsInfo) {
-    nexusflow::log::InitializeGlobalLogger(nexusflow::log::LoggerParam());
+    csflow::log::InitializeGlobalLogger(csflow::log::LoggerParam());
 
-    EXPECT_EQ(nexusflow::log::GetLogLevel(), nexusflow::log::Level::INFO);
-    EXPECT_TRUE(nexusflow::log::IsLevelEnabled(nexusflow::log::Level::INFO));
-    EXPECT_TRUE(nexusflow::log::IsLevelEnabled(nexusflow::log::Level::WARN));
-    EXPECT_FALSE(nexusflow::log::IsLevelEnabled(nexusflow::log::Level::DEBUG));
-    EXPECT_FALSE(nexusflow::log::IsLevelEnabled(nexusflow::log::Level::TRACE));
+    EXPECT_EQ(csflow::log::GetLogLevel(), csflow::log::Level::INFO);
+    EXPECT_TRUE(csflow::log::IsLevelEnabled(csflow::log::Level::INFO));
+    EXPECT_TRUE(csflow::log::IsLevelEnabled(csflow::log::Level::WARN));
+    EXPECT_FALSE(csflow::log::IsLevelEnabled(csflow::log::Level::DEBUG));
+    EXPECT_FALSE(csflow::log::IsLevelEnabled(csflow::log::Level::TRACE));
 }
 

@@ -1,23 +1,23 @@
 #pragma once
 
-#include "nexusflow/ErrorCode.hpp"
+#include "csflow/ErrorCode.hpp"
 #include <fstream>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
 
-class MyAlarmPusherModule : public nexusflow::Module {
+class MyAlarmPusherModule : public csflow::Module {
 public:
     MyAlarmPusherModule(const std::string& name);
     ~MyAlarmPusherModule() override;
 
-    nexusflow::ErrorCode Configure(const nexusflow::Config& config) override;
+    csflow::ErrorCode Configure(const csflow::Config& config) override;
 
-    nexusflow::ErrorCode Init() override;
+    csflow::ErrorCode Init() override;
 
-    nexusflow::ErrorCode DeInit() override;
+    csflow::ErrorCode DeInit() override;
 
 protected:
-    void Process(nexusflow::Message& inputMessage) override;
+    void Process(csflow::Message& inputMessage) override;
 
 private:
     std::string m_savePath;

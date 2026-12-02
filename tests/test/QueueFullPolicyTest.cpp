@@ -1,11 +1,11 @@
-#include <nexusflow/QueueFullPolicy.hpp>
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
-#include <nexusflow/Stats.hpp>
+#include <csflow/QueueFullPolicy.hpp>
+#include <csflow/Config.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/Module.hpp>
+#include <csflow/Pipeline.hpp>
+#include <csflow/PipelineBuilder.hpp>
+#include <csflow/PipelineContext.hpp>
+#include <csflow/Stats.hpp>
 
 #include <gtest/gtest.h>
 
@@ -16,7 +16,7 @@
 
 namespace {
 
-using namespace nexusflow;
+using namespace csflow;
 
 constexpr int kRunMs = 200;
 constexpr int kCapacity = 1;

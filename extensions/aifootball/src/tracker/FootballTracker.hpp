@@ -1,12 +1,12 @@
 #pragma once
 
-#include "nexusflow/ErrorCode.hpp"
-#include <nexusflow/Nexusflow.hpp>
+#include "csflow/ErrorCode.hpp"
+#include <csflow/CSFlow.hpp>
 #include "common/MyMessage.hpp"
 
 #include <string>
 
-namespace ns = nexusflow;
+namespace ns = csflow;
 
 /**
  * @brief FootballTracker - ball tracker with linear velocity prediction.
@@ -84,4 +84,4 @@ private:
                             const SmoothedPoseMessage& message) const;
 };
 
-NEXUSFLOW_REGISTER_MODULE(FootballTracker);
+CSFLOW_REGISTER_MODULE(FootballTracker);

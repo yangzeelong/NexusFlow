@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.15 FATAL_ERROR)
 
-project(Nexusflow VERSION 2.0.0 LANGUAGES CXX)
+project(CSFlow VERSION 2.0.0 LANGUAGES CXX
+    DESCRIPTION "A High-Performance C++ Dataflow Framework")
 
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -46,16 +47,16 @@ endif()
 
 ### Extensions
 # Opt-in, self-contained subprojects under extensions/<name>. Enable one or
-# more with -DNEXUSFLOW_EXTENSIONS="foo;bar". The framework itself
+# more with -DCSFLOW_EXTENSIONS="foo;bar". The framework itself
 # contains no extension-specific code; each extension ships its own
 # CMakeLists.txt, sources, tools and documentation.
-set(NEXUSFLOW_EXTENSIONS "" CACHE STRING
+set(CSFLOW_EXTENSIONS "" CACHE STRING
     "Semicolon-separated list of extensions to build from extensions/<name>")
 
-foreach(ext IN LISTS NEXUSFLOW_EXTENSIONS)
+foreach(ext IN LISTS CSFLOW_EXTENSIONS)
   if(NOT EXISTS "${PROJECT_ROOT}/extensions/${ext}/CMakeLists.txt")
     message(FATAL_ERROR
-      "NEXUSFLOW_EXTENSIONS entry '${ext}' is unknown: "
+      "CSFLOW_EXTENSIONS entry '${ext}' is unknown: "
       "${PROJECT_ROOT}/extensions/${ext}/CMakeLists.txt does not exist")
   endif()
   message(STATUS "Enabling extension: ${ext}")

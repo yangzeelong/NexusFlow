@@ -1,5 +1,5 @@
-#ifndef NEXUSFLOW_MESSAGE_HPP
-#define NEXUSFLOW_MESSAGE_HPP
+#ifndef CSFLOW_MESSAGE_HPP
+#define CSFLOW_MESSAGE_HPP
 
 #include <atomic>
 #include <chrono>
@@ -28,7 +28,7 @@
 #include <time.h>
 #endif
 
-namespace nexusflow {
+namespace csflow {
 
 /**
  * @brief The source name a message carries.
@@ -381,6 +381,6 @@ static Message MakeMessage(T&& value, std::string source = "") {
     return Message(std::forward<T>(value), std::move(source));
 }
 
-} // namespace nexusflow
+} // namespace csflow
 
-#endif // NEXUSFLOW_MESSAGE_HPP
+#endif // CSFLOW_MESSAGE_HPP

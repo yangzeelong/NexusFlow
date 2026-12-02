@@ -1,11 +1,11 @@
-#include "nexusflow/MetricsCollector.hpp"
+#include "csflow/MetricsCollector.hpp"
 
 #include <algorithm>
 #include <unordered_map>
 
-#include "nexusflow/Logging.hpp"
+#include "csflow/Logging.hpp"
 
-namespace nexusflow {
+namespace csflow {
 namespace profiling {
 namespace {
 
@@ -490,4 +490,4 @@ MetricsCollector::ScopedTimer& MetricsCollector::ScopedTimer::operator=(
 }
 
 } // namespace profiling
-} // namespace nexusflow
+} // namespace csflow

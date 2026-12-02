@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/MyMessage.hpp"
-#include <nexusflow/Module.hpp>
+#include <csflow/Module.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -17,7 +17,7 @@ struct ResultPacket {
 };
 
 /** Internal sink used to return algorithm results to AIFootballPipeline. */
-class Sink final : public nexusflow::Module {
+class Sink final : public csflow::Module {
 public:
     using ResultHandler = std::function<void(ResultPacket)>;
 
@@ -29,7 +29,7 @@ public:
     void Close();
 
 protected:
-    void Process(nexusflow::Message& inputMessage) override;
+    void Process(csflow::Message& inputMessage) override;
 
 private:
     std::mutex m_mutex;

@@ -1,9 +1,9 @@
 #include "ByteTracker.hpp"
 #include "common/MyMessage.hpp"
 
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/common/Any.hpp>
+#include <csflow/Logging.hpp>
+#include <csflow/Message.hpp>
+#include <csflow/common/Any.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,7 @@
 
 namespace {
 
-bool AnyToFloat(const nexusflow::Any& value, float& result) {
+bool AnyToFloat(const csflow::Any& value, float& result) {
     if (const auto* v = value.get<float>()) {
         result = *v;
         return true;
@@ -256,10 +256,10 @@ ns::ErrorCode ByteTracker::Configure(const ns::Config& config) {
     m_param.roiWidth                   = config.GetValueOrDefault<int>("roiWidth", 0);
     m_param.roiHeight                  = config.GetValueOrDefault<int>("roiHeight", 0);
     m_param.roiPolygon.clear();
-    const auto roiPoints = config.GetValueOrDefault<std::vector<nexusflow::Any>>(
-        "roiPoints", std::vector<nexusflow::Any>{});
+    const auto roiPoints = config.GetValueOrDefault<std::vector<csflow::Any>>(
+        "roiPoints", std::vector<csflow::Any>{});
     for (const auto& pointValue : roiPoints) {
-        const auto* point = pointValue.get<std::vector<nexusflow::Any>>();
+        const auto* point = pointValue.get<std::vector<csflow::Any>>();
         if (!point || point->size() < 2) {
             LOG_ERROR("ByteTracker: ROI point must be a [x, y] sequence");
             return ns::ErrorCode::FAILURE;
@@ -398,7 +398,7 @@ void ByteTracker::Process(ns::Message& inputMessage) {
     out.timestamp    = detMsg->timestamp;
     out.timestampSec = detMsg->timestampSec;
 
-    if (detMsg->isEnd) { Broadcast(nexusflow::Message(std::move(out))); return; }
+    if (detMsg->isEnd) { Broadcast(csflow::Message(std::move(out))); return; }
 
     // Python runs ByteTrack on the complete detector output first. ROI and
     // application-level box filters are applied to the tracker output after
@@ -615,5 +615,5 @@ void ByteTracker::Process(ns::Message& inputMessage) {
               m_frameId, detsHigh.size(), detsLow.size(),
               out.activeTrackCount, out.lostTrackCount, out.balls.size());
 
-    Broadcast(nexusflow::Message(std::move(out)));
+    Broadcast(csflow::Message(std::move(out)));
 }
