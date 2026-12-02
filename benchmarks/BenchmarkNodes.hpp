@@ -174,9 +174,24 @@ private:
     /// or decoder would present: it simply does not emit more often than asked.
     void Pace() {
         if (m_pacing.fps > 0) {
+            const auto now = Clock::now();
+            if (!m_pacedAnchored) {
+                // Anchor on the first frame, not on construction: a slow
+                // pipeline init must not leave a backlog of expired deadlines.
+                m_pacedStart = now;
+                m_pacedAnchored = true;
+            }
             const auto offset = std::chrono::nanoseconds(
                 static_cast<long long>(m_pacingSeq * 1000000000ull / static_cast<std::uint64_t>(m_pacing.fps)));
-            std::this_thread::sleep_until(m_pacedStart + offset);
+            const auto deadline = m_pacedStart + offset;
+            if (deadline > now) {
+                std::this_thread::sleep_until(deadline);
+            } else {
+                // Behind schedule (slow init or a downstream stall): drop the
+                // missed periods instead of replaying them back-to-back. The
+                // next frame is then due one interval from now.
+                m_pacedStart = now - offset;
+            }
         } else if (m_pacing.burst > 0 && m_pacingSeq > 0 && m_pacing.burstPeriodMs > 0 &&
                    m_pacingSeq % static_cast<std::uint64_t>(m_pacing.burst) == 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(m_pacing.burstPeriodMs));
@@ -191,6 +206,7 @@ private:
     SourcePacing m_pacing;
     std::uint64_t m_pacingSeq = 0;
     Clock::time_point m_pacedStart;
+    bool m_pacedAnchored = false;
     std::shared_ptr<const BenchmarkFrame> m_sharedFrame;
 };
 
