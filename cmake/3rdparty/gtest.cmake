@@ -1,11 +1,16 @@
-include(FetchContent)
-FetchContent_Declare(
-    googletest
-    URL https://github.com/google/googletest/archive/03597a01ee50ed33e9dfd640b249b4be3799d395.zip
+# GoogleTest 1.15.2, vendored under vendor/googletest (BSD-3-Clause).
+# Build-time only: EXCLUDE_FROM_ALL keeps it out of the default build, and
+# INSTALL_GTEST OFF keeps it out of the install/export tree.
+#
+# These are normal variables, not cache entries: CMP0077 (NEW for this project
+# and for googletest's 3.13 minimum) makes option() honour them, so the
+# third-party switches do not leak into the project cache.
+set(gtest_force_shared_crt ON)
+set(INSTALL_GTEST OFF)
+set(BUILD_GMOCK OFF)
+
+add_subdirectory(
+    "${PROJECT_SOURCE_DIR}/vendor/googletest"
+    "${PROJECT_BINARY_DIR}/vendor/googletest"
+    EXCLUDE_FROM_ALL
 )
-# For Windows: Prevent overriding the parent project's compiler/linker settings
-set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-# The test framework is a build-time dependency only; do not publish it in the
-# install tree of the framework package.
-set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(googletest)
