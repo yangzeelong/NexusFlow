@@ -270,8 +270,8 @@ struct Options
     std::string label;
 };
 
-/// Source pacing for the C7 (fixed rate) and C8 (burst) cases. Frame 0 starts the
-/// schedule at construction; `Wait()` blocks until the next frame is due.
+/// Source pacing for the C7 (fixed rate) and C8 (burst) cases. The first
+/// `Wait()` anchors the schedule; `Wait()` blocks until the next frame is due.
 class SourcePacer
 {
 public:
@@ -281,11 +281,26 @@ public:
     {
         if (m_opt.fps > 0)
         {
-            const std::uint64_t due = m_startNs + static_cast<std::uint64_t>(m_seq * 1e9 / m_opt.fps);
             const std::uint64_t now = NowNs();
+            if (!m_anchored)
+            {
+                // Anchor on the first frame, not on construction: a slow start
+                // must not leave a backlog of expired deadlines.
+                m_startNs = now;
+                m_anchored = true;
+            }
+            const std::uint64_t offset = static_cast<std::uint64_t>(m_seq * 1e9 / m_opt.fps);
+            const std::uint64_t due = m_startNs + offset;
             if (due > now)
             {
                 SleepUs(static_cast<double>(due - now) / 1000.0);
+            }
+            else
+            {
+                // Behind schedule (backpressure or a slow consumer): drop the
+                // missed periods instead of replaying them back-to-back. The
+                // next frame is then due one interval from now.
+                m_startNs = now - offset;
             }
         }
         else if (m_opt.burst > 0)
@@ -301,7 +316,8 @@ public:
 
 private:
     const Options& m_opt;
-    std::uint64_t m_startNs = NowNs();
+    std::uint64_t m_startNs = 0;
+    bool m_anchored = false;
     std::uint64_t m_seq = 0;
 };
 
