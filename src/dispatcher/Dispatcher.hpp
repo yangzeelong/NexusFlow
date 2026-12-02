@@ -106,6 +106,11 @@ public:
             throw std::invalid_argument("Output queue with name " + name + " already exists");
         }
         m_subscriberMap[name] = queue;
+        // Cache the sole subscriber so Broadcast's hot path skips the
+        // unordered_map iteration. Linear topologies (the benchmark's m6 chain)
+        // have exactly one output edge per module, so this is the common case.
+        m_singleSubscriber = m_subscriberMap.size() == 1 ? m_subscriberMap.begin()
+                                                        : m_subscriberMap.end();
     }
 
     /**
@@ -258,6 +263,10 @@ private:
 
     ViewPtr<Config> m_configView;
     std::unordered_map<std::string, ViewPtr<MessageQueue>> m_subscriberMap;
+    /// Cached iterator to the single subscriber when m_subscriberMap has exactly
+    /// one entry; end() otherwise. Read on the worker hot path, written once at
+    /// setup before the loop starts, so no synchronization is needed.
+    decltype(m_subscriberMap)::iterator m_singleSubscriber;
     /// Only the owning module's worker thread writes this (Broadcast and SendTo
     /// run there), so the add is relaxed; DroppedCount() fences before it loads.
     std::atomic<std::uint64_t> m_droppedCount{0};

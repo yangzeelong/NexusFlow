@@ -728,6 +728,13 @@ bool Worker::TryPullMessage(Message& out) {
     if (n == 0) {
         return false;
     }
+    // The overwhelmingly common case in a linear pipeline is exactly one input
+    // edge. Bypass the modulo scan: n==1 means cursor is always 0, so the scan
+    // was one redundant modulo, one branch, and an extra increment of cursor
+    // every single message.
+    if (n == 1) {
+        return m_inputQueuesFlat[0]->tryPop(out);
+    }
     for (std::size_t i = 0; i < n; ++i) {
         const std::size_t index = (m_pullCursor + i) % n;
         if (m_inputQueuesFlat[index]->tryPop(out)) {

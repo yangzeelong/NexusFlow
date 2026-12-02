@@ -9,7 +9,7 @@ parts:
   queue-full modes (lossless `block` vs real-time `drop-oldest`) on the same two cases;
 - **Part II — NexusFlow's own parameter sweeps** (depth, capacity, batch (pre-2.0
   history), payload, fan-out/join, external injection, thread pool, `--queue-full`,
-  timing attribution), from 2026-11-18 on.
+  timing attribution, the perf/round2 A/B), from 2026-11-18 on.
 
 English version; the Chinese companion is
 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md). The narrative and per-cause
@@ -1272,3 +1272,64 @@ that to zero would mean making latency measurement itself optional (`--no-latenc
 measurement cost, not a framework cost.
 
 Both changes were reverted; what remains is the one fix in 16.4 (no timing, no clock read).
+
+### 17. perf/round2 optimizations and A/B results (2026-12-02)
+
+Commit: the perf commit on `perf/round2` (based on `8470137`). Only hot-path implementation
+changed; the public API is untouched and `m_tail` / `m_head` plus the wake flags stay
+`seq_cst`. The A/B script is a local, untracked helper.
+
+#### 17.1 Changes
+
+| # | file | change | intended effect |
+| --- | --- | --- | --- |
+| 1 | `common/SpscQueue.hpp` | for a power-of-two capacity, `SlotIndex()` uses `& (N-1)` instead of `% N` | removes the runtime divide (30–40 cycles) from the hot path; non-power-of-two still uses modulo |
+| 2 | `common/SpscQueue.hpp` | split/coarsen spin polling: progress every 16 ticks, clock + shutdown every 128; a retry re-reads the cached head only every 4 ticks | fewer clock reads and less cross-core cache-line traffic while spinning |
+| 3 | `Message.hpp` | `GenerateMessageId()` leases 64 ids per thread and increments locally | one `lock xadd` per 64 messages instead of per message; ids stay unique, cross-thread order is not promised |
+| 4 | `core/Worker.cpp` | a single input edge calls `tryPop(0)` directly, skipping `(cursor+i) % n` | saves a modulo, a branch and a cursor bump per message on linear chains |
+| 5 | `core/Worker.hpp` | `PublishCounters()` goes from a seq_cst fence to a release fence | drops the writer-side full barrier once per loop iteration |
+| 6 | `dispatcher/Dispatcher.*` | cache the sole subscriber and give both `Broadcast` overloads a fast path | skips the `unordered_map` walk |
+
+#### 17.2 Protocol
+
+m6, capacity 64, `--cpus 8`; each round is `--duration 10 --repeat 1`, reporting the per-round
+median of column 17 of the `csv,` line (`delivered/wall`). A = build of `8470137`,
+B = build of that commit (the two trees differ by exactly this change set); only docs changed
+afterwards, so the source is unchanged. Same WSL2 g++-11 machine, A runs before B in every round.
+
+Each row is one comparison: `N × 10 s` means N rounds of 10 s each; A/B are the medians over
+those rounds; `change` is (B−A)/A; `rounds B>A` counts how many rounds had B faster. Read the
+direction from whether `rounds B>A` is unanimous, and the magnitude from the median difference —
+when the per-round spread (about 2%–7%) exceeds that difference, quote a range, not a point.
+
+#### 17.3 Results
+
+| case | A | B | change | rounds B>A |
+| --- | ---: | ---: | ---: | ---: |
+| empty, 3 × 10 s (final commit) | 3.899 M | 4.087 M | +4.8% | 3/3 |
+| empty, 7 × 10 s (06:45) | 4.439 M | 4.551 M | +2.5% | 7/7 |
+| empty, 5 × 10 s, B first (reverse check) | 4.440 M | 4.636 M | +4.4% | 5/5 |
+| compute, 3 × 10 s (final commit) | 0.223 M | 0.226 M | +1.3% | 2/3 |
+| compute, 7 × 10 s (06:45) | 0.379 M | 0.387 M | +2.1% | 5/7 |
+
+#### 17.4 How to read it
+
+- The empty direction is reliable (12/12 rounds in the same-session runs, plus 3/3 on the final
+  commit); the magnitude is **+2.5% ~ +4.8%**. An intermediate 20 s run reached +5.4%.
+- compute flips sign between −0.8% and +3.2%: **noise, no claimed gain**.
+- Cross-session absolute values drift by ~7% (the same HEAD's empty median ranged 4.20–4.49 M),
+  so absolute comparisons across sessions are not valid.
+- There is no per-change single-variable control this round, only the combined A/B; the
+  "intended effect" column in 17.1 is a mechanism argument, not a measured per-change gain.
+- On the same commit `nexusflow_tests` passes 236/236 (four new regression tests included).
+
+#### 17.5 Reproduce
+
+Empty case; add `--workload compute --compute-iters 500` for compute:
+
+```bash
+./pipeline_benchmark --topology linear --modules 6 --capacity 64 \
+    --duration 10 --repeat 1 --cpus 8 --label A
+./pipeline_benchmark --topology linear --modules 6 --capacity 64 \
+    --duration 10 --repeat 1 --cpus 8 --label B
+```

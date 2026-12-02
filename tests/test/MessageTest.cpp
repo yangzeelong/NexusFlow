@@ -1,8 +1,10 @@
 #include "nexusflow/Message.hpp" // Assumes Message.hpp is in this include path
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <string>
 #include <thread>
 #include <vector>
@@ -215,4 +217,43 @@ TEST_F(MessageTest, Multithreading) {
 
     // If the test completes without crashing, it's a good indication of thread safety.
     SUCCEED();
+}
+
+// --- Message ID Allocation Tests ---
+// GenerateMessageId() now leases ids in blocks of 64 per thread and increments
+// thread-locally inside a block. This pins the two properties that change must
+// keep: ids are unique across threads, and they never go backwards within one
+// thread (a later block always starts above the previous block's end).
+TEST_F(MessageTest, MessageIdsAreUniqueAcrossThreadsAndIncreasingPerThread) {
+    constexpr int kThreads = 8;
+    constexpr int kPerThread = 20000; // spans many 64-id blocks per thread
+
+    std::vector<std::vector<std::uint64_t>> ids(kThreads);
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&ids, t, kPerThread]() {
+            ids[t].reserve(kPerThread);
+            for (int i = 0; i < kPerThread; ++i) {
+                const Message message = MakeMessage(i);
+                ids[t].push_back(message.GetMetaData().messageId);
+            }
+        });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+
+    std::vector<std::uint64_t> all;
+    all.reserve(static_cast<std::size_t>(kThreads) * kPerThread);
+    for (int t = 0; t < kThreads; ++t) {
+        ASSERT_EQ(ids[t].size(), static_cast<std::size_t>(kPerThread));
+        for (std::size_t i = 1; i < ids[t].size(); ++i) {
+            ASSERT_LT(ids[t][i - 1], ids[t][i]) << "thread " << t << " saw a non-increasing id";
+        }
+        all.insert(all.end(), ids[t].begin(), ids[t].end());
+    }
+
+    std::sort(all.begin(), all.end());
+    EXPECT_EQ(std::adjacent_find(all.begin(), all.end()), all.end()) << "two messages got the same id";
 }

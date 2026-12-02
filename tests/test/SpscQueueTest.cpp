@@ -375,4 +375,56 @@ TEST(SpscQueueTest, OverwriteOldestIsSafeUnderConcurrentPop) {
     EXPECT_EQ(static_cast<std::uint64_t>(popped), counters.popped);
 }
 
+// A spinning producer no longer re-reads the consumer's head on every retry
+// (PutIfSpace(item, refresh) now skips it except every kSpinRefreshMask+1
+// attempts). This test keeps a one-slot ring full so the producer spends most
+// of its life on that path, then checks that a stale cached head never drops,
+// duplicates or reorders an item.
+TEST(SpscQueueTest, SpinWithStaleCachedHeadStillDeliversEveryItemInOrder) {
+    constexpr int kItems = 2000;
+    SpscQueue<int> queue(1);
+    std::atomic<bool> producerDone{false};
+    std::atomic<bool> pushFailed{false};
+
+    std::thread producer([&queue, &producerDone, &pushFailed, kItems]() {
+        for (int i = 0; i < kItems; ++i) {
+            if (!queue.push(i)) {
+                pushFailed.store(true, std::memory_order_relaxed);
+                return;
+            }
+        }
+        producerDone.store(true, std::memory_order_release);
+    });
+
+    // Let the producer fill the single slot and enter the spin path first.
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+    int expected = 0;
+    int value = 0;
+    while (expected < kItems) {
+        if (!queue.tryPop(value)) {
+            std::this_thread::yield();
+            continue;
+        }
+        // EXPECT, not ASSERT: the producer thread is still running, and a fatal
+        // assertion here would unwind past its join() and terminate the process.
+        EXPECT_EQ(value, expected);
+        ++expected;
+        // Periodically leave the ring full again so most pushes go through the
+        // spin path rather than the immediate PutIfSpace success.
+        if ((expected % 61) == 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+        }
+    }
+    producer.join();
+
+    EXPECT_FALSE(pushFailed.load());
+    EXPECT_TRUE(producerDone.load(std::memory_order_acquire));
+    EXPECT_TRUE(queue.isEmpty());
+    const auto counters = queue.GetStats();
+    EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(kItems));
+    EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(kItems));
+    EXPECT_EQ(counters.discardedTotal, static_cast<std::uint64_t>(0));
+}
+
 }    // namespace
