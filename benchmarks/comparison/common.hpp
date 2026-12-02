@@ -31,6 +31,8 @@
 
 #include <containers/cli/CommandParser.hpp>
 
+#include "PacingCore.hpp"
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -275,50 +277,15 @@ struct Options
 class SourcePacer
 {
 public:
-    explicit SourcePacer(const Options& opt) : m_opt(opt) {}
-
-    void Wait()
+    explicit SourcePacer(const Options& opt)
+        : m_core(PacingConfig{opt.fps, opt.burst, opt.burstPeriodMs})
     {
-        if (m_opt.fps > 0)
-        {
-            const std::uint64_t now = NowNs();
-            if (!m_anchored)
-            {
-                // Anchor on the first frame, not on construction: a slow start
-                // must not leave a backlog of expired deadlines.
-                m_startNs = now;
-                m_anchored = true;
-            }
-            const std::uint64_t offset = static_cast<std::uint64_t>(m_seq * 1e9 / m_opt.fps);
-            const std::uint64_t due = m_startNs + offset;
-            if (due > now)
-            {
-                SleepUs(static_cast<double>(due - now) / 1000.0);
-            }
-            else
-            {
-                // Behind schedule (backpressure or a slow consumer): drop the
-                // missed periods instead of replaying them back-to-back. The
-                // next frame is then due one interval from now.
-                m_startNs = now - offset;
-            }
-        }
-        else if (m_opt.burst > 0)
-        {
-            if (m_seq > 0 && m_opt.burstPeriodMs > 0 && m_seq % static_cast<std::uint64_t>(m_opt.burst) == 0)
-            {
-                SleepUs(static_cast<double>(m_opt.burstPeriodMs) * 1000.0);
-                m_startNs = NowNs();
-            }
-        }
-        ++m_seq;
     }
 
+    void Wait() { m_core.Wait(); }
+
 private:
-    const Options& m_opt;
-    std::uint64_t m_startNs = 0;
-    bool m_anchored = false;
-    std::uint64_t m_seq = 0;
+    PacingCore m_core;
 };
 
 /// Pin the process to the first N logical CPUs, the same mask `pipeline_benchmark --cpus` uses.
