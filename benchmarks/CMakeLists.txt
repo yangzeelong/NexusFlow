@@ -15,3 +15,9 @@ add_test(NAME nexusflow_benchmarks COMMAND nexusflow_benchmarks)
 add_executable(pipeline_benchmark pipeline_benchmark.cpp)
 nexusflow_enable_warnings(pipeline_benchmark)
 target_link_libraries(pipeline_benchmark PRIVATE nexusflow Containers::cli)
+
+# Raw baselines have no framework source, so pacing flags must be rejected
+# instead of silently producing an unpaced row.
+add_test(NAME pipeline_benchmark_rejects_raw_pacing
+         COMMAND pipeline_benchmark --baseline raw --fps 30)
+set_tests_properties(pipeline_benchmark_rejects_raw_pacing PROPERTIES WILL_FAIL TRUE)
