@@ -1,3 +1,6 @@
 add_subdirectory(1-how-to-use)
-add_subdirectory(2-linear-vision-pipline)
-add_subdirectory(3-joined-vision-pipline)
+add_subdirectory(2-linear-vision-pipeline)
+add_subdirectory(3-joined-vision-pipeline)
+add_subdirectory(4-lifecycle-hooks)
+add_subdirectory(5-passive-source-and-metrics)
+add_subdirectory(6-thread-pool)

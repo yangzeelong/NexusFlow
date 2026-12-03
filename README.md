@@ -187,12 +187,9 @@ graph:
 
 using namespace nexusflow;
 
-// Register all custom modules with the factory at application startup.
-void registerAllModules() {
-    NEXUSFLOW_REGISTER_MODULE(MockInputModule);
-    NEXUSFLOW_REGISTER_MODULE(MockProcessModule);
-    NEXUSFLOW_REGISTER_MODULE(MockOutputModule);
-}
+// Each module header registers its class with the factory through
+// NEXUSFLOW_REGISTER_MODULE(...), so including the header is enough for
+// Pipeline::CreateFromYaml() to resolve the class name.
 
 // A helper function to encapsulate the pipeline execution and teardown logic.
 void executePipeline(Pipeline& pipeline) {
@@ -216,7 +213,6 @@ int main(int argc, char* argv[]) {
     }
 
     try {
-        registerAllModules();
         std::string configPath = argv[1];
         
         // The Pipeline class provides a static factory method.
@@ -621,19 +617,21 @@ public:
 };
 ```
 
-#### 2. Register it with the `ModuleFactory` in your application
+#### 2. Register it in the module header
 
 ```cpp
-// main.cpp
+// modules/MultiplierModule.hpp
+#include "nexusflow/Module.hpp"
 #include "nexusflow/ModuleFactory.hpp"
-#include "modules/MultiplierModule.hpp"
 
-void registerAllModules() {
-    // Register the MultiplierModule with the factory.
-    NEXUSFLOW_REGISTER_MODULE(MultiplierModule);
-}
+class MultiplierModule : public nexusflow::Module {
+    // ...
+};
+
+// Runs when the header is included: registers "MultiplierModule" with the factory.
+NEXUSFLOW_REGISTER_MODULE(MultiplierModule);
 ```
-That's it! You can now use `class: "MultiplierModule"` in your `graph.yaml` file.
+That's it! Any application that includes the header can now use `class: "MultiplierModule"` in its `graph.yaml` file.
 
 ## Building the Project
 
@@ -647,7 +645,7 @@ cmake --build build --parallel 16
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `WITH_TESTING` | `ON` | Build the GoogleTest suite (`nexusflow_tests`). |
-| `WITH_EXAMPLES` | `ON` | Build the example pipelines under `examples/`. |
+| `WITH_EXAMPLES` | `ON` | Build the six example programs under `examples/`. |
 | `WITH_BENCHMARK` | `ON` | Build the Google Benchmark targets under `benchmarks/`. |
 | `NEXUSFLOW_EXTENSIONS` | empty | Semicolon-separated extensions to build from `extensions/<name>` (see [Extensions](#extensions)). |
 
@@ -666,6 +664,10 @@ generators (Visual Studio) add a per-configuration directory such as
 ./build/tests/nexusflow_tests                                      # unit tests
 ./build/examples/1-how-to-use/nexusflow_how_to_use examples/1-how-to-use/config.yaml
 ```
+
+Six examples cover the framework from a first pipeline to lifecycle hooks,
+`Pipeline::Push()`, metrics and the thread pool. See
+[`examples/README.md`](examples/README.md) for the index and every run command.
 
 ### Installing and Exporting the Package
 
