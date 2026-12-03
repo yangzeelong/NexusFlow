@@ -13,7 +13,7 @@ permissions:
 env:
   # Keep in step with the test binary, not with a document. The last step fails
   # when these drift, so the numbers below are the authoritative record.
-  EXPECTED_TEST_COUNT: 240
+  EXPECTED_TEST_COUNT: 241
   EXPECTED_SUITE_COUNT: 35
 
 jobs:

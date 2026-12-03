@@ -259,6 +259,8 @@ void Worker::WorkLoop() {
         // Both scratch messages live outside the loop: PullMessage() overwrites
         // the input one and a source ignores the empty one, so constructing them
         // per iteration would only zero 64 bytes that the next call replaces.
+        // The input scratch is cleared after every invocation so an idle stage
+        // does not pin the previous payload while it waits for the next message.
         Message emptyMessage;
         Message inputMessage;
 
@@ -336,6 +338,10 @@ void Worker::WorkLoop() {
                     if (m_profileTimers) {
                         Profiler().EndAverage(m_processTimer);
                     }
+                    // A timed-out PullMessage() leaves the scratch untouched; clear
+                    // it now so the last payload is not retained until the next
+                    // message arrives.
+                    inputMessage = Message();
                 }
             } catch (const std::exception& e) {
                 LOG_ERROR("Worker for module '{}' caught an unexpected exception: {}", moduleName, e.what());

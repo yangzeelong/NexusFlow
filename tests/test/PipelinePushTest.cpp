@@ -148,6 +148,36 @@ TEST(PipelinePushTest, PushDeliversEveryMessageToTheSink) {
     EXPECT_EQ(sink->received.load(std::memory_order_relaxed), kMessages);
 }
 
+TEST(PipelinePushTest, SinkReleasesInputPayloadWhileIdle) {
+    auto source = std::make_shared<PassiveSourceModule>("source");
+    auto sink = std::make_shared<CountingSinkModule>("sink");
+    auto pipeline = BuildTwoStagePipeline(source, sink, 8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    struct MarkerPayload {
+        std::shared_ptr<int> marker;
+        int value = 0;
+    };
+
+    std::shared_ptr<int> marker = std::make_shared<int>(7);
+    std::weak_ptr<int> observed = marker;
+    ASSERT_EQ(pipeline->Push("source", MakeMessage(MarkerPayload{marker, 1})), PushResult::kOk);
+    marker.reset();
+    ASSERT_TRUE(WaitForReceived(*sink, 1, 2000));
+
+    // The stage must drop its reusable input after processing. If it kept the
+    // scratch message, the payload would stay alive until the next message or
+    // pipeline stop.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+    while (!observed.expired() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    EXPECT_TRUE(observed.expired());
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+}
+
 TEST(PipelinePushTest, PushRejectsUnknownAndNonSourceTargets) {
     auto source = std::make_shared<PassiveSourceModule>("source");
     auto sink = std::make_shared<CountingSinkModule>("sink");
