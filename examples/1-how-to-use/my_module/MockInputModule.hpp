@@ -2,6 +2,7 @@
 
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Module.hpp>
+#include <nexusflow/ModuleFactory.hpp>
 
 class MockInputModule : public nexusflow::Module {
     
@@ -18,3 +19,5 @@ protected:
 private:
     int m_sendIntervalMs = 1000 / 5; // 5fps
 };
+
+NEXUSFLOW_REGISTER_MODULE(MockInputModule);

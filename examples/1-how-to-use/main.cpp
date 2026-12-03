@@ -1,49 +1,22 @@
 #include <nexusflow/Logging.hpp>
+#include <nexusflow/Nexusflow.hpp>
+
 #include "my_module/MockInputModule.hpp"
 #include "my_module/MockOutputModule.hpp"
 #include "my_module/MockProcessModule.hpp"
-#include "nexusflow/Module.hpp"
-#include "nexusflow/ModuleFactory.hpp"
-#include <chrono>
-#include <iostream>
 
-#include <nexusflow/Nexusflow.hpp>
-#include <thread>
+#include "../common/ExampleRunner.hpp"
+
+#include <memory>
+#include <stdexcept>
+#include <string>
 
 using namespace nexusflow;
 
-// --- Helper Functions ---
+namespace {
 
-void waitFor(const std::chrono::seconds& duration) { std::this_thread::sleep_for(duration); }
-
-void registerAllModules() {
-    NEXUSFLOW_REGISTER_MODULE(MockInputModule);
-    NEXUSFLOW_REGISTER_MODULE(MockProcessModule);
-    NEXUSFLOW_REGISTER_MODULE(MockOutputModule);
-}
-
-void executePipeline(Pipeline& pipeline) {
-    LOG_INFO("Initializing pipeline...");
-    if (pipeline.Init() != ErrorCode::SUCCESS) {
-        throw std::runtime_error("Pipeline initialization failed.");
-    }
-
-    LOG_INFO("Pipeline starting...");
-    pipeline.Start();
-
-    LOG_INFO("Pipeline running for 10 seconds...");
-    std::this_thread::sleep_for(std::chrono::seconds(10));
-
-    LOG_INFO("Pipeline stopping...");
-    pipeline.Stop();
-
-    LOG_INFO("De-initializing pipeline...");
-    pipeline.DeInit();
-}
-
-// --- Main Logic for two modes ---
-
-void runWithBuildModule() {
+// Programmatic mode: the graph is built in code with PipelineBuilder.
+void RunWithBuilder() {
     LOG_INFO("--- Running in Programmatic Mode (PipelineBuilder) ---");
 
     // Edge depth: how many messages may sit between two stages before the producer
@@ -57,44 +30,40 @@ void runWithBuildModule() {
     auto outputModule = std::make_shared<MockOutputModule>("OutputNode");
 
     auto pipeline = PipelineBuilder()
-                        .AddModule(inputModule)
-                        .AddModule(process1Module)
-                        .AddModule(process2Module)
-                        .AddModule(outputModule)
-                        .Connect("InputNode", "ProcessNode1")
-                        .Connect("InputNode", "ProcessNode2")
-                        .Connect("ProcessNode1", "OutputNode")
-                        .Connect("ProcessNode2", "OutputNode")
+                        .AddModules(inputModule, process1Module, process2Module, outputModule)
+                        .Connect(inputModule, process1Module)
+                        .Connect(inputModule, process2Module)
+                        .Connect(process1Module, outputModule)
+                        .Connect(process2Module, outputModule)
                         .Build(kEdgeCapacity);
 
     if (pipeline == nullptr) {
         throw std::runtime_error("Failed to build pipeline.");
     }
 
-    executePipeline(*pipeline);
+    example::RunPipeline(*pipeline);
 }
 
-void runWithYamlConfig(const std::string& configPath) {
+// Declarative mode: the same graph comes from a YAML file.
+void RunWithYaml(const std::string& configPath) {
     LOG_INFO("--- Running in Declarative Mode (from YAML) ---");
-    registerAllModules();
     auto pipeline = Pipeline::CreateFromYaml(configPath);
     if (pipeline == nullptr) {
         throw std::runtime_error("Failed to create pipeline from YAML config.");
     }
-    executePipeline(*pipeline);
+    example::RunPipeline(*pipeline);
 }
 
+} // namespace
+
 int main(int argc, char* argv[]) {
-    logger::LoggerParam params;
-    // params.logLevel = logger::LogLevel::DEBUG;
-    params.logLevel = logger::LogLevel::INFO;
-    logger::InitializeGlobalLogger(params);
+    example::InitLogging();
 
     try {
         if (argc < 2) {
-            runWithBuildModule();
+            RunWithBuilder();
         } else {
-            runWithYamlConfig(argv[1]);
+            RunWithYaml(argv[1]);
         }
     } catch (const std::exception& e) {
         LOG_CRITICAL("An exception occurred: {}", e.what());
@@ -102,6 +71,5 @@ int main(int argc, char* argv[]) {
     }
 
     LOG_INFO("Execution finished successfully.");
-
     return 0;
 }
