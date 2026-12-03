@@ -1333,3 +1333,43 @@ Empty case; add `--workload compute --compute-iters 500` for compute:
 ./pipeline_benchmark --topology linear --modules 6 --capacity 64 \
     --duration 10 --repeat 1 --cpus 8 --label B
 ```
+
+## Part III — Message timestamp A/B (2026-12-03)
+
+A/B of the built-in per-Message wall-clock read (A) versus no timestamp in
+`MessageMeta` (B):
+
+| Item | Value |
+| --- | --- |
+| A | `f268d57`, built-in timestamp read during construction |
+| B | `b926d6c`, built-in timestamp removed |
+| Machine | Intel i7-14700KF, Windows 11 |
+| Compiler | MSVC 19.40, Release |
+| Affinity | `--cpus 8` (first 8 logical CPUs) |
+| Command | `pipeline_benchmark --topology linear --modules 6 --capacity 64 --duration 10 --repeat 3 --cpus 8` |
+| Workloads | empty `--workload none`; compute `--workload compute --compute-iters 500` |
+| Observation | throughput under `--observe none`; latency in a separate `--observe full` run |
+| Raw data | [`comparison/results/message-timestamp-ab-windows-20261203.csv`](comparison/results/message-timestamp-ab-windows-20261203.csv) |
+
+Two sessions per implementation/workload, alternating order; each session is
+10 s × 3 measured repetitions plus one warm-up.
+
+| Case | A session medians (msg/s) | B session medians (msg/s) | B/A |
+| --- | ---: | ---: | ---: |
+| empty, observe none | 3,639,192 / 3,583,247 | 3,691,560 / 3,752,987 | +3.1% (both sessions) |
+| compute (500 iters), observe none | 426,572 / 423,649 | 421,441 / 426,744 | −0.2% (noise) |
+| empty, observe full | 3,543,303 / 3,648,565 | 3,483,273 / 3,616,669 | −1.3% (within session spread) |
+
+Latency (`observe full`, p50 / p95 / p99 in µs for the two sessions):
+
+| Implementation | session 1 | session 2 |
+| --- | --- | --- |
+| A | 34.25 / 78.5 / 82.5 | 35.25 / 79.5 / 84.5 |
+| B | 19.125 / 75.5 / 81.5 | 29.125 / 72.5 / 77.5 |
+
+Conclusion:
+
+- On the empty chain B is above A in both sessions, median about **+3.1%**; within-session spread is 1.9%–3.8%, so this is measurable but small.
+- The compute case differs by −0.2% and is masked by the workload; it does not support a throughput claim.
+- The `observe full` latency differences fall inside the session-to-session p50/p95 spread; the observer cost is identical on both sides, so this comparison only answers whether the message construction path got cheaper.
+- These numbers are valid only for this same-machine, same-compiler A/B. `COMPARISON.md` was not rerun and its cross-framework tables are unchanged.

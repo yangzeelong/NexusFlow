@@ -1114,3 +1114,41 @@ m6、capacity 64、`--cpus 8`；每轮 `--duration 10 --repeat 1`，取 `csv,` �
 ./pipeline_benchmark --topology linear --modules 6 --capacity 64 \
     --duration 10 --repeat 1 --cpus 8 --label B
 ```
+
+## 第三部分：Message 时间戳 A/B（2026-12-03）
+
+对比“每条 Message 构造读取一次墙上时钟”（A）与“MessageMeta 不再带 timestamp”（B）：
+
+| 项 | 值 |
+| --- | --- |
+| A | `f268d57`，内置 timestamp，构造时读系统时钟 |
+| B | `b926d6c`，移除内置 timestamp |
+| 机器 | Intel i7-14700KF，Windows 11 |
+| 编译器 | MSVC 19.40，Release |
+| 绑定 | `--cpus 8`（前 8 个逻辑 CPU） |
+| 命令 | `pipeline_benchmark --topology linear --modules 6 --capacity 64 --duration 10 --repeat 3 --cpus 8` |
+| 负载 | 空链 `--workload none`；计算链 `--workload compute --compute-iters 500` |
+| 观察 | 吞吐主数据用 `--observe none`；延迟另跑 `--observe full` |
+| 原始数据 | [`comparison/results/message-timestamp-ab-windows-20261203.csv`](comparison/results/message-timestamp-ab-windows-20261203.csv) |
+
+每个实现/负载跑 2 个 session，顺序交替；每个 session 为 10 s × 3 次测量，另含 1 次预热。
+
+| 用例 | A session 中位 (msg/s) | B session 中位 (msg/s) | B/A |
+| --- | ---: | ---: | ---: |
+| 空链，observe none | 3,639,192 / 3,583,247 | 3,691,560 / 3,752,987 | +3.1%（两个 session 同向） |
+| 计算链（500 iters），observe none | 426,572 / 423,649 | 421,441 / 426,744 | −0.2%（噪声） |
+| 空链，observe full | 3,543,303 / 3,648,565 | 3,483,273 / 3,616,669 | −1.3%（落在 session 波动内） |
+
+延迟（`observe full`，两个 session 的 p50 / p95 / p99，单位 µs）：
+
+| 实现 | session 1 | session 2 |
+| --- | --- | --- |
+| A | 34.25 / 78.5 / 82.5 | 35.25 / 79.5 / 84.5 |
+| B | 19.125 / 75.5 / 81.5 | 29.125 / 72.5 / 77.5 |
+
+结论：
+
+- 空链上 B 在 2 个 session 都高于 A，中位约 **+3.1%**；session 内 spread 为 1.9%–3.8%，是可测但不大的收益。
+- 计算链相差 −0.2%，被计算负载掩盖，不能据此宣称收益。
+- `observe full` 的延迟差异落在 p50/p95 的 session 波动内；观测器本身的时钟读取成本两边相同，本对比只回答“消息构造路径是否更便宜”。
+- 结果仅适用于同机、同编译器、同参数的 A/B；`COMPARISON.md` 未重跑，跨框架表保持不变。
