@@ -26,9 +26,9 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | `include/nexusflow/` | 公开头文件（Message/Module/Pipeline/PipelineBuilder/ModuleFactory/MetricsCollector/Logging…） |
 | `src/` | 框架实现：`base/`（Graph、队列）、`core/`（Worker）、`module/`（ModuleActor）、`dispatcher/`、`pipeline/impl/`、`common/`（MetricsCollector、Logging 实现） |
 | `include/nexusflow/common/` | 公开的 header-only 容器/工具：`Any`、`ConcurrentQueue`、`Optional`、`ViewPtr`（`Nexusflow::nexusflow_common` INTERFACE target） |
-| `tests/test/` | gtest 用例（`nexusflow_tests`）；全部用例扁平放在这一层，文件名以 `Test.cpp` 结尾会自动进构建；数量以测试运行为准 |
+| `tests/test/` | gtest 用例源码（目标 `nexusflow_tests`）；用例如何被发现与构建见 `tests/CMakeLists.txt` |
 | `examples/` | 纯框架示例；清单与用途见 [`examples/README.md`](examples/README.md)，构建目标见 [`examples/CMakeLists.txt`](examples/CMakeLists.txt) |
-| `benchmarks/` | 两个基准目标：Google Benchmark 用例（`nexusflow_benchmarks`）与端到端吞吐（`pipeline_benchmark`，`--capacity`）；**全部基准源码都在这一层**；测量规则见 [`benchmarks/README.md` 的「测量协议」节](benchmarks/README.md#测量协议) |
+| `benchmarks/` | 基准程序；测量协议与结果见 [`benchmarks/README.md`](benchmarks/README.md) 与 `benchmarks/PERFORMANCE*.md` |
 | `cmake/` | `include.cmake`（第三方依赖 include）、`Summary.cmake`、`3rdparty/*.cmake`（第三方依赖集成：FetchContent 与 vendor） |
 | `extensions/` | 可选扩展；机制与新增扩展见 [`extensions/README.md`](extensions/README.md) |
 | `tools/` | 仓库级脚本（格式化、文档一致性检查等） |
@@ -51,7 +51,7 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | 容器/工具（Any、队列、Optional、ViewPtr、Timer） | `include/nexusflow/common/*.hpp` |
 | 日志 | `include/nexusflow/Logging.hpp`（公开门面：Level/LoggerParam/LogRecord/LogSink/SetSink，不 include spdlog）+ `src/common/Logging.cpp`（spdlog 后端） |
 | 每 pipeline 上下文（日志 sink / profiler / 自定义指标 / 停止令牌） | `include/nexusflow/PipelineContext.hpp`、`src/pipeline/PipelineContext.cpp` |
-| 单测 | `tests/test/*.cpp`（扁平一层，文件名以 `Test.cpp` 结尾就自动进构建） |
+| 单测 | `tests/test/*.cpp` |
 
 ---
 

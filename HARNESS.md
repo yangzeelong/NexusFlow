@@ -133,6 +133,10 @@ tag 标识。完整规则（命名、生命周期、发布与维护分支）见 
 4. 检查是否存在重复维护或过期描述，发现就删掉重复项、保留指针。
 5. 提交前检查最终 diff，确认文档改动与代码改动一致。
 
+自动化检查（`tools/check_docs.py`）只验证确定性事实：示例目录与清单/构建目标、
+必需文档是否存在、相对 Markdown 链接是否有效。CHANGELOG 与 ADR 的语义是否充分
+仍由本节的变更影响审查判断，不交给脚本。
+
 PR 汇报必须包含 **Documentation Consistency**：
 
 - `Updated`：本次更新的文档。
@@ -152,10 +156,10 @@ PR 汇报必须包含 **Documentation Consistency**：
 **同一段事实不写两处**：流程约束在本文件，测量在 `benchmarks/README.md`「测量协议」，设计在 `docs/design/`；
 其它地方只留指针。示例清单与构建目标按 §4.1 的权威来源维护，`AGENTS.md` 只放链接。
 
-**不留悬空标注**：公开行为变更必须在同一个 PR 内更新 `CHANGELOG.md`、受影响的 ADR 与用例
-计数；落版时清掉 `[Unreleased]`、`目标 X.Y`、`未发版` 这类临时标注。README 里的命令行语义、
-产物路径属于“公开事实”，每次涉及就同步；用例数量、示例数量不在 README 重复记录，改为
-指向 §4.1 的权威来源。
+**不留悬空标注**：公开行为变更必须在同一个 PR 内更新 `CHANGELOG.md` 与受影响的 ADR；
+用例数量由 CI 报告，不在文档里手工维护。落版时清掉 `[Unreleased]`、`目标 X.Y`、`未发版`
+这类临时标注。README 里的命令行语义、产物路径属于“公开事实”，每次涉及就同步；用例数量、
+示例数量不在 README 重复记录，改为指向 §4.1 的权威来源。
 
 ## 5. 禁止事项（速查）
 
@@ -217,15 +221,15 @@ PR 汇报必须包含 **Documentation Consistency**：
 
 ### 6.6 PR 合并策略
 
-策略本身见 [`AGENTS.md` §7](AGENTS.md)（Pull Request Merge Policy）；本节只写合并前要做的检查：
+策略本身（默认 Create a merge commit、Squash 的适用条件、不得改写已推送历史）见
+[`AGENTS.md` §7](AGENTS.md)。本节只列合并前要做的检查：
 
-1. 先看 PR 的完整提交列表与 diff，不要只看描述。
-2. PR 包含多个有意义的独立提交时，默认 Create a merge commit，保留原始提交。
-3. 只有提交主要是临时、琐碎或逻辑上不可分割的改动时才考虑 Squash；Squash 前确认不会丢失提交级历史或作者归属。
-4. 不得为了缩短 commit 数量而 Squash；不得默认使用 Rebase and merge。
-5. Release PR 必须使用 Create a merge commit，保留发布集成边界。
-6. 无法判断是否应 Squash 时，先向用户说明候选提交与理由，由用户决定，不自行合并。
-7. 未经明确授权，不对已推送或已发布分支执行 Squash、Rebase 或 Force Push。
+1. 看 PR 的完整提交列表与 diff，不要只看描述。
+2. 逐条确认提交是否有独立语义，以便判断 Squash 是否会丢失提交级历史或作者归属。
+3. 确认 Release PR 的集成边界与 release commit 是否独立、是否位于最后。
+4. 无法判断是否应 Squash、或需要 Rebase/Force Push 时，说明候选提交与理由，由用户决定，
+   不自行合并或改写。
+5. 合并前确认构建、测试与 CI 通过；正式 tag 指向 master 上已验证的合并提交。
 
 ### 6.7 Message 数据与元数据检查
 

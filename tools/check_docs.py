@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Check documentation consistency without hard-coding changeable facts.
+"""Check deterministic documentation facts, without hard-coding counts.
+
+Scope: only facts that can be verified mechanically. Prose quality and whether a
+CHANGELOG/ADR update is semantically sufficient stay with the change-impact
+review, not with this script. Keep it dependency-free.
 
 Checks:
   1. Every example directory has an add_subdirectory() entry and is listed in
      examples/README.md; every add_subdirectory() target exists.
-  2. Relative markdown links in the main documents point at existing paths.
+  2. Every required document exists.
+  3. Relative markdown links in the required documents point at existing paths.
 
 Exit code is 0 when everything is consistent, 1 otherwise.
 """
@@ -18,7 +23,7 @@ EXAMPLES_DIR = os.path.join(ROOT, "examples")
 EXAMPLE_NAME = re.compile(r"^\d+-[a-z0-9-]+$")
 ADD_SUBDIRECTORY = re.compile(r"^\s*add_subdirectory\(([^)\s]+)\)", re.MULTILINE)
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-DOCUMENTS = [
+REQUIRED_DOCUMENTS = [
     "README.md",
     "AGENTS.md",
     "HARNESS.md",
@@ -66,9 +71,10 @@ def check_examples():
 
 
 def check_links():
-    for document in DOCUMENTS:
+    for document in REQUIRED_DOCUMENTS:
         path = os.path.join(ROOT, document)
         if not os.path.exists(path):
+            errors.append("{}: required document is missing".format(document))
             continue
         for target in LINK.findall(read(path)):
             if target.startswith(("http://", "https://", "mailto:", "#")):
