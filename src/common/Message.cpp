@@ -17,14 +17,12 @@
 namespace nexusflow {
 
 uint64_t GetCurrentTimestamp() {
-    // Read the clock per message. A previous per-thread cache refreshed every
-    // 64 messages, which let a message created after an idle period (or at a
-    // low frame rate) carry a stale creation time -- at 60 FPS the cache
-    // spanned about one second.
+    // Explicit wall-clock helper. Message no longer calls this on construction:
+    // callers assign MessageMeta::timestamp only when an event time is needed.
     //
-    // This is a wall clock (UTC), not a monotonic clock: it is meant to record
-    // creation time, not to measure elapsed intervals. The coarse variants are
-    // chosen for cost on the hot path; their resolution is system-dependent
+    // This is a wall clock (UTC), not a monotonic clock: use it to record when
+    // something happened, never to measure elapsed intervals or latency. The
+    // coarse variants are chosen for cost; their resolution is system-dependent
     // (on Windows it follows the system time update interval, which is not a
     // fixed 15.6 ms and may be configured per machine).
 #if defined(_WIN32)
