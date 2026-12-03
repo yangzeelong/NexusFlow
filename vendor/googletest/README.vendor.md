@@ -12,10 +12,11 @@ Unit tests (`nexusflow_tests`). Build-time only; not installed or exported.
 
 ## Included files
 
-`CMakeLists.txt`, `googletest/`, `LICENSE`, `README.md`.
+`CMakeLists.txt`, `googletest/` (including its `docs/`, `samples/`, `test/`,
+`cmake/`, `include/` and `src/` directories), `LICENSE`, `README.md`.
 
-Upstream docs, CI configuration, Bazel files and `googlemock/` are omitted;
-`BUILD_GMOCK=OFF` is set in `cmake/3rdparty/gtest.cmake`.
+`googlemock/`, CI configuration and Bazel files are omitted; `BUILD_GMOCK=OFF`
+is set in `cmake/3rdparty/gtest.cmake`.
 
 ## Local modifications
 

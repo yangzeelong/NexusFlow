@@ -47,7 +47,7 @@
 
 ### Changed
 
-- Remove the built-in `timestamp` field from `MessageMeta`. Message timestamps are application-specific
+- **breaking**：Remove the built-in `timestamp` field from `MessageMeta`. Message timestamps are application-specific
   metadata and should be defined in user-provided data structures rather than imposed by the framework.
   This avoids introducing unnecessary storage and maintenance overhead for every message, while keeping
   the core message abstraction lightweight and flexible. A new example demonstrates how to attach

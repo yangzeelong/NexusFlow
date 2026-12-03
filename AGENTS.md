@@ -110,8 +110,8 @@ cmake --build build --config Release --parallel 16
 ./build/tests/Release/nexusflow_tests.exe
 ```
 
-实测：`build/src/Release/nexusflow.lib` 编译通过，`nexusflow_tests` **241 tests
-from 35 suites，PASSED 241**（MSVC 19.40）。
+实测：`build/src/Release/nexusflow.lib` 编译通过，`nexusflow_tests` **240 tests
+from 35 suites，PASSED 240**（MSVC 19.40）。
 
 ---
 
