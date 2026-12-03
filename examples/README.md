@@ -1,6 +1,6 @@
 # Examples
 
-Six small programs, each focused on one part of the framework. They are built
+Seven small programs, each focused on one part of the framework. They are built
 with `-DWITH_EXAMPLES=ON` (the default) and land under
 `build/examples/<dir>/` (Unix Makefiles) or `build/examples/<dir>/Release/`
 (Visual Studio).
@@ -13,6 +13,7 @@ with `-DWITH_EXAMPLES=ON` (the default) and land under
 | 4 | [`4-lifecycle-hooks`](4-lifecycle-hooks/) | `OnStop`, `OnError`, `OnDropped`, and the queue-full policy |
 | 5 | [`5-passive-source-and-metrics`](5-passive-source-and-metrics/) | `Pipeline::Push()`, custom metrics, per-hop timings, snapshots |
 | 6 | [`6-thread-pool`](6-thread-pool/) | One thread per module vs. a shared thread pool |
+| 7 | [`7-business-timestamp`](7-business-timestamp/) | A timestamp kept in a custom payload and read downstream |
 
 Shared helpers live in [`common/ExampleRunner.hpp`](common/ExampleRunner.hpp):
 logger setup plus the `Init -> Start -> run -> Stop -> DeInit` shape.
@@ -39,9 +40,10 @@ cmake --build build --parallel 16
 ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks
 ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks --cancel
 
-# 5 and 6: no arguments
+# 5, 6 and 7: no arguments
 ./build/examples/5-passive-source-and-metrics/nexusflow_passive_source_metrics
 ./build/examples/6-thread-pool/nexusflow_thread_pool
+./build/examples/7-business-timestamp/nexusflow_business_timestamp
 ```
 
 On Windows the executables are under `build/examples/<dir>/Release/`.
