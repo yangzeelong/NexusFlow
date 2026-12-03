@@ -168,3 +168,14 @@ tag 标识。完整规则（命名、生命周期、发布与维护分支）见 
 5. Release PR 必须使用 Create a merge commit，保留发布集成边界。
 6. 无法判断是否应 Squash 时，先向用户说明候选提交与理由，由用户决定，不自行合并。
 7. 未经明确授权，不对已推送或已发布分支执行 Squash、Rebase 或 Force Push。
+
+### 6.7 时钟使用检查
+
+原则见 [`AGENTS.md` §8](AGENTS.md)。涉及时间读取的改动，提交前检查：
+
+1. 高频路径（`Message` 构造、模块 `Process`、`Dispatcher`、队列）默认不读时钟；新增读取必须有按需开关与 Benchmark 证据。
+2. 墙上事件时间用 `nexusflow::GetCurrentTimestamp()` 显式赋值，默认 `MessageMeta::timestamp == 0`。
+3. 时延与耗时统计只用 `steady_clock`；不得写入或比较 `MessageMeta::timestamp`。
+4. `EnableModuleTimings()` 关闭、`--observe none` 时确认没有额外的时钟读、锁或原子操作。
+5. 平台专用时钟 API 的替换或保留，必须有 A/B 数据；报告总量、中位数、波动与测量口径。
+6. 不把未测量的理论收益写成结论；同时保留原始测试数据。

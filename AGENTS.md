@@ -229,3 +229,18 @@ from 35 suites，PASSED 241**（MSVC 19.40）。
 - Rebase and merge is not the default strategy and should generally be avoided.
 - Release PRs must use Create a merge commit to preserve the release integration boundary.
 - Never rewrite published branch history without explicit authorization.
+
+---
+
+## 8. Clock Usage Policy
+
+本节约束所有涉及时间读取的代码；提交前的执行检查见 [`HARNESS.md` §6.7](HARNESS.md)。
+
+1. `Message` 的默认构造和普通数据流转不读取系统时钟；`MessageMeta::timestamp` 默认 `0`（未设置）。
+2. 墙上时间（Unix Epoch 毫秒）只用于业务事件时间、日志和跨系统时间记录，通过
+   `nexusflow::GetCurrentTimestamp()` 显式赋值。
+3. Benchmark、执行耗时和延迟测量必须使用单调时钟（`std::chrono::steady_clock`），不得使用墙上时钟。
+4. 计时、追踪和性能采样默认关闭，按需开启（如 `EnableModuleTimings()`、`--observe full`）。
+5. 不得为了毫秒级时间戳在高频数据路径中无条件读取系统时钟。
+6. 平台专用时钟 API 必须有实际 Benchmark 数据支撑，不能仅凭理论推断替换标准库实现。
+7. 不允许把 Unix Epoch 时间与 monotonic time 混用；二者不得相互比较或相减。
