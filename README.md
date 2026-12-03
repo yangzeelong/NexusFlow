@@ -18,7 +18,7 @@ The core idea of the framework is to decompose complex processing workflows into
 | `--topology linear --modules 4 --capacity 16 --pool-size 4`<br>(Windows, 300 s) | **3.00 M msg/s** — 105% of the `--pool-size 0` row above |
 | `--topology linear --modules 16 --capacity 8 --pool-size 4`<br>(Windows, 5 s × 3) | **1.41 M msg/s**, +44% after the Windows timer fix |
 | `--topology inject --modules 6 --capacity 64`<br>(WSL2, 5 s × 3, cycle cost) | **5,005 cycles/msg**, about 1,000 per hop |
-| `nexusflow_tests` | **232 tests / 34 suites**, Windows MSVC + Linux GCC |
+| `nexusflow_tests` | **241 tests / 35 suites**, Windows MSVC + Linux GCC |
 
 ### What those numbers mean
 

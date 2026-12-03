@@ -52,10 +52,18 @@
   `Worker::AddJoinExpired()`、`Worker::m_joinTimeout`；旧名 `fusion*` 全部移除。
   配置键优先读 `joinTimeoutMs`，同时兼容旧拼写 `fusionTimeoutMs`（保留一个版本）。
 - 基准文档 §14.5 的池化对比改用 60 s 窗口重测：此前 5 s 窗口在 WSL2 上量到的是进程/虚拟机启动后的爬坡段，非池化吞吐被低估约 2 倍；同时把“跨平台 p0 数字至少用 60 s 窗口”写进测量协议。
+
+### Performance
+
 - 2.0 热路径收尾（`perf/round2`）：SPSC 队列在 2 的幂容量时用位掩码代替取模，自旋轮询拆分并降频，
   自旋重试时延迟刷新 cached head；消息 id 改为每线程按 64 个一块领取；单输入边跳过候选扫描；
-  单订阅者广播跳过 `unordered_map` 遍历。公开 API 不变。空链吞吐 +4.8%（A/B 3/3 轮），
-  compute 持平（差值在噪声内）；数据与口径见 `benchmarks/PERFORMANCE.zh-CN.md` §17。
+  单订阅者广播跳过 `unordered_map` 遍历。公开 API 不变。空链吞吐 +4.8%（A/B 3/3 轮同向），
+  compute 的差值在 −0.8% ~ +3.2% 之间翻转，按噪声处理、不宣称提升；数据与口径见
+  `benchmarks/PERFORMANCE.zh-CN.md` §17。
+- 线程池空闲退避改为“4096 轮 PAUSE → 4096 轮 yield → 1 ms 停泊”，修复 MSVC 把
+  `sleep_for(10us/50us)` 向上取整成 `Sleep(1)` 并按系统 tick 醒来导致的 tick 级停顿
+  （实测 1.9 ms，默认分辨率下 15.4 ms）。MSVC 上 pool4 由 pool0 的 63–68% 回到 93.6%，
+  L16cap8 p4 提升 44%；机制与 API 对照见 `benchmarks/TIMERS.md`。
 
 ### Fixed
 
@@ -65,11 +73,6 @@
   启动失败回滚先通知取消并唤醒队列，再等待线程退出，清理所有 actor 的线程池关联，允许修正配置后重试。
 - 修复 `SendTo()` 丢弃通知的目标边名引用：暂存输出清空后，`OnDropped()` 仍收到正确的 `to`。
 - 恢复可选逐跳计时的关闭路径：`Process()` 和 `OnStop()` 不需要计时时不读取时钟。
-- 线程池的空闲退避把 `sleep_for(10us/50us)` 当成"等一会儿"，而 MSVC 会向上取整成
-  `Sleep(1)` 并按系统 tick 醒来（实测 1.9 ms；默认分辨率下 15.4 ms），池线程又没有唤醒源，
-  于是每次空闲都让这一级流水线停一个 tick：MSVC 上 pool4 只有 pool0 的 63–68%。
-  退避阶梯改为"4096 轮 PAUSE → 4096 轮 yield → 1 ms 停泊"，pool4/pool0 回到 93.6%，
-  L16cap8 p4 提升 44%。机制与 API 对照见 `benchmarks/TIMERS.md`。
 
 ## [1.0.2] - 2026-11-23
 
