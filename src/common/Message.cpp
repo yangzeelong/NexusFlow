@@ -16,7 +16,7 @@
 
 namespace nexusflow {
 
-uint64_t Message::GetCurrentTimestamp() {
+uint64_t GetCurrentTimestamp() {
     // Read the clock per message. A previous per-thread cache refreshed every
     // 64 messages, which let a message created after an idle period (or at a
     // low frame rate) carry a stale creation time -- at 60 FPS the cache

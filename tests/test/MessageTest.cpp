@@ -39,9 +39,10 @@ TEST_F(MessageTest, BasicFunctionality) {
     // 3. Test metadata.
     auto meta = str_msg.GetMetaData();
     EXPECT_EQ(meta.sourceName, "TestSender");
-    // Message ID and Timestamp will vary, so just check for non-default values.
+    // Message ID varies, so just check for a non-default value.
     EXPECT_NE(meta.messageId, (uint64_t)-1); // A simple check.
-    EXPECT_GT(meta.timestamp, 0);
+    // Construction must not read the wall clock; the timestamp is opt-in.
+    EXPECT_EQ(meta.timestamp, 0u);
 }
 
 // --- Data Access Tests ---
@@ -258,22 +259,28 @@ TEST_F(MessageTest, MessageIdsAreUniqueAcrossThreadsAndIncreasingPerThread) {
     EXPECT_EQ(std::adjacent_find(all.begin(), all.end()), all.end()) << "two messages got the same id";
 }
 
-// The creation timestamp must follow the clock, not a per-thread message cache.
-// Before the fix the value was refreshed only every 64 messages, so the first
-// message after an idle period could carry a timestamp about a second old.
-TEST_F(MessageTest, TimestampReflectsCreationTimeAfterIdle) {
-    const Message first = MakeMessage(1);
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    const Message second = MakeMessage(2);
+// Message construction must not read the wall clock. The timestamp is opt-in:
+// it stays 0 until the caller assigns an event time explicitly.
+TEST_F(MessageTest, TimestampIsOptIn) {
+    Message empty;
+    EXPECT_EQ(empty.GetMetaData().timestamp, 0u);
 
+    Message message = MakeMessage(1);
+    EXPECT_EQ(message.GetMetaData().timestamp, 0u);
+
+    message.MetaData().timestamp = GetCurrentTimestamp();
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                          std::chrono::system_clock::now().time_since_epoch())
                          .count();
-    const auto stamp = static_cast<std::int64_t>(second.GetMetaData().timestamp);
-    // A stale cached value would be ~300 ms behind; allow scheduling jitter.
-    EXPECT_GE(stamp, now - 100) << "timestamp did not follow the clock after idle";
-    EXPECT_LE(stamp, now + 100);
-    EXPECT_GE(static_cast<std::int64_t>(second.GetMetaData().timestamp) -
-                  static_cast<std::int64_t>(first.GetMetaData().timestamp),
-              200);
+    const auto stamp = static_cast<std::int64_t>(message.GetMetaData().timestamp);
+    EXPECT_GT(stamp, 0);
+    EXPECT_GE(stamp, now - 1000);
+    EXPECT_LE(stamp, now + 1000);
+
+    // Copying and moving carry the metadata as-is; nothing re-stamps the message.
+    Message copy = message;
+    Message moved = std::move(copy);
+    EXPECT_EQ(moved.GetMetaData().timestamp, message.GetMetaData().timestamp);
+    EXPECT_EQ(moved.GetMetaData().messageId, message.GetMetaData().messageId);
+    EXPECT_EQ(moved.GetMetaData().sourceName, message.GetMetaData().sourceName);
 }

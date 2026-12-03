@@ -19,6 +19,15 @@
 namespace nexusflow {
 
 /**
+ * @brief Returns the current wall-clock time in milliseconds since the Unix epoch.
+ *
+ * Message construction does not call this: `MessageMeta::timestamp` stays 0
+ * ("not set") until the caller assigns it explicitly. This is a wall clock, not
+ * a monotonic clock; do not use it to measure elapsed time or latency.
+ */
+uint64_t GetCurrentTimestamp();
+
+/**
  * @brief The source name a message carries.
  *
  * Stored out of line (an immutable string behind a shared_ptr) so MessageMeta
@@ -92,7 +101,10 @@ struct MessageMeta {
     // says nothing about creation order: do not use it to compare ages, and do
     // not infer a sequence from it. Ordering/replay would need a separate id.
     uint64_t messageId = 0;
-    uint64_t timestamp = 0; // Wall-clock creation time, milliseconds since epoch
+    // Wall-clock time in milliseconds since the Unix epoch; 0 means "not set".
+    // Message does not read the clock on construction -- set it explicitly when
+    // an event time is actually needed.
+    uint64_t timestamp = 0;
     SourceName sourceName;  // The name of the source of the message
 
     // Per-stage elapsed time, keyed by module name. The map is shared between
@@ -167,7 +179,6 @@ public:
         m_content = std::make_shared<Model<DT>>(std::forward<T>(data));
 
         m_metaData.messageId = GenerateMessageId();
-        m_metaData.timestamp = GetCurrentTimestamp();
         m_metaData.sourceName = std::move(sourceName);
     }
 
@@ -329,10 +340,6 @@ private:
         }
         return next++;
     }
-
-    // Defined in src/common/Message.cpp so this header does not pull <windows.h>
-    // (and its WIN32_LEAN_AND_MEAN / NOMINMAX macros) into every downstream TU.
-    static uint64_t GetCurrentTimestamp();
 
 private:
     // The single shared_ptr that manages the lifetime and sharing of the internal Model object.
