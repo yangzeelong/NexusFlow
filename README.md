@@ -253,14 +253,11 @@ void runWithBuilder() {
     auto outputModule   = std::make_shared<MockOutputModule>("OutputNode");
 
     auto pipeline = PipelineBuilder()
-                        .AddModule(inputModule)
-                        .AddModule(process1Module)
-                        .AddModule(process2Module)
-                        .AddModule(outputModule)
-                        .Connect("InputNode", "ProcessNode1")
-                        .Connect("InputNode", "ProcessNode2")
-                        .Connect("ProcessNode1", "OutputNode")
-                        .Connect("ProcessNode2", "OutputNode")
+                        .AddModules(inputModule, process1Module, process2Module, outputModule)
+                        .Connect(inputModule, process1Module)
+                        .Connect(inputModule, process2Module)
+                        .Connect(process1Module, outputModule)
+                        .Connect(process2Module, outputModule)
                         .Build();
     if (!pipeline) {
         throw std::runtime_error("Failed to build pipeline.");

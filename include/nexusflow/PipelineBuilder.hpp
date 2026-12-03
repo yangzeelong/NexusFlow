@@ -41,12 +41,35 @@ public:
     PipelineBuilder& AddModule(const std::shared_ptr<Module>& module);
 
     /**
+     * @brief Adds several module instances in one call.
+     * @details Same as calling AddModule() once per instance:
+     * `builder.AddModules(a, b, c)`.
+     * @return A reference to this builder, for method chaining (fluent interface).
+     */
+    template <typename... Modules>
+    PipelineBuilder& AddModules(const std::shared_ptr<Module>& first, const Modules&... rest) {
+        AddModule(first);
+        const int expanded[] = {0, (AddModule(rest), 0)...};
+        (void)expanded;
+        return *this;
+    }
+
+    /**
      * @brief Defines a connection from one module to another.
      * @param srcModuleName The name of the source module.
      * @param dstModuleName The name of the destination module.
      * @return A reference to this builder for chaining.
      */
     PipelineBuilder& Connect(const std::string& srcModuleName, const std::string& dstModuleName);
+
+    /**
+     * @brief Defines a connection between two module instances.
+     * @details Equivalent to Connect(src->GetModuleName(), dst->GetModuleName()).
+     * @param srcModule The source module instance.
+     * @param dstModule The destination module instance.
+     * @return A reference to this builder for chaining.
+     */
+    PipelineBuilder& Connect(const std::shared_ptr<Module>& srcModule, const std::shared_ptr<Module>& dstModule);
 
     /**
      * @brief Supplies the per-module config of an already added module.
