@@ -26,6 +26,14 @@
 | --- | --- | --- | --- |
 |  |  |  |  |
 
+## Documentation Consistency
+
+<!-- 按 HARNESS.md §4.2 的 Change Impact Matrix 检查；没有改动的写“不需要”，不要留空。 -->
+
+- Updated:
+- Checked, no changes required:
+- Not applicable: <!-- 可选 -->
+
 ## 怎么验证的
 
 - [ ] 构建零错误（`cmake --build build --config Release --parallel`）

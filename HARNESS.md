@@ -10,9 +10,12 @@
 
 | 想看什么 | 去哪 |
 |---|---|
-| 怎么构建、怎么跑测试、代码结构 | [`AGENTS.md`](AGENTS.md) §2 / §4 |
+| 怎么构建、怎么跑测试、代码结构 | [`AGENTS.md`](AGENTS.md) §2 / §3 |
+| Example 清单与构建目标 | `examples/README.md` / `examples/CMakeLists.txt` |
+| 测试数量 | 测试运行输出；CI 的 `EXPECTED_*` |
+| 文档职责与变更检查 | 本文件 §4 |
 | 测量协议（阶梯、重复次数、噪声、口径） | [`benchmarks/README.md` 的「测量协议」节](benchmarks/README.md#测量协议) |
-| 性能数据 | `benchmarks/PERFORMANCE-<machine>.md` |
+| 性能数据 | `benchmarks/PERFORMANCE.md`（英文）与 `benchmarks/PERFORMANCE.zh-CN.md`（中文） |
 | 平台事实（定时器、绑核、perf） | `docs/platform/` |
 | 设计文档与决策 | `docs/design/`、`docs/adr/` |
 | 复盘、长文、跨项目对比 | [engineering-notes](https://github.com/yangzeelong/engineering-notes) |
@@ -86,18 +89,73 @@ tag 标识。完整规则（命名、生命周期、发布与维护分支）见 
 
 ## 4. 文档约束
 
-4.1 `docs/` 只放两类：`platform/`（会随平台版本变的**事实**）与 `design/`（与实现同源的
+### 4.1 唯一事实源（Single Source of Truth）
+
+| 信息类型 | 权威来源 |
+|---|---|
+| Example 清单与用途 | `examples/README.md` |
+| Example 构建目标 | `examples/CMakeLists.txt` |
+| 测试实现与实际数量 | `tests/` 源码与测试运行输出（CI 的 `EXPECTED_TEST_COUNT`/`EXPECTED_SUITE_COUNT`） |
+| 公开 API | `include/nexusflow/` |
+| 构建选项与默认值 | 根 `CMakeLists.txt` 与 `cmake/` |
+| 配置行为 | 配置实现与对应测试 |
+| Benchmark 方法与结果 | `benchmarks/README.md` 与 `benchmarks/PERFORMANCE*.md` |
+| 架构设计决策 | `docs/adr/` |
+| 开发流程与 Agent 约束 | 本文件；操作入口见 [`AGENTS.md`](AGENTS.md) |
+
+其他文档可以解释、总结或链接权威来源，但不要重复维护会变的事实。判断标准：
+这个数字或清单下次代码变更时是否需要手动同步？需要，就放到权威来源，其他地方
+只留指针。
+
+### 4.2 Change Impact Matrix
+
+| 变更类型 | 必须检查 |
+|---|---|
+| 新增/删除 Example | `examples/README.md`、`examples/CMakeLists.txt` |
+| 公开 API 变更 | `CHANGELOG.md`、相关 API 文档、受影响的 Example |
+| `Message`/`MessageMeta` 语义变更 | 相关设计文档、测试、Example、`CHANGELOG.md` |
+| CMake 构建行为变更 | 构建说明（`README.md`、`AGENTS.md` §2）、CI 配置 |
+| 配置项及默认值变更 | 配置文档、配置测试、示例配置 |
+| Benchmark 变更 | `benchmarks/README.md`、测量方法与结果记录 |
+| 目录结构或模块职责变更 | 对应目录 README；必要时更新 `AGENTS.md` |
+| 架构决策变更 | 新增或更新 `docs/adr/`，并检查受影响的实现与文档 |
+
+`必须检查` 不等于 `必须修改`：检查后判断是否需要动文档，不为了满足清单制造无意义
+改动。确认不影响文档时，在 PR 的 Documentation Consistency 里注明。
+
+### 4.3 文档更新责任
+
+每次涉及代码变更，按顺序完成：
+
+1. 识别本次修改涉及的模块与公开行为。
+2. 按 §4.2 的矩阵检查相关文档。
+3. 更新必要的权威来源（§4.1）。
+4. 检查是否存在重复维护或过期描述，发现就删掉重复项、保留指针。
+5. 提交前检查最终 diff，确认文档改动与代码改动一致。
+
+PR 汇报必须包含 **Documentation Consistency**：
+
+- `Updated`：本次更新的文档。
+- `Checked, no changes required`：检查过但不需要修改的文档。
+- `Not applicable`：可选，与本次变更无关的文档。
+
+### 4.4 文档存放与长期决策
+
+`docs/` 只放两类：`platform/`（会随平台版本变的**事实**）与 `design/`（与实现同源的
 **设计**）。复盘、长文、跨项目对比放 `engineering-notes`，本仓只维护链接。
 
-4.2 会活过 PR 的决策写成 ADR，放 `docs/adr/`，一页纸：状态 / 背景 / 决定 /
+会活过 PR 的决策写成 ADR，放 `docs/adr/`，一页纸：状态 / 背景 / 决定 /
 后果 / 备选 / 什么时候该重看。
 
-4.3 **同一段事实不写两处**：流程约束在本文件，测量在 `benchmarks/README.md`「测量协议」，设计在 `docs/design/`；
-其它地方只留指针。
+### 4.5 不重复、不悬空
 
-4.4 **不留悬空标注**：公开行为变更必须在同一个 PR 内更新 `CHANGELOG.md`、受影响的 ADR 与用例
-计数；落版时清掉 `[Unreleased]`、`目标 X.Y`、`未发版` 这类临时标注。README 里的用例数、
-命令行语义、产物路径也属于“公开事实”，每次涉及就同步，不要等下次发布。
+**同一段事实不写两处**：流程约束在本文件，测量在 `benchmarks/README.md`「测量协议」，设计在 `docs/design/`；
+其它地方只留指针。示例清单与构建目标按 §4.1 的权威来源维护，`AGENTS.md` 只放链接。
+
+**不留悬空标注**：公开行为变更必须在同一个 PR 内更新 `CHANGELOG.md`、受影响的 ADR 与用例
+计数；落版时清掉 `[Unreleased]`、`目标 X.Y`、`未发版` 这类临时标注。README 里的命令行语义、
+产物路径属于“公开事实”，每次涉及就同步；用例数量、示例数量不在 README 重复记录，改为
+指向 §4.1 的权威来源。
 
 ## 5. 禁止事项（速查）
 

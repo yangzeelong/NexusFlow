@@ -4,6 +4,9 @@
 规则；扩展专属规程在 `extensions/<name>/AGENTS.md`（AI-Football 见
 [`extensions/aifootball/AGENTS.md`](extensions/aifootball/AGENTS.md)）。
 
+容易变化的事实（示例清单、测试数量、构建选项默认值等）不在本文件维护；权威来源
+与变更检查清单见 [`HARNESS.md` §4](HARNESS.md)。
+
 ---
 
 ## 1. 这是什么项目
@@ -23,12 +26,12 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | `include/nexusflow/` | 公开头文件（Message/Module/Pipeline/PipelineBuilder/ModuleFactory/MetricsCollector/Logging…） |
 | `src/` | 框架实现：`base/`（Graph、队列）、`core/`（Worker）、`module/`（ModuleActor）、`dispatcher/`、`pipeline/impl/`、`common/`（MetricsCollector、Logging 实现） |
 | `include/nexusflow/common/` | 公开的 header-only 容器/工具：`Any`、`ConcurrentQueue`、`Optional`、`ViewPtr`（`Nexusflow::nexusflow_common` INTERFACE target） |
-| `tests/test/` | gtest 用例（`nexusflow_tests`，当前 240 个，见 §3）；**全部用例都在这一层**，没有第二处 test 目录 |
-| `examples/` | 6 个纯框架示例（索引见 `examples/README.md`）：`1-how-to-use`、`2-linear-vision-pipeline`、`3-joined-vision-pipeline`、`4-lifecycle-hooks`、`5-passive-source-and-metrics`、`6-thread-pool` |
+| `tests/test/` | gtest 用例（`nexusflow_tests`）；全部用例扁平放在这一层，文件名以 `Test.cpp` 结尾会自动进构建；数量以测试运行为准 |
+| `examples/` | 纯框架示例；清单与用途见 [`examples/README.md`](examples/README.md)，构建目标见 [`examples/CMakeLists.txt`](examples/CMakeLists.txt) |
 | `benchmarks/` | 两个基准目标：Google Benchmark 用例（`nexusflow_benchmarks`）与端到端吞吐（`pipeline_benchmark`，`--capacity`）；**全部基准源码都在这一层**；测量规则见 [`benchmarks/README.md` 的「测量协议」节](benchmarks/README.md#测量协议) |
 | `cmake/` | `include.cmake`（第三方依赖 include）、`Summary.cmake`、`3rdparty/*.cmake`（第三方依赖集成：FetchContent 与 vendor） |
 | `extensions/` | 可选扩展；机制与新增扩展见 [`extensions/README.md`](extensions/README.md) |
-| `tools/` | 仓库级脚本（`clang-format-all.sh`） |
+| `tools/` | 仓库级脚本（格式化、文档一致性检查等） |
 
 ### 代码地图（改哪里找哪里）
 
@@ -110,9 +113,6 @@ cmake --build build --config Release --parallel 16
 ./build/tests/Release/nexusflow_tests.exe
 ```
 
-实测：`build/src/Release/nexusflow.lib` 编译通过，`nexusflow_tests` **240 tests
-from 35 suites，PASSED 240**（MSVC 19.40）。
-
 ---
 
 ## 3. 测试
@@ -121,8 +121,9 @@ from 35 suites，PASSED 240**（MSVC 19.40）。
 ./build/tests/nexusflow_tests   # Unix（Makefiles 默认布局）；Windows 见上（build/tests/Release/）
 ```
 
-- 当前 240 个用例（35 个 suite）：消息 8、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 6、日志 8、Config 3、MessageMeta 3、SpscQueue 20、SpscMessageStress 1、Timer 2、模块钩子 21、Pipeline 生命周期 6、Pipeline 严格生命周期 5、Pipeline 边模式 10、Pipeline 错误路径 15、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 9、Pipeline 上下文 12、Pipeline 排水 5、Pipeline 取消 7、Pipeline 停机计时 4、Pipeline 停止报告 3、Worker 行为 9、Worker 启动 3、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5、SourcePacer 2。
-- 用例数随手改：`./build/tests/Release/nexusflow_tests.exe --gtest_list_tests` 数一遍，别照抄本节。
+- 用例与 suite 数量不写死在文档里：以 `./build/tests/nexusflow_tests --gtest_list_tests`
+  或实际运行输出为准；CI 会把二进制里的数量与 `EXPECTED_TEST_COUNT`/`EXPECTED_SUITE_COUNT`
+  比对，漂移即失败。
 - 改框架（Message/Module/Pipeline/Dispatcher/Graph/Timer）**必须**跑；不要为了
   让测试通过而改测试语义。
 
@@ -218,8 +219,6 @@ from 35 suites，PASSED 240**（MSVC 19.40）。
 
 本节是长期的、不可违反的行为约束；PR 合并前要执行的具体检查见
 [`HARNESS.md` §6.6](HARNESS.md)。
-
-### Pull Request Merge Policy
 
 - Create a merge commit is the default merge strategy.
 - Preserve meaningful commits whenever possible.
