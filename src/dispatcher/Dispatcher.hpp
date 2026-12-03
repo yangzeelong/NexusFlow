@@ -182,13 +182,19 @@ private:
     }
 
     /// True when every output queue has room for one more message.
-    bool OutputsHaveRoom() const {
+    bool OutputsHaveRoom() const { return FirstFullOutput() == nullptr; }
+
+    /// Returns the first output edge that is full, or nullptr when every edge
+    /// has room. The name matters for a kDropCurrent refusal: the whole message
+    /// is dropped, but OnDropped().to must point at a queue that really was
+    /// full, not at an arbitrary subscriber.
+    const std::string* FirstFullOutput() const {
         for (const auto& pair : m_subscriberMap) {
             if (QueueFull(pair.second)) {
-                return false;
+                return &pair.first;
             }
         }
-        return true;
+        return nullptr;
     }
 
     /// Counts a message the drop policy refused before any push (a full queue under

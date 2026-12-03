@@ -19,18 +19,22 @@ void Dispatcher::Broadcast(const Message& message) {
         // one either, and a full edge is a policy drop (kQueueFull) even while
         // the pipeline drains. Adding the guard let a later failed tryPush on a
         // closing queue overwrite the notice with kQueueClosed.
-        if (m_policy == QueueFullPolicy::kDropCurrent && !OutputsHaveRoom()) {
-            RecordPolicyDrop(pair.first);
-            return;
+        if (m_policy == QueueFullPolicy::kDropCurrent) {
+            if (const std::string* full = FirstFullOutput()) {
+                RecordPolicyDrop(*full);
+                return;
+            }
         }
         if (!PushTo(pair.first, pair.second, message)) {
             RecordDroppedPush(pair.first);
         }
         return;
     }
-    if (m_policy == QueueFullPolicy::kDropCurrent && !OutputsHaveRoom()) {
-        RecordPolicyDrop(m_subscriberMap.begin()->first);
-        return;
+    if (m_policy == QueueFullPolicy::kDropCurrent) {
+        if (const std::string* full = FirstFullOutput()) {
+            RecordPolicyDrop(*full);
+            return;
+        }
     }
     for (auto& pair : m_subscriberMap) {
         auto& subscriber = pair.second;
@@ -49,18 +53,22 @@ void Dispatcher::Broadcast(Message&& message) {
         const auto& pair = *m_singleSubscriber;
         // Same as the const overload: a full edge stays a kQueueFull policy drop
         // during the drain, matching the general broadcast path.
-        if (m_policy == QueueFullPolicy::kDropCurrent && !OutputsHaveRoom()) {
-            RecordPolicyDrop(pair.first);
-            return;
+        if (m_policy == QueueFullPolicy::kDropCurrent) {
+            if (const std::string* full = FirstFullOutput()) {
+                RecordPolicyDrop(*full);
+                return;
+            }
         }
         if (!PushTo(pair.first, pair.second, std::move(message))) {
             RecordDroppedPush(pair.first);
         }
         return;
     }
-    if (m_policy == QueueFullPolicy::kDropCurrent && !OutputsHaveRoom()) {
-        RecordPolicyDrop(m_subscriberMap.begin()->first);
-        return;
+    if (m_policy == QueueFullPolicy::kDropCurrent) {
+        if (const std::string* full = FirstFullOutput()) {
+            RecordPolicyDrop(*full);
+            return;
+        }
     }
     auto first = m_subscriberMap.begin();
     if (first == m_subscriberMap.end()) {

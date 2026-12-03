@@ -115,6 +115,21 @@ bool Worker::IsRunning() const {
 }
 
 void Worker::IdleAfterEmptyOutput() {
+    const auto idleBudget = std::chrono::milliseconds(m_sourceIdleMs);
+    if (m_externalProducer) {
+        // Pipeline::Push() fills this source's output edges from the caller's
+        // thread. The worker must not touch those queues' producer side:
+        // waitForRoom() shares the adaptive spin budget and the producer-waiting
+        // flag with the real producer, so calling it here is a data race on the
+        // budget and can swallow a wake-up. Pace by the idle budget instead; the
+        // input wait inside Process() wakes this worker when work arrives.
+        if (idleBudget.count() > 0) {
+            std::this_thread::sleep_for(idleBudget);
+        } else {
+            std::this_thread::yield();
+        }
+        return;
+    }
     if (m_outputQueues.empty()) {
         // Nothing to watch: no edge of ours can be full, and the next invocation
         // is the only thing that can tell us otherwise. Come back immediately;
@@ -122,7 +137,6 @@ void Worker::IdleAfterEmptyOutput() {
         // definition, and Module::Process() is the place that decides its pace.
         return;
     }
-    const auto idleBudget = std::chrono::milliseconds(m_sourceIdleMs);
     ViewPtr<MessageQueue> fullEdge;
     for (const auto& queue : m_outputQueues) {
         // capacity() <= 0 means unbounded, and an unbounded edge is never full.

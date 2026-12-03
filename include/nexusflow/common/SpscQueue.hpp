@@ -81,7 +81,7 @@ public:
     struct QueueCounters {
         std::size_t size          = 0;
         std::size_t capacity      = 0;    // 0 means unbounded
-        std::size_t highWaterMark = 0;
+        std::size_t highWaterMark = 0;    // Conservative peak estimate under concurrent push/pop.
         std::uint64_t pushed      = 0;
         std::uint64_t popped      = 0;
         std::uint64_t discardedTotal = 0;
@@ -1009,13 +1009,15 @@ private:
         // index line is already owned by this core, so the locked store is
         // cheap). Measured: release loses wake-ups.
         m_tail.store(tail + 1, m_localMode ? std::memory_order_relaxed : std::memory_order_seq_cst);
-        if (size + 1 > m_highWaterMark.load(std::memory_order_relaxed)) {
-            // `size` is an upper bound (the cached head may be stale), so confirm
-            // against the real head before recording a new water mark.
-            const std::size_t trueSize = tail - m_head.load(std::memory_order_acquire);
-            if (trueSize + 1 > m_highWaterMark.load(std::memory_order_relaxed)) {
-                m_highWaterMark.store(trueSize + 1, std::memory_order_relaxed);
-            }
+        // m_cachedHead is a lower bound on the real head, so size + 1 is a
+        // conservative upper bound on the depth reached by this push. Do not
+        // re-read m_head after publishing: the consumer may already have popped
+        // this item, making tail - head wrap to SIZE_MAX (and +1 wrap to zero).
+        // The estimate can overstate the exact peak when the cached head is stale,
+        // but it never loses a peak because the consumer wins this race.
+        const std::size_t candidateHighWater = size + 1;
+        if (candidateHighWater > m_highWaterMark.load(std::memory_order_relaxed)) {
+            m_highWaterMark.store(candidateHighWater, std::memory_order_relaxed);
         }
         return true;
     }

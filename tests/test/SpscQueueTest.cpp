@@ -121,6 +121,30 @@ TEST(SpscQueueTest, StatsTrackCountersAndCapacity) {
     EXPECT_EQ(stats.popped, 1u);
 }
 
+TEST(SpscQueueTest, HighWaterMarkDoesNotWrapWhenConsumerImmediatelyPops) {
+    SpscQueue<int> queue(1);
+    for (int i = 0; i < 256; ++i) {
+        // Reset only while the queue is idle, then race the next push against
+        // a consumer already waiting to pop the newly published item.
+        queue.resetHighWaterMark();
+        std::atomic<bool> start{false};
+        std::thread consumer([&queue, &start]() {
+            while (!start.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            int value = 0;
+            while (!queue.tryPop(value)) {
+                std::this_thread::yield();
+            }
+        });
+
+        start.store(true, std::memory_order_release);
+        EXPECT_TRUE(queue.push(i));
+        consumer.join();
+        EXPECT_EQ(queue.GetStats().highWaterMark, 1u) << "iteration " << i;
+    }
+}
+
 TEST(SpscQueueTest, UnboundedCapacityFallsBackToTheLockedQueue) {
     SpscQueue<int> queue(-1);
     EXPECT_FALSE(queue.hasLockFreeStorage());
