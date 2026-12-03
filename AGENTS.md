@@ -210,3 +210,22 @@ from 35 suites，PASSED 241**（MSVC 19.40）。
    上用 Git Bash 时 `git` 默认 `autocrlf=false`，会把整个工作区显示成 CRLF 假 diff。
 6. 汇报带**数字 + 命令原文**；拿不准标"未确认"，不要猜。
 7. **流程与提交约束**：提交收敛、PR 只能由用户提交、PR 自解释（架构对比表 + 新增函数说明）、文档落点——全部见 [`HARNESS.md`](HARNESS.md)。
+8. **合并策略**：PR 默认 Create a merge commit，不得为缩短历史而 Squash；未经明确授权不得改写已推送分支历史。规则见 §7。
+
+---
+
+## 7. Pull Request Merge Policy
+
+本节是长期的、不可违反的行为约束；PR 合并前要执行的具体检查见
+[`HARNESS.md` §6.6](HARNESS.md)。
+
+### Pull Request Merge Policy
+
+- Create a merge commit is the default merge strategy.
+- Preserve meaningful commits whenever possible.
+- Squash merge is allowed only when a PR contains mostly temporary, trivial, or logically inseparable commits.
+- Do not squash a PR merely to make the commit history shorter.
+- Before squashing, verify that no meaningful commit-level history or attribution will be lost.
+- Rebase and merge is not the default strategy and should generally be avoided.
+- Release PRs must use Create a merge commit to preserve the release integration boundary.
+- Never rewrite published branch history without explicit authorization.

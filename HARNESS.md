@@ -156,3 +156,15 @@ tag 标识。完整规则（命名、生命周期、发布与维护分支）见 
 - tag 必须指向 `master` 上已验证的提交。
 - 常规发布不创建 `release/*` 分支。
 - 只有多个已发布版本需要各自修 bug 时，才使用维护分支。
+
+### 6.6 PR 合并策略
+
+策略本身见 [`AGENTS.md` §7](AGENTS.md)（Pull Request Merge Policy）；本节只写合并前要做的检查：
+
+1. 先看 PR 的完整提交列表与 diff，不要只看描述。
+2. PR 包含多个有意义的独立提交时，默认 Create a merge commit，保留原始提交。
+3. 只有提交主要是临时、琐碎或逻辑上不可分割的改动时才考虑 Squash；Squash 前确认不会丢失提交级历史或作者归属。
+4. 不得为了缩短 commit 数量而 Squash；不得默认使用 Rebase and merge。
+5. Release PR 必须使用 Create a merge commit，保留发布集成边界。
+6. 无法判断是否应 Squash 时，先向用户说明候选提交与理由，由用户决定，不自行合并。
+7. 未经明确授权，不对已推送或已发布分支执行 Squash、Rebase 或 Force Push。
