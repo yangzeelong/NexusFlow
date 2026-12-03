@@ -235,6 +235,22 @@ Per-run CSV rows: `comparison/results/windows.csv`, `comparison/results/wsl.csv`
 (header lines document the session; `cmp,`/`csv,` rows are measurements, `rss,`
 is the working set; every program in this part blocks instead of dropping).
 
+### NexusFlow v2.0.0-preview under the same protocol (2026-12-03)
+
+One dated row per case for the unreleased 2.0.0 build (`e864eb3`), measured with the
+Part I protocol: 6 modules / 5 edges, capacity 64, 8 pinned CPUs, empty 30 s × 3,
+compute 60 s × 3, one full warm-up discarded, medians. Only NexusFlow was rerun;
+the other implementations keep their 2026-11-26 rows, so these rows do not replace
+the cross-framework ranking above.
+
+| implementation | platform | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| NexusFlow v2.0.0-preview (default), empty | Windows | 3.656 [3.545 .. 3.799] | 109.7 | 0.27 | 1.63 | 5.95 | 5,574 | 35/79/90 |
+| NexusFlow v2.0.0-preview (default), compute | Windows | 0.423 [0.421 .. 0.423] | 25.4 | 2.37 | 14.06 | 5.94 | 48,047 | 450/636/676 |
+
+Raw rows: [`comparison/results/nexusflow-2.0.0-preview-20261203.csv`](comparison/results/nexusflow-2.0.0-preview-20261203.csv).
+`COMPARISON.md` is unchanged because its matrix was not rerun.
+
 ## Part II — NexusFlow's own parameter sweeps (same reference machine)
 
 Sections 0–16 below are NexusFlow's own parameter sweeps. The machine is the same as in

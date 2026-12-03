@@ -213,6 +213,20 @@ benchmarks/comparison/cmp_raw.exe --workers 4 --capacity 64 --cpus 8 \
 
 ---
 
+### NexusFlow v2.0.0-preview 同协议复测（2026-12-03）
+
+未发布的 2.0.0 构建（`e864eb3`）按第一部分协议各测一行：6 模块 / 5 条边、capacity 64、
+绑定 8 个逻辑 CPU、空链 30 s × 3、计算链 60 s × 3，丢弃一次完整预热，取中位数。
+只重跑了 NexusFlow，其他实现保留 2026-11-26 的行，因此这两行不替代上面的跨框架排名。
+
+| 实现 | 平台 | 吞吐（M frames/s） | delivered（M frames） | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| NexusFlow v2.0.0-preview（default），空链 | Windows | 3.656 [3.545 .. 3.799] | 109.7 | 0.27 | 1.63 | 5.95 | 5,574 | 35/79/90 |
+| NexusFlow v2.0.0-preview（default），计算链 | Windows | 0.423 [0.421 .. 0.423] | 25.4 | 2.37 | 14.06 | 5.94 | 48,047 | 450/636/676 |
+
+原始行：[`comparison/results/nexusflow-2.0.0-preview-20261203.csv`](comparison/results/nexusflow-2.0.0-preview-20261203.csv)。
+`COMPARISON.md` 未重跑，保持不变。
+
 ## 第二部分：NexusFlow 自身参数扫描（同一台基准机）
 
 以下 0–16 节是 NexusFlow 自身的参数扫描。机器与第一部分相同（i7-14700KF，20 物理 / 28 逻辑核），
