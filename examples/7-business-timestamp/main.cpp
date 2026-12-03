@@ -1,6 +1,7 @@
 // Timestamps belong to the application, not to MessageMeta. This example keeps
-// the creation time in the payload (TimedData) and shows that it survives copies
-// and forwarding through several modules unchanged.
+// the event time in the payload (TimedData) and shows that it survives forwarding
+// through several modules unchanged. Elapsed time is measured with a monotonic
+// clock, not by subtracting wall-clock values.
 //
 // Run:   nexusflow_business_timestamp
 
@@ -21,14 +22,24 @@ using namespace nexusflow;
 namespace {
 
 struct TimedData {
-    uint64_t timestamp = 0; // Unix Epoch milliseconds, written by the producer
+    uint64_t timestamp = 0;   // Event time: Unix Epoch ms from system_clock
+    uint64_t monotonicMs = 0; // Process-local steady_clock ms, for elapsed time only
     int value = 0;
 };
 
+// Wall clock: an externally meaningful event time. It can jump when the system
+// time is adjusted, so it must not be used to measure elapsed durations.
 uint64_t GetCurrentTimestampMs() {
     using namespace std::chrono;
     return static_cast<uint64_t>(
         duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
+}
+
+// Monotonic clock: only for measuring how long a frame took inside this process.
+uint64_t GetMonotonicMs() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(
+        duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
 // Stamps every frame with the wall clock before handing it to the DAG.
@@ -47,6 +58,7 @@ protected:
 
         TimedData data;
         data.timestamp = GetCurrentTimestampMs();
+        data.monotonicMs = GetMonotonicMs();
         data.value = m_next++;
         LOG_INFO("[{}] produced value={} timestamp={}", GetModuleName(), data.value, data.timestamp);
         Broadcast(MakeMessage(data));
@@ -57,8 +69,8 @@ private:
     int m_next = 0;
 };
 
-// Reads the business data and forwards it; the timestamp is part of the payload,
-// so it is copied with it and never rewritten by the framework.
+// Reads the business data and forwards the original Message, so both the
+// payload timestamp and framework metadata (for example messageId) are kept.
 class ForwardModule : public Module {
 public:
     explicit ForwardModule(const std::string& name) : Module(name) {}
@@ -70,7 +82,7 @@ protected:
         }
         const TimedData& data = inputMessage.Borrow<TimedData>();
         LOG_INFO("[{}] forwarding value={} timestamp={}", GetModuleName(), data.value, data.timestamp);
-        Broadcast(MakeMessage(data));
+        Broadcast(inputMessage);
     }
 };
 
@@ -85,8 +97,10 @@ protected:
             return;
         }
         const TimedData& data = inputMessage.Borrow<TimedData>();
-        const uint64_t now = GetCurrentTimestampMs();
-        const uint64_t ageMs = now >= data.timestamp ? now - data.timestamp : 0;
+        // Elapsed time uses the monotonic clock; the wall-clock timestamp is
+        // reported for its external meaning, never subtracted.
+        const uint64_t now = GetMonotonicMs();
+        const uint64_t ageMs = now >= data.monotonicMs ? now - data.monotonicMs : 0;
         LOG_INFO("[{}] received value={} timestamp={} age={} ms", GetModuleName(), data.value,
                  data.timestamp, ageMs);
     }
