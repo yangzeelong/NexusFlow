@@ -18,7 +18,7 @@ The core idea of the framework is to decompose complex processing workflows into
 | `--topology linear --modules 4 --capacity 16 --pool-size 4`<br>(Windows, 300 s) | **3.00 M msg/s** — 105% of the `--pool-size 0` row above |
 | `--topology linear --modules 16 --capacity 8 --pool-size 4`<br>(Windows, 5 s × 3) | **1.41 M msg/s**, +44% after the Windows timer fix |
 | `--topology inject --modules 6 --capacity 64`<br>(WSL2, 5 s × 3, cycle cost) | **5,005 cycles/msg**, about 1,000 per hop |
-| `nexusflow_tests` | **232 tests / 34 suites**, Windows MSVC + Linux GCC |
+| `nexusflow_tests` | **240 tests / 35 suites**, Windows MSVC + Linux GCC |
 
 ### What those numbers mean
 
@@ -424,8 +424,8 @@ Rules of the road:
   stopping pipeline reporting `kClosed` is the common case.
 - `Stop()` drains what was pushed, exactly like a self-feeding source: after `Stop()` returns,
   every accepted message has been processed. `Cancel()` discards it.
-- The framework does not rewrite the message timestamp; the caller decides what the
-  sink's latency histogram measures.
+- The framework does not attach a timestamp to messages. If an application needs event time,
+  it carries it in its own payload; the caller decides what the sink's latency histogram measures.
 
 The behavior is covered by `tests/test/PipelinePushTest.cpp`.
 
@@ -645,7 +645,7 @@ cmake --build build --parallel 16
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `WITH_TESTING` | `ON` | Build the GoogleTest suite (`nexusflow_tests`). |
-| `WITH_EXAMPLES` | `ON` | Build the six example programs under `examples/`. |
+| `WITH_EXAMPLES` | `ON` | Build the seven example programs under `examples/`. |
 | `WITH_BENCHMARK` | `ON` | Build the Google Benchmark targets under `benchmarks/`. |
 | `NEXUSFLOW_EXTENSIONS` | empty | Semicolon-separated extensions to build from `extensions/<name>` (see [Extensions](#extensions)). |
 
@@ -665,8 +665,9 @@ generators (Visual Studio) add a per-configuration directory such as
 ./build/examples/1-how-to-use/nexusflow_how_to_use examples/1-how-to-use/config.yaml
 ```
 
-Six examples cover the framework from a first pipeline to lifecycle hooks,
-`Pipeline::Push()`, metrics and the thread pool. See
+Seven examples cover the framework from a first pipeline to lifecycle hooks,
+`Pipeline::Push()`, metrics, the thread pool and a business timestamp carried in
+a custom payload. See
 [`examples/README.md`](examples/README.md) for the index and every run command.
 
 ### Installing and Exporting the Package

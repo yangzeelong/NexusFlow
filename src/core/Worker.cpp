@@ -395,9 +395,8 @@ void Worker::RunJoin() {
     // Key: message id, value: map of source module name and message.
     // Keyed by the full 64-bit message id (this used to be int and truncated it).
     std::unordered_map<uint64_t, std::unordered_map<std::string, Message>> messageCache;
-    // First-seen time per message id, in steady-clock milliseconds. Message
-    // timestamps come from system_clock, so they cannot be compared against the
-    // steady-clock "now" used for the timeout (that comparison never fired).
+    // First-seen time per message id, in steady-clock milliseconds. Keep this
+    // clock separate from any application wall-clock value carried in the payload.
     std::unordered_map<uint64_t, uint64_t> cacheArrivalMs;
     const std::size_t expectedInputCount = m_inputQueueMap.size(); // Expected number of inputs.
 
@@ -544,7 +543,7 @@ void Worker::RunJoin() {
         for (auto& pair : messageCache) {
             LOG_TRACE("Message ID: {}", pair.first);
             for (auto& innerPair : pair.second) {
-                LOG_TRACE("Source module: {}, Timestamp: {}", innerPair.first, innerPair.second.GetMetaData().timstamp);
+                LOG_TRACE("Source module: {}", innerPair.first);
             }
         }
 #endif

@@ -22,7 +22,7 @@ namespace nexusflow {
  * @brief The source name a message carries.
  *
  * Stored out of line (an immutable string behind a shared_ptr) so MessageMeta
- * stays 48 bytes and a Message fits in one 64-byte cache line. Every edge moves
+ * stays 40 bytes and a Message fits in one 64-byte cache line. Every edge moves
  * a Message per hop, and a second cache line per message was measured at ~10% of
  * the empty-chain throughput. An empty name -- the common case, since the
  * framework never stamps one -- allocates nothing.
@@ -92,7 +92,6 @@ struct MessageMeta {
     // says nothing about creation order: do not use it to compare ages, and do
     // not infer a sequence from it. Ordering/replay would need a separate id.
     uint64_t messageId = 0;
-    uint64_t timestamp = 0; // Wall-clock creation time, milliseconds since epoch
     SourceName sourceName;  // The name of the source of the message
 
     // Per-stage elapsed time, keyed by module name. The map is shared between
@@ -167,7 +166,6 @@ public:
         m_content = std::make_shared<Model<DT>>(std::forward<T>(data));
 
         m_metaData.messageId = GenerateMessageId();
-        m_metaData.timestamp = GetCurrentTimestamp();
         m_metaData.sourceName = std::move(sourceName);
     }
 
@@ -264,7 +262,7 @@ public:
     // ToString for debugging/logging
     std::string ToString() const {
         std::ostringstream oss;
-        oss << "Message ID: " << m_metaData.messageId << ", Timestamp: " << m_metaData.timestamp
+        oss << "Message ID: " << m_metaData.messageId
             << ", Source: " << m_metaData.sourceName;
         if (m_content) {
             oss << ", Type: " << m_content->getTypeIndex().name() << ", SharedCount: " << m_content.use_count();
@@ -329,10 +327,6 @@ private:
         }
         return next++;
     }
-
-    // Defined in src/common/Message.cpp so this header does not pull <windows.h>
-    // (and its WIN32_LEAN_AND_MEAN / NOMINMAX macros) into every downstream TU.
-    static uint64_t GetCurrentTimestamp();
 
 private:
     // The single shared_ptr that manages the lifetime and sharing of the internal Model object.

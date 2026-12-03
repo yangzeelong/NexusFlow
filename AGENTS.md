@@ -23,7 +23,7 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | `include/nexusflow/` | 公开头文件（Message/Module/Pipeline/PipelineBuilder/ModuleFactory/MetricsCollector/Logging…） |
 | `src/` | 框架实现：`base/`（Graph、队列）、`core/`（Worker）、`module/`（ModuleActor）、`dispatcher/`、`pipeline/impl/`、`common/`（MetricsCollector、Logging 实现） |
 | `include/nexusflow/common/` | 公开的 header-only 容器/工具：`Any`、`ConcurrentQueue`、`Optional`、`ViewPtr`（`Nexusflow::nexusflow_common` INTERFACE target） |
-| `tests/test/` | gtest 用例（`nexusflow_tests`，当前 241 个，见 §3）；**全部用例都在这一层**，没有第二处 test 目录 |
+| `tests/test/` | gtest 用例（`nexusflow_tests`，当前 240 个，见 §3）；**全部用例都在这一层**，没有第二处 test 目录 |
 | `examples/` | 6 个纯框架示例（索引见 `examples/README.md`）：`1-how-to-use`、`2-linear-vision-pipeline`、`3-joined-vision-pipeline`、`4-lifecycle-hooks`、`5-passive-source-and-metrics`、`6-thread-pool` |
 | `benchmarks/` | 两个基准目标：Google Benchmark 用例（`nexusflow_benchmarks`）与端到端吞吐（`pipeline_benchmark`，`--capacity`）；**全部基准源码都在这一层**；测量规则见 [`benchmarks/README.md` 的「测量协议」节](benchmarks/README.md#测量协议) |
 | `cmake/` | `include.cmake`（第三方依赖 include）、`Summary.cmake`、`3rdparty/*.cmake`（第三方依赖集成：FetchContent 与 vendor） |
@@ -121,7 +121,7 @@ from 35 suites，PASSED 241**（MSVC 19.40）。
 ./build/tests/nexusflow_tests   # Unix（Makefiles 默认布局）；Windows 见上（build/tests/Release/）
 ```
 
-- 当前 241 个用例（35 个 suite）：消息 9、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 6、日志 8、Config 3、MessageMeta 3、SpscQueue 20、SpscMessageStress 1、Timer 2、模块钩子 21、Pipeline 生命周期 6、Pipeline 严格生命周期 5、Pipeline 边模式 10、Pipeline 错误路径 15、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 9、Pipeline 上下文 12、Pipeline 排水 5、Pipeline 取消 7、Pipeline 停机计时 4、Pipeline 停止报告 3、Worker 行为 9、Worker 启动 3、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5、SourcePacer 2。
+- 当前 240 个用例（35 个 suite）：消息 8、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 6、日志 8、Config 3、MessageMeta 3、SpscQueue 20、SpscMessageStress 1、Timer 2、模块钩子 21、Pipeline 生命周期 6、Pipeline 严格生命周期 5、Pipeline 边模式 10、Pipeline 错误路径 15、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 9、Pipeline 上下文 12、Pipeline 排水 5、Pipeline 取消 7、Pipeline 停机计时 4、Pipeline 停止报告 3、Worker 行为 9、Worker 启动 3、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5、SourcePacer 2。
 - 用例数随手改：`./build/tests/Release/nexusflow_tests.exe --gtest_list_tests` 数一遍，别照抄本节。
 - 改框架（Message/Module/Pipeline/Dispatcher/Graph/Timer）**必须**跑；不要为了
   让测试通过而改测试语义。
@@ -229,3 +229,14 @@ from 35 suites，PASSED 241**（MSVC 19.40）。
 - Rebase and merge is not the default strategy and should generally be avoided.
 - Release PRs must use Create a merge commit to preserve the release integration boundary.
 - Never rewrite published branch history without explicit authorization.
+
+---
+
+## 8. Message Metadata Boundary
+
+`MessageMeta` 只保存框架通用的消息元数据（`messageId`、`sourceName`、逐跳计时表）。
+
+- 不要把应用层特定的数据或属性直接加进 `MessageMeta`。
+- 时间戳、帧号、业务事件时间等由用户通过自定义数据结构（payload）维护，框架不强制、不生成、不改写。
+- 不要为了方便某个 Example 或特定业务场景而扩展核心 Message API；示例展示的是用 payload 承载业务元数据。
+- 删除或调整 `MessageMeta` 字段属于公开语义与布局变更，必须先确认没有其他模块依赖，并在 CHANGELOG 说明原因。

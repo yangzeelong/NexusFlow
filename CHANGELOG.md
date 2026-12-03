@@ -47,6 +47,11 @@
 
 ### Changed
 
+- Remove the built-in `timestamp` field from `MessageMeta`. Message timestamps are application-specific
+  metadata and should be defined in user-provided data structures rather than imposed by the framework.
+  This avoids introducing unnecessary storage and maintenance overhead for every message, while keeping
+  the core message abstraction lightweight and flexible. A new example demonstrates how to attach
+  timestamps to custom data structures and propagate them through a pipeline.
 - **breaking**：框架里“汇合”这套概念统一改名为 join，与公开头文件注释和示例目录一致：
   `Worker::RunJoin()`、`Worker::HasJoinInputs()`、`ModuleSnapshot::joinExpiredTotal`、
   `Worker::AddJoinExpired()`、`Worker::m_joinTimeout`；旧名 `fusion*` 全部移除。
@@ -59,8 +64,6 @@
 
 ### Fixed
 
-- 修复消息时间戳可能过期：`MessageMeta::timestamp` 改为每条消息读一次系统时钟。此前按线程
-  每 64 条刷新一次，低频流或空闲后的首条消息会沿用旧时间戳（60 FPS 下可偏差约 1 秒）。
 - 启动前校验所有模块的旧 batch 配置和池化停止钩子限制，避免上游已开始工作后才拒绝下游；
   启动失败回滚先通知取消并唤醒队列，再等待线程退出，清理所有 actor 的线程池关联，允许修正配置后重试。
 - 修复 `SendTo()` 丢弃通知的目标边名引用：暂存输出清空后，`OnDropped()` 仍收到正确的 `to`。

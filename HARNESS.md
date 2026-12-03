@@ -168,3 +168,13 @@ tag 标识。完整规则（命名、生命周期、发布与维护分支）见 
 5. Release PR 必须使用 Create a merge commit，保留发布集成边界。
 6. 无法判断是否应 Squash 时，先向用户说明候选提交与理由，由用户决定，不自行合并。
 7. 未经明确授权，不对已推送或已发布分支执行 Squash、Rebase 或 Force Push。
+
+### 6.7 Message 数据与元数据检查
+
+原则见 [`AGENTS.md` §8](AGENTS.md)。涉及 `Message`/`MessageMeta` 或业务数据的改动，提交前检查：
+
+1. `MessageMeta` 只放框架通用元数据；业务属性（时间戳、帧号等）必须放在 payload 的自定义结构里。
+2. 自定义业务数据经 `Message` 的 Copy、Clone、Forward、广播后，内容与业务字段保持不变。
+3. 不引入框架强制或默认生成的业务时间戳；`Message` 构造不读取时钟。
+4. 新增 Example 必须覆盖真实的数据创建、DAG 传递和下游读取，而不只展示 API 调用。
+5. 删除元数据字段或改变默认语义时，同步更新测试、文档与 CHANGELOG，并给出原因。
