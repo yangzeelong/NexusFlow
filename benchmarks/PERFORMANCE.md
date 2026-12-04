@@ -225,6 +225,13 @@ The Windows `--cpus 8` block was also run but its empty case collapsed (0.45 M f
 23.6% spread) while the same 2026-11-26 binary under WSL2 at 8 CPUs measured 3.883 M with
 0.78% spread; that block is a Windows platform artifact and is omitted.
 
+**Message-layout control for compute.** To check whether the 2.0 Message layout explains the
+WSL2 compute delta, the same compute case was rerun with three builds: A current 56 B /
+`alignof` 8; B `Message alignas(64)` + aligned new; E 56 B with 64-aligned `SpscQueue` slots
++ aligned new. On WSL2 with 8 pinned CPUs, 10 s, `--repeat 3`: A 0.405, B 0.411 (+1.4%),
+E 0.415 (+2.4%) M frames/s. Layout and alignment therefore do not explain the −3.2% / −8.6%;
+the WSL2 compute regression remains unattributed and needs profiling.
+
 Raw rows: [`comparison/results/part1-20261204-wsl-cpus8.csv`](comparison/results/part1-20261204-wsl-cpus8.csv),
 [`comparison/results/part1-20261204-wsl-cpus16.csv`](comparison/results/part1-20261204-wsl-cpus16.csv) and
 [`comparison/results/part1-20261204-windows-cpus16.csv`](comparison/results/part1-20261204-windows-cpus16.csv).

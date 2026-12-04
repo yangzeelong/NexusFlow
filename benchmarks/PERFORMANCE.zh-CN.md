@@ -206,6 +206,13 @@ Windows 的 `--cpus 8` 块也跑了，但空链塌成 0.45 M frames/s、波动 2
 2026-11-26 二进制在 WSL2 绑 8 CPU 下是 3.883 M、波动 0.78%；该块是 Windows 平台
 伪影，未纳入。
 
+**Compute 的 Message 布局对照。** 为确认 2.0 的消息布局是否解释 WSL2 的 compute 差值，
+用三个构建重跑了同一个 compute 用例：A 当前 56 B / `alignof` 8；B
+`Message alignas(64)` + aligned new；E 56 B、`SpscQueue` 槽位 64 对齐 + aligned new。
+WSL2 绑 8 CPU、10 s、`--repeat 3`：A 0.405、B 0.411（+1.4%）、E 0.415（+2.4%）
+M frames/s。布局与对齐因此不解释 −3.2% / −8.6%；WSL2 的 compute 回退仍未归因，需要
+profile。
+
 原始行：[`comparison/results/part1-20261204-wsl-cpus8.csv`](comparison/results/part1-20261204-wsl-cpus8.csv)、
 [`comparison/results/part1-20261204-wsl-cpus16.csv`](comparison/results/part1-20261204-wsl-cpus16.csv) 与
 [`comparison/results/part1-20261204-windows-cpus16.csv`](comparison/results/part1-20261204-windows-cpus16.csv)。

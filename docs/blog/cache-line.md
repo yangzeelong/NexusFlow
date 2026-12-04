@@ -321,4 +321,4 @@ struct Point { int x; int y; };   // 8 B，1 行，没问题
 
 ---
 
-NexusFlow 里把这条原理落地的一次真实优化（`Message` 80 → 64 字节，空链吞吐 +12%），见 [六个微优化，空链吞吐 +32.6%](nexusflow-perf-six-optimizations.md)。
+NexusFlow 里把这条原理落地的一次真实优化（`Message` 80 → 64 字节，2.0.0 删除 timestamp 后最终 56 字节；80→64 阶段空链吞吐 +12%），见 [六个微优化，空链吞吐 +32.6%](nexusflow-perf-six-optimizations.md)。

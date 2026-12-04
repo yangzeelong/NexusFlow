@@ -47,6 +47,9 @@ NexusFlow 是一个 C++14 的数据流/DAG 流水线框架：
 ## 案例一：把 `Message` 压进一个 cache line（80 → 64 字节）
 
 > 提交：[`78c1f81`](https://github.com/yangzeelong/Nexusflow/commit/78c1f814ea426aa7118cbfd52ed9d3443059bc7f)
+>
+> 注：2.0.0 后续删除了 `MessageMeta::timestamp`，`Message` 最终为 56 字节。本案例的
+> 80→64 与 +12% 是 `78c1f81` 当时的 A/B；56 字节没有单独重测。
 
 ### 问题
 

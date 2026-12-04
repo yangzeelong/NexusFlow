@@ -36,3 +36,9 @@ set_tests_properties(comparison_cli_parse_rejects_unknown_payload PROPERTIES WIL
 add_test(NAME comparison_cli_parse_rejects_fps_and_burst
          COMMAND comparison_cli_parse_test --fps 30 --burst 4)
 set_tests_properties(comparison_cli_parse_rejects_fps_and_burst PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_out_of_range_slow_stage
+         COMMAND comparison_cli_parse_test --stages 4 --slow-stage 4 --slow-us 50)
+set_tests_properties(comparison_cli_parse_rejects_out_of_range_slow_stage PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_slow_us_without_stage
+         COMMAND comparison_cli_parse_test --slow-us 50)
+set_tests_properties(comparison_cli_parse_rejects_slow_us_without_stage PROPERTIES WILL_FAIL TRUE)

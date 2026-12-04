@@ -20,7 +20,7 @@
   契约固定为 1。
 - 基准侧删除 `--batch` 参数（框架已无攒批，历史 `batch=N` 结果保留旧口径）。
 - **breaking**：`MessageMeta::sourceName` 的类型由 `std::string` 改为 `SourceName`
-  （共享只读字符串，用来把 `Message` 压到 64 字节）。`SourceName` 只覆盖 assign、比较、
+  （共享只读字符串，用来把 `Message` 压到 56 字节，小于一个 64 字节 cache line）。`SourceName` 只覆盖 assign、比较、
   `str()`、`c_str()`、`empty()`、`size()`、流输出与到 `std::string` 的隐式转换；
   依赖 `find`、`substr`、`clear`、`append` 等 string 成员的下游代码，需要先取 `str()`
   或 `std::string(sourceName)` 再操作。
@@ -57,6 +57,11 @@
   `Worker::AddJoinExpired()`、`Worker::m_joinTimeout`；旧名 `fusion*` 全部移除。
   配置键优先读 `joinTimeoutMs`，同时兼容旧拼写 `fusionTimeoutMs`（保留一个版本）。
 - 基准文档 §14.5 的池化对比改用 60 s 窗口重测：此前 5 s 窗口在 WSL2 上量到的是进程/虚拟机启动后的爬坡段，非池化吞吐被低估约 2 倍；同时把“跨平台 p0 数字至少用 60 s 窗口”写进测量协议。
+- Message 布局：`sourceName` 由 32 字节 `std::string` 改为 16 字节 `SourceName`，并删除内置
+  timestamp，`Message` 从 80 字节降到 56 字节（`78c1f81` 当时为 80→64，随后删除 timestamp
+  再降到 56），从必然跨两条 cache line 变为通常只占一条。`78c1f81` 的 A/B（WSL2 Ubuntu 20.04、
+  g++ 11 `-O3 -DNDEBUG`、`--cpus 8`、linear 6 模块、capacity 64、10 s + 1 s 预热、3 次取中位）
+  空链 3.59→4.03 M msg/s（+12%），compute 不变；该数字对应 80→64 阶段，56 字节没有单独 A/B。
 - 2.0 热路径收尾（`perf/round2`）：SPSC 队列在 2 的幂容量时用位掩码代替取模，自旋轮询拆分并降频，
   自旋重试时延迟刷新 cached head；消息 id 改为每线程按 64 个一块领取；单输入边跳过候选扫描；
   单订阅者广播跳过 `unordered_map` 遍历。公开 API 不变。空链吞吐 +4.8%（A/B 3/3 轮），

@@ -48,3 +48,4 @@ PR 描述会过期，ADR 不会——它跟着代码走。
 | [0004](0004-single-output-per-process.md) | 一次 Process 至多一个逻辑输出，并取消自动攒批 | 已接受 |
 | [0005](0005-pipeline-level-flow-parameters.md) | 交付参数收敛到 pipeline 级，不引入每边模式枚举 | 已接受 |
 | [0006](0006-module-lifecycle-hooks.md) | 模块生命周期钩子：OnStop / OnError / OnDropped | 已接受 |
+| [0007](0007-message-layout-one-cache-line.md) | Message 布局压到一个 cache line 以内 | 已接受 |

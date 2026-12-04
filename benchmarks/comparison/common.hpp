@@ -366,6 +366,16 @@ inline Options ParseOptions(int argc, char** argv)
         std::fprintf(stderr, "--fps and --burst are mutually exclusive\n");
         std::exit(1);
     }
+    if (opt.slowStage < -1 || opt.slowStage >= opt.stages)
+    {
+        std::fprintf(stderr, "--slow-stage must be -1 or in [0, %d)\n", opt.stages);
+        std::exit(1);
+    }
+    if (opt.slowUs > 0 && opt.slowStage < 0)
+    {
+        std::fprintf(stderr, "--slow-us requires --slow-stage\n");
+        std::exit(1);
+    }
     if (!opt.payload.empty())
     {
         opt.payloadBytes = PayloadBytesFor(opt.payload);
