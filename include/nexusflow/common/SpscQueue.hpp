@@ -1195,24 +1195,44 @@ private:
 
     // Producer-owned hot line: tail moves on every push, the high-water mark is
     // only ever written by the producer (read by observers via GetStats()).
+    struct ProducerHotFields
+    {
+        std::atomic<std::size_t> tail{0};
+        std::size_t cachedHead = 0;
+        bool localMode = false;
+        bool overwriteOldest = false;
+        std::atomic<std::size_t> highWaterMark{0};
+    };
+    static_assert(sizeof(ProducerHotFields) <= kCacheLineSize,
+                  "producer hot fields must fit in one cache line");
     std::atomic<std::size_t> m_tail{0};
     /// Producer-local lower bound on m_head; reloaded only when the ring looks
     /// full. Plain (not atomic): only the single producer touches it.
     std::size_t m_cachedHead = 0;
-    /// Consumer-local lower bound on m_tail; reloaded only when the ring looks
-    /// empty. Plain (not atomic): only the single consumer touches it.
-    std::size_t m_cachedTail = 0;
 
     /// Set before any worker thread starts; read on both hot paths.
     bool m_localMode = false;
     /// Overwrite-oldest mode; see SetOverwriteOldest(). Set before threads start.
     bool m_overwriteOldest = false;
     std::atomic<std::size_t> m_highWaterMark{0};
-    char m_producerLine[kCacheLineSize - 2 * sizeof(std::atomic<std::size_t>)];
+    char m_producerLine[kCacheLineSize - sizeof(ProducerHotFields)];
 
-    // Consumer-owned hot line.
+    // Consumer-owned hot line: head moves on every pop, and cachedTail is the
+    // consumer-local lower bound on m_tail. Keeping cachedTail here avoids
+    // invalidating the producer's m_tail line when a paced/lightly loaded queue
+    // drains between messages.
+    struct ConsumerHotFields
+    {
+        std::atomic<std::size_t> head{0};
+        std::size_t cachedTail = 0;
+    };
+    static_assert(sizeof(ConsumerHotFields) <= kCacheLineSize,
+                  "consumer hot fields must fit in one cache line");
     std::atomic<std::size_t> m_head{0};
-    char m_consumerLine[kCacheLineSize - sizeof(std::atomic<std::size_t>)];
+    /// Consumer-local lower bound on m_tail; reloaded only when the ring looks
+    /// empty. Plain (not atomic): only the single consumer touches it.
+    std::size_t m_cachedTail = 0;
+    char m_consumerLine[kCacheLineSize - sizeof(ConsumerHotFields)];
 
     // Handshake flags: written by the side that is about to sleep, read by the
     // other side's wake path on every message, so each gets its own line as
@@ -1242,6 +1262,8 @@ private:
     // published popped total subtracts it because an eviction moves head without
     // a delivery. Stays 0 on every non-overwrite edge.
     std::atomic<std::uint64_t> m_evictedTotal{0};
+
+    friend struct SpscQueueLayoutProbe;
 };
 
 // C++14 needs an out-of-class definition for a static constexpr data member as
