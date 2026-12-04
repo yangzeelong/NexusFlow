@@ -155,8 +155,8 @@ int main(int argc, char** argv)
         return 1;
     }
     const cmp::TimerResolutionGuard timerGuard;
-    cmp::ResidentSampler sampler;
     cmp::PinToLogicalCpus(opt.cpus);
+    cmp::ResidentSampler sampler;
 
     State state(opt);
     const std::size_t lines = static_cast<std::size_t>(opt.workers > 0 ? opt.workers : 1);

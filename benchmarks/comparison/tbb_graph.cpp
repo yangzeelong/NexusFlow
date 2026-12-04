@@ -38,8 +38,8 @@ int main(int argc, char** argv)
         return 2;
     }
     const cmp::TimerResolutionGuard timerGuard;
-    cmp::ResidentSampler sampler;
     cmp::PinToLogicalCpus(opt.cpus);
+    cmp::ResidentSampler sampler;
 
     const int stageCount = opt.stages < 1 ? 1 : opt.stages;
     std::atomic<bool> stop{false};
