@@ -5,7 +5,8 @@ parts:
 
 - **Part I — cross-framework comparison** (NexusFlow / raw / TBB ×2 / Taskflow /
   FastFlow), measured 2026-11-26 (FastFlow row added 2026-11-30, WSL2 only), plus
-  a 2026-11-29 follow-up that puts NexusFlow in both
+  a same-session re-measurement of the whole matrix on 2026-12-04 and a 2026-11-29
+  follow-up that puts NexusFlow in both
   queue-full modes (lossless `block` vs real-time `drop-oldest`) on the same two cases;
 - **Part II — NexusFlow's own parameter sweeps** (depth, capacity, batch (pre-2.0
   history), payload, fan-out/join, external injection, thread pool, `--queue-full`,
@@ -134,6 +135,98 @@ is what was still in flight when the window's `Stop()` ran.
 | NexusFlow (pool 4) | WSL2 | 0.221 | 13.2 | 4.53 | 18.14 | 4.00 | 61,997 | 948/1,096/1,576 | 0 | 0 | 5.4 |
 | FastFlow | WSL2 | 0.382 | 22.9 | 2.62 | 15.73 | 6.00 | 53,744 | 386/901/1,136 | 0 | 0 | 4.8 |
 
+### Results — same-session re-measurement (2026-12-04)
+
+The 2026-11-26 table above is the historical ranking. To place the unreleased 2.0.0 build
+(`b5a87da`) against the others without cross-session drift, the whole matrix was rerun in
+one sitting on 2026-12-04: every implementation, both cases, on WSL2 with 8 and 16 pinned
+CPUs and on Windows with 16 pinned CPUs. The 2026-11-26 build (`2f2d021` plus the
+passive-source fix `2593711`) was rebuilt and rerun in the same session, so the
+"2026-11-26" rows below are that build's numbers today, not copies of the table above.
+
+Protocol is unchanged: 6 modules / 5 edges, capacity 64, one full warm-up discarded, 3 runs,
+medians; empty 30 s, compute 60 s; `--observe full` for NexusFlow. WSL2 is Ubuntu 20.04 with
+g++ 11.4 (the 2026-11-26 table used Kali), Windows is MSVC 19.40. Rows are comparable only
+inside one block below, not against the 2026-11-26 table.
+
+**WSL2, 8 pinned CPUs**
+
+| implementation | case | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| raw | empty | 9.857 [9.639 .. 11.586] | 295.7 | 0.101 | 0.64 | 6.33 | 2,196 | 29/34/46 |
+| Taskflow | empty | 4.576 [4.497 .. 4.579] | 137.3 | 0.219 | 0.87 | 3.99 | 2,975 | 0/1/1 |
+| TBB parallel_pipeline | empty | 3.227 [3.176 .. 3.230] | 96.8 | 0.310 | 1.24 | 4.00 | 4,237 | 0/23/28 |
+| TBB flow::graph | empty | 1.198 [1.140 .. 1.200] | 35.9 | 0.835 | 2.51 | 3.00 | 8,562 | 1/55/63 |
+| NexusFlow 2.0.0 | empty | 5.006 [4.563 .. 5.026] | 150.2 | 0.200 | 1.20 | 6.00 | 4,095 | 6.03/50.25/66.5 |
+| NexusFlow 2026-11-26 | empty | 3.883 [3.854 .. 3.885] | 116.5 | 0.258 | 1.51 | 5.84 | 5,144 | 3.02/46.25/107.5 |
+| raw | compute | 0.455 [0.453 .. 0.456] | 27.3 | 2.200 | 13.57 | 6.17 | 46,364 | 346/539/788 |
+| Taskflow | compute | 0.346 [0.346 .. 0.346] | 20.7 | 2.894 | 11.46 | 3.96 | 39,155 | 11/12/22 |
+| TBB parallel_pipeline | compute | 0.335 [0.334 .. 0.336] | 20.1 | 2.983 | 11.93 | 4.00 | 40,780 | 198/226/261 |
+| TBB flow::graph | compute | 0.220 [0.219 .. 0.220] | 13.2 | 4.555 | 13.67 | 3.00 | 46,715 | 284/334/388 |
+| NexusFlow 2.0.0 | compute | 0.417 [0.415 .. 0.417] | 25.0 | 2.399 | 14.40 | 6.00 | 49,198 | 434/628/956 |
+| NexusFlow 2026-11-26 | compute | 0.431 [0.430 .. 0.431] | 25.9 | 2.320 | 13.80 | 5.95 | 47,160 | 510/620/796 |
+
+**WSL2, 16 pinned CPUs**
+
+| implementation | case | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| raw | empty | 11.516 [9.961 .. 11.887] | 345.5 | 0.087 | 0.55 | 6.33 | 1,880 | 25/28/40 |
+| Taskflow | empty | 4.580 [4.536 .. 4.697] | 137.4 | 0.218 | 0.87 | 3.99 | 2,974 | 0/1/1 |
+| TBB parallel_pipeline | empty | 3.151 [3.146 .. 3.177] | 94.5 | 0.317 | 1.27 | 4.00 | 4,339 | 0/24/30 |
+| TBB flow::graph | empty | 1.155 [1.142 .. 1.182] | 34.7 | 0.866 | 2.60 | 3.00 | 8,877 | 2/59/67 |
+| NexusFlow 2.0.0 | empty | 4.909 [4.879 .. 5.029] | 147.3 | 0.204 | 1.22 | 6.00 | 4,176 | 1.01/44.25/66.5 |
+| NexusFlow 2026-11-26 | empty | 3.872 [3.795 .. 3.883] | 116.2 | 0.258 | 1.51 | 5.84 | 5,144 | 3.02/47.25/109.5 |
+| raw | compute | 0.456 [0.452 .. 0.457] | 27.4 | 2.191 | 13.51 | 6.17 | 46,186 | 350/538/793 |
+| Taskflow | compute | 0.347 [0.346 .. 0.348] | 20.8 | 2.881 | 11.42 | 3.97 | 39,038 | 10/12/21 |
+| TBB parallel_pipeline | compute | 0.336 [0.332 .. 0.336] | 20.1 | 2.979 | 11.92 | 4.00 | 40,736 | 198/225/264 |
+| TBB flow::graph | compute | 0.219 [0.219 .. 0.220] | 13.2 | 4.558 | 13.68 | 3.00 | 46,740 | 283/335/390 |
+| NexusFlow 2.0.0 | compute | 0.392 [0.391 .. 0.393] | 23.5 | 2.550 | 15.30 | 6.00 | 52,296 | 478/604/948 |
+| NexusFlow 2026-11-26 | compute | 0.429 [0.425 .. 0.429] | 25.7 | 2.333 | 13.86 | 5.94 | 47,381 | 510/628/796 |
+
+**Windows, 16 pinned CPUs**
+
+| implementation | case | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| raw | empty | 10.411 [10.383 .. 11.212] | 312.3 | 0.096 | 0.60 | 6.25 | 2,056 | 30/34/37 |
+| Taskflow | empty | 3.658 [3.540 .. 3.702] | 109.7 | 0.273 | 1.08 | 3.95 | 3,699 | 0/1/1 |
+| TBB parallel_pipeline | empty | 2.312 [2.304 .. 2.320] | 69.3 | 0.433 | 1.72 | 3.97 | 5,871 | 0/32/35 |
+| TBB flow::graph | empty | 1.162 [1.143 .. 1.162] | 34.9 | 0.860 | 2.56 | 2.97 | 8,740 | 1/54/60 |
+| NexusFlow 2.0.0 | empty | 4.278 [4.268 .. 4.442] | 128.3 | 0.234 | 1.39 | 5.97 | 4,758 | 42.25/74.5/87.5 |
+| NexusFlow 2026-11-26 | empty | 3.567 [3.426 .. 3.584] | 107.0 | 0.280 | 1.66 | 5.93 | 5,664 | 4.03/78.5/86.5 |
+| raw | compute | 0.820 [0.818 .. 0.821] | 49.2 | 1.220 | 7.42 | 6.09 | 25,345 | 145/260/309 |
+| Taskflow | compute | 0.581 [0.578 .. 0.582] | 34.8 | 1.722 | 6.81 | 3.95 | 23,278 | 6/9/11 |
+| TBB parallel_pipeline | compute | 0.477 [0.477 .. 0.479] | 28.6 | 2.096 | 8.33 | 3.97 | 28,453 | 135/150/177 |
+| TBB flow::graph | compute | 0.353 [0.349 .. 0.356] | 21.2 | 2.834 | 8.43 | 2.97 | 28,818 | 173/226/301 |
+| NexusFlow 2.0.0 | compute | 0.640 [0.633 .. 0.640] | 38.4 | 1.562 | 9.32 | 5.96 | 31,838 | 350/532/764 |
+| NexusFlow 2026-11-26 | compute | 0.614 [0.607 .. 0.616] | 36.8 | 1.630 | 9.68 | 5.95 | 33,081 | 374/516/668 |
+
+`delivered` for the NexusFlow rows is throughput × window (its benchmark reports a rate);
+for the comparison programs it is the median frame count.
+
+**2026-11-26 build vs 2.0.0 (`b5a87da`), same session**
+
+| platform | case | 2026-11-26 (M frames/s) | 2.0.0 (M frames/s) | delta |
+| --- | --- | ---: | ---: | ---: |
+| WSL2, 8 CPUs | empty | 3.883 | 5.006 | +28.9% |
+| WSL2, 8 CPUs | compute | 0.431 | 0.417 | -3.2% |
+| WSL2, 16 CPUs | empty | 3.872 | 4.909 | +26.8% |
+| WSL2, 16 CPUs | compute | 0.429 | 0.392 | -8.6% |
+| Windows, 16 CPUs | empty | 3.567 | 4.278 | +19.9% |
+| Windows, 16 CPUs | compute | 0.614 | 0.640 | +4.2% |
+
+The empty-chain gain is consistent across platforms (+19.9% to +28.9%) and comes with lower
+CPU per frame (1.66 → 1.39 µs on Windows, 1.51 → 1.20 µs on WSL2). Compute is flat on
+Windows (+4.2%) and 3–9% lower on WSL2; it is the only case where 2.0.0 does not lead.
+
+The Windows `--cpus 8` block was also run but its empty case collapsed (0.45 M frames/s,
+23.6% spread) while the same 2026-11-26 binary under WSL2 at 8 CPUs measured 3.883 M with
+0.78% spread; that block is a Windows platform artifact and is omitted.
+
+Raw rows: [`comparison/results/part1-20261204-wsl-cpus8.csv`](comparison/results/part1-20261204-wsl-cpus8.csv),
+[`comparison/results/part1-20261204-wsl-cpus16.csv`](comparison/results/part1-20261204-wsl-cpus16.csv) and
+[`comparison/results/part1-20261204-windows-cpus16.csv`](comparison/results/part1-20261204-windows-cpus16.csv).
+`COMPARISON.md` is unchanged because its matrix was not rerun.
+
 ### Results — NexusFlow's two queue-full modes (2026-11-29)
 
 The NexusFlow rows above are the default `block` policy: nothing is ever dropped. The same
@@ -234,22 +327,6 @@ benchmarks/comparison/cmp_raw.exe --workers 4 --capacity 64 --cpus 8 \
 Per-run CSV rows: `comparison/results/windows.csv`, `comparison/results/wsl.csv`
 (header lines document the session; `cmp,`/`csv,` rows are measurements, `rss,`
 is the working set; every program in this part blocks instead of dropping).
-
-### NexusFlow v2.0.0-preview under the same protocol (2026-12-03)
-
-One dated row per case for the unreleased 2.0.0 build (`e864eb3`), measured with the
-Part I protocol: 6 modules / 5 edges, capacity 64, 8 pinned CPUs, empty 30 s × 3,
-compute 60 s × 3, one full warm-up discarded, medians. Only NexusFlow was rerun;
-the other implementations keep their 2026-11-26 rows, so these rows do not replace
-the cross-framework ranking above.
-
-| implementation | platform | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| NexusFlow v2.0.0-preview (default), empty | Windows | 3.656 [3.545 .. 3.799] | 109.7 | 0.27 | 1.63 | 5.95 | 5,574 | 35/79/90 |
-| NexusFlow v2.0.0-preview (default), compute | Windows | 0.423 [0.421 .. 0.423] | 25.4 | 2.37 | 14.06 | 5.94 | 48,047 | 450/636/676 |
-
-Raw rows: [`comparison/results/nexusflow-2.0.0-preview-20261203.csv`](comparison/results/nexusflow-2.0.0-preview-20261203.csv).
-`COMPARISON.md` is unchanged because its matrix was not rerun.
 
 ## Part II — NexusFlow's own parameter sweeps (same reference machine)
 
