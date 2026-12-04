@@ -125,7 +125,7 @@ struct Payload
     std::vector<std::uint8_t> data;
 };
 
-inline constexpr std::size_t kPayloadIndex = 1;
+constexpr std::size_t kPayloadIndex = 1;
 
 inline std::size_t PayloadBytesFor(const std::string& name)
 {
@@ -361,6 +361,11 @@ inline Options ParseOptions(int argc, char** argv)
     opt.branches = values.get<int>("branches");
     opt.label = values.get<std::string>("label");
     opt.payload = values.get<std::string>("payload");
+    if (opt.fps > 0 && opt.burst > 0)
+    {
+        std::fprintf(stderr, "--fps and --burst are mutually exclusive\n");
+        std::exit(1);
+    }
     if (!opt.payload.empty())
     {
         opt.payloadBytes = PayloadBytesFor(opt.payload);
@@ -368,6 +373,7 @@ inline Options ParseOptions(int argc, char** argv)
         {
             std::fprintf(stderr, "unknown payload '%s' (yuv420-1080p | rgb24-1080p | yuv420-2k | rgb24-2k)\n",
                          opt.payload.c_str());
+            std::exit(1);
         }
     }
     return opt;
@@ -440,7 +446,6 @@ private:
 inline void PrintCsv(const char* impl, const Options& opt, double wallSeconds, std::uint64_t delivered,
                      double cpuSeconds, const LatencyHistogram& histogram, double rssPeakMiB = -1.0)
 {
-    const double fps = wallSeconds > 0.0 ? static_cast<double>(delivered) / wallSeconds : 0.0;
     const double usPerFrame = delivered > 0 ? cpuSeconds * 1e6 / static_cast<double>(delivered) : 0.0;
     // Columns stay in the original order (results/*.csv rows from 2026-11-26);
     // the case coordinates were appended so older rows simply lack them.

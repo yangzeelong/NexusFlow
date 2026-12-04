@@ -21,3 +21,18 @@ target_link_libraries(pipeline_benchmark PRIVATE nexusflow Containers::cli)
 add_test(NAME pipeline_benchmark_rejects_raw_pacing
          COMMAND pipeline_benchmark --baseline raw --fps 30)
 set_tests_properties(pipeline_benchmark_rejects_raw_pacing PROPERTIES WILL_FAIL TRUE)
+
+# The comparison harness has its own CLI (common.hpp). These tests only parse
+# arguments, so they need neither the framework nor Taskflow/TBB/FastFlow.
+add_executable(comparison_cli_parse_test comparison/cli_parse_test.cpp)
+nexusflow_enable_warnings(comparison_cli_parse_test)
+target_link_libraries(comparison_cli_parse_test PRIVATE Containers::cli)
+
+add_test(NAME comparison_cli_parse_accepts_known_payload
+         COMMAND comparison_cli_parse_test --payload yuv420-1080p)
+add_test(NAME comparison_cli_parse_rejects_unknown_payload
+         COMMAND comparison_cli_parse_test --payload definitely-not-a-payload)
+set_tests_properties(comparison_cli_parse_rejects_unknown_payload PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_fps_and_burst
+         COMMAND comparison_cli_parse_test --fps 30 --burst 4)
+set_tests_properties(comparison_cli_parse_rejects_fps_and_burst PROPERTIES WILL_FAIL TRUE)

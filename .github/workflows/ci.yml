@@ -66,6 +66,11 @@ jobs:
             exit 1
           }
 
+      - name: Benchmark CLI validation
+        # ctest covers the argument-validation cases that are not gtest suites:
+        # an unknown --payload and --fps together with --burst must exit non-zero.
+        run: ctest --test-dir build -C Release --output-on-failure -R "comparison_cli_parse|pipeline_benchmark_rejects_raw_pacing"
+
   linux-gcc:
     name: Linux / GCC Release
     # Pinned to 24.04 (GCC 13, CMake 3.28). On ubuntu-latest GCC 15 refuses to
@@ -94,6 +99,11 @@ jobs:
         # whatever happened to fill the pipe buffer.
         timeout-minutes: 5
         run: stdbuf -oL -eL ./build/tests/nexusflow_tests
+
+      - name: Benchmark CLI validation
+        # ctest covers the argument-validation cases that are not gtest suites:
+        # an unknown --payload and --fps together with --burst must exit non-zero.
+        run: ctest --test-dir build --output-on-failure -R "comparison_cli_parse|pipeline_benchmark_rejects_raw_pacing"
 
   docs:
     name: Documentation

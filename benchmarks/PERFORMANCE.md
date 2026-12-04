@@ -1,6 +1,6 @@
 # CPU measurements — reference desktop
 
-The formal record of measurements on the reference desktop (i7-14700KF), in two
+The formal record of measurements on the reference desktop (i7-14700KF), in three
 parts:
 
 - **Part I — cross-framework comparison** (NexusFlow / raw / TBB ×2 / Taskflow /
@@ -10,7 +10,10 @@ parts:
   queue-full modes (lossless `block` vs real-time `drop-oldest`) on the same two cases;
 - **Part II — NexusFlow's own parameter sweeps** (depth, capacity, batch (pre-2.0
   history), payload, fan-out/join, external injection, thread pool, `--queue-full`,
-  timing attribution, the perf/round2 A/B), from 2026-11-18 on.
+  timing attribution, the perf/round2 A/B), from 2026-11-18 on;
+- **Part III — Message timestamp A/B** (2026-12-03): the built-in per-Message
+  timestamp versus no timestamp in `MessageMeta`, measured on the same machine
+  and compiler.
 
 English version; the Chinese companion is
 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md). The narrative and per-cause
@@ -746,8 +749,15 @@ one copy per slot. The 15.6 ms shutdown of 16 modules is clearly above a shallow
 
 ### 12. Reproduce
 
+The command blocks are split by version. The first block is the original 1.x
+command set: it contains `--batch`, which 2.0 removed, so those lines fail on a
+current build and are kept only to reproduce the historical tables above. The
+second block is the current 2.0+ equivalent.
+
+**1.x historical commands (`--batch` no longer exists):**
+
 ```powershell
-# depth (framework batch1, same protocol as the raw baselines; use --repeat 5 for 18/20/24)
+# depth (1.x framework batch1, same protocol as the raw baselines)
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 16 --capacity 8 --duration 5 --repeat 3 --batch 1
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 18 --capacity 8 --duration 5 --repeat 5 --batch 1
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 40 --capacity 8 --duration 5 --repeat 3 --batch 1
@@ -771,9 +781,39 @@ one copy per slot. The 15.6 ms shutdown of 16 modules is clearly above a shallow
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --batch 1 --workload compute --compute-iters 2000
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --batch 1 --workload delay --delay-us 2000
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology inject --modules 3 --capacity 8 --duration 5 --repeat 3 --push-mode block
-
-# reading: grep "^stat," for the ladder; grep "^cov," for coverage; grep "^csv," for single samples
 ```
+
+**2.0+ current commands (framework batching removed):**
+
+```powershell
+# depth
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 16 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 18 --capacity 8 --duration 5 --repeat 5
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 40 --capacity 8 --duration 5 --repeat 3
+
+# the three raw baselines
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw-alloc
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw-message
+
+# capacity / payload / observation
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 16 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --payload 1080p-rgb --payload-fresh --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 8 --duration 5 --repeat 3 --observe none
+
+# fan-out / join
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology diamond --branches 8 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology diamond --branches 4 --capacity 8 --duration 5 --repeat 3 --sync-inputs
+
+# workloads / injection
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --workload compute --compute-iters 2000
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --workload delay --delay-us 2000
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology inject --modules 3 --capacity 8 --duration 5 --repeat 3 --push-mode block
+```
+
+Reading: `grep "^stat,"` for the ladder; `grep "^cov,"` for coverage; `grep "^csv,"` for single samples.
 
 ### 13. Workspace
 
@@ -1464,5 +1504,11 @@ Conclusion:
 
 - On the empty chain B is above A in both sessions, median about **+3.1%**; within-session spread is 1.9%–3.8%, so this is measurable but small.
 - The compute case differs by −0.2% and is masked by the workload; it does not support a throughput claim.
-- The `observe full` latency differences fall inside the session-to-session p50/p95 spread; the observer cost is identical on both sides, so this comparison only answers whether the message construction path got cheaper.
+- The `observe full` latency p50/p95/p99 values are lower for B in both sessions.
+  The p50 difference is clear (34.25/35.25 µs for A versus 19.125/29.125 µs for
+  B); p95/p99 are only a few µs lower. With two sessions this is directional
+  evidence, not a stable latency claim.
+- In that same `observe full` mode B's throughput is about 1.3% lower, within the
+  session spread; the observer cost is identical on both sides, so this
+  comparison only answers whether the message construction path got cheaper.
 - These numbers are valid only for this same-machine, same-compiler A/B. `COMPARISON.md` was not rerun and its cross-framework tables are unchanged.

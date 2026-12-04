@@ -165,6 +165,7 @@ int main(int argc, char** argv)
     std::this_thread::sleep_for(std::chrono::duration<double>(opt.seconds));
 
     const std::uint64_t windowEnd = cmp::NowNs();
+    const double cpuAtWindowEnd = cmp::CpuSeconds();
     measuring.store(false, std::memory_order_release);
     stop.store(true, std::memory_order_release);
     if (pipe.wait() < 0)
@@ -173,7 +174,7 @@ int main(int argc, char** argv)
     }
 
     const double wallSeconds = static_cast<double>(windowEnd - windowStart) / 1e9;
-    const double cpuSeconds = cmp::CpuSeconds() - cpuAtWindowStart;
+    const double cpuSeconds = cpuAtWindowEnd - cpuAtWindowStart;
     cmp::PrintCsv("fastflow", opt, wallSeconds, delivered, cpuSeconds, histogram, sampler.PeakMiB());
     return 0;
 }

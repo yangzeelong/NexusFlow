@@ -105,7 +105,8 @@ struct SinkPipe
 /// pipeline's type depends on the number of pipes, so this is a template and
 /// the switch in main picks the instantiation.
 template <typename P>
-void RunAndReport(const cmp::Options& opt, State& state, P& pipeline, const char* impl, double rssPeakMiB)
+void RunAndReport(const cmp::Options& opt, State& state, P& pipeline, const char* impl,
+                  const cmp::ResidentSampler& sampler)
 {
     const std::size_t lines = static_cast<std::size_t>(opt.workers > 0 ? opt.workers : 1);
     tf::Executor executor(lines);
@@ -130,7 +131,7 @@ void RunAndReport(const cmp::Options& opt, State& state, P& pipeline, const char
 
     const double wall = static_cast<double>(wall1 - wall0) * 1e-9;
     cmp::PrintCsv(impl, opt, wall, state.delivered.load(std::memory_order_relaxed), cpu1 - cpu0, state.histogram,
-                  rssPeakMiB);
+                  sampler.PeakMiB());
 }
 
 }  // namespace
@@ -172,21 +173,21 @@ int main(int argc, char** argv)
     case 2:
     {
         tf::Pipeline pipeline(lines, CMP_TF_SOURCE, CMP_TF_STAGE(0), CMP_TF_STAGE(1), CMP_TF_SINK);
-        RunAndReport(opt, state, pipeline, "taskflow", sampler.PeakMiB());
+        RunAndReport(opt, state, pipeline, "taskflow", sampler);
         break;
     }
     case 4:
     {
         tf::Pipeline pipeline(lines, CMP_TF_SOURCE, CMP_TF_STAGE(0), CMP_TF_STAGE(1), CMP_TF_STAGE(2), CMP_TF_STAGE(3),
                               CMP_TF_SINK);
-        RunAndReport(opt, state, pipeline, "taskflow", sampler.PeakMiB());
+        RunAndReport(opt, state, pipeline, "taskflow", sampler);
         break;
     }
     case 8:
     {
         tf::Pipeline pipeline(lines, CMP_TF_SOURCE, CMP_TF_STAGE(0), CMP_TF_STAGE(1), CMP_TF_STAGE(2), CMP_TF_STAGE(3),
                               CMP_TF_STAGE(4), CMP_TF_STAGE(5), CMP_TF_STAGE(6), CMP_TF_STAGE(7), CMP_TF_SINK);
-        RunAndReport(opt, state, pipeline, "taskflow", sampler.PeakMiB());
+        RunAndReport(opt, state, pipeline, "taskflow", sampler);
         break;
     }
     default:
@@ -195,7 +196,7 @@ int main(int argc, char** argv)
                               CMP_TF_STAGE(4), CMP_TF_STAGE(5), CMP_TF_STAGE(6), CMP_TF_STAGE(7), CMP_TF_STAGE(8),
                               CMP_TF_STAGE(9), CMP_TF_STAGE(10), CMP_TF_STAGE(11), CMP_TF_STAGE(12), CMP_TF_STAGE(13),
                               CMP_TF_STAGE(14), CMP_TF_STAGE(15), CMP_TF_SINK);
-        RunAndReport(opt, state, pipeline, "taskflow", sampler.PeakMiB());
+        RunAndReport(opt, state, pipeline, "taskflow", sampler);
         break;
     }
     }

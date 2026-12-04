@@ -1,12 +1,14 @@
 # CPU 实测 —— 基准机（台式机）
 
-本文件是基准台式机（i7-14700KF）上的正式实测记录，分两部分：
+本文件是基准台式机（i7-14700KF）上的正式实测记录，分三部分：
 
 - **第一部分：跨框架横评**（NexusFlow / raw / TBB ×2 / Taskflow / FastFlow），2026-11-26
   （FastFlow 行 2026-11-30 补测，仅 WSL2）；
   另加 2026-12-04 同场复测（整套矩阵在同一时段重跑）与 2026-11-29 的补充：在同一组用例上
   分别用 NexusFlow 的两种队列满模式（不丢数据的 `block` / 实时的 `drop-oldest`）各测一遍；
-- **第二部分：NexusFlow 自身的参数扫描**（深度、容量、batch（2.0 前历史口径）、载荷、扇出/融合、外部注入、线程池、`--queue-full`、计时归因、perf/round2 的 A/B），2026-11-18 起。
+- **第二部分：NexusFlow 自身的参数扫描**（深度、容量、batch（2.0 前历史口径）、载荷、扇出/融合、外部注入、线程池、`--queue-full`、计时归因、perf/round2 的 A/B），2026-11-18 起；
+- **第三部分：Message 时间戳 A/B**（2026-12-03）：对比内置每消息时间戳与 `MessageMeta`
+  移除时间戳，同机同编译器测量。
 
 中文版；英文版见 [`PERFORMANCE.md`](PERFORMANCE.md)。第一部分的成本归因与代码级分析见英文技术附录
 [`COMPARISON.md`](COMPARISON.md)，本文件不重复维护。
@@ -640,8 +642,13 @@ delay 档的「比上一档多花」会出现负数：等待本身不烧 CPU，C
 
 ### 12. 复现
 
+命令按版本分成两组。第一组是 1.x 的原始命令集，包含 2.0 已删除的 `--batch`；
+在当前构建上这些命令会失败，只用于复现上方的历史表。第二组是当前 2.0+ 的等价命令。
+
+**1.x 历史命令（`--batch` 已不存在）：**
+
 ```powershell
-# 深度（框架 batch1，与裸基线同口径；18/20/24 建议 --repeat 5 复测）
+# 深度（1.x 框架 batch1，与裸基线同口径）
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 16 --capacity 8 --duration 5 --repeat 3 --batch 1
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 18 --capacity 8 --duration 5 --repeat 5 --batch 1
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 40 --capacity 8 --duration 5 --repeat 3 --batch 1
@@ -665,9 +672,39 @@ delay 档的「比上一档多花」会出现负数：等待本身不烧 CPU，C
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --batch 1 --workload compute --compute-iters 2000
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --batch 1 --workload delay --delay-us 2000
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology inject --modules 3 --capacity 8 --duration 5 --repeat 3 --push-mode block
-
-# 取数：grep "^stat," 拼阶梯；grep "^cov," 查覆盖率；grep "^csv," 看单次样本
 ```
+
+**2.0+ 当前命令（框架攒批已删除）：**
+
+```powershell
+# 深度
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 16 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 18 --capacity 8 --duration 5 --repeat 5
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 40 --capacity 8 --duration 5 --repeat 3
+
+# 三种裸基线
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw-alloc
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw-message
+
+# 容量 / 载荷 / 观测
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 16 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --payload 1080p-rgb --payload-fresh --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 8 --duration 5 --repeat 3 --observe none
+
+# 扇出 / join
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology diamond --branches 8 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology diamond --branches 4 --capacity 8 --duration 5 --repeat 3 --sync-inputs
+
+# 负载 / 注入
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --workload compute --compute-iters 2000
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --workload delay --delay-us 2000
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology inject --modules 3 --capacity 8 --duration 5 --repeat 3 --push-mode block
+```
+
+取数：`grep "^stat,"` 拼阶梯；`grep "^cov,"` 查覆盖率；`grep "^csv,"` 看单次样本。
 
 ### 13. 工作区
 
@@ -1239,5 +1276,9 @@ m6、capacity 64、`--cpus 8`；每轮 `--duration 10 --repeat 1`，取 `csv,` �
 
 - 空链上 B 在 2 个 session 都高于 A，中位约 **+3.1%**；session 内 spread 为 1.9%–3.8%，是可测但不大的收益。
 - 计算链相差 −0.2%，被计算负载掩盖，不能据此宣称收益。
-- `observe full` 的延迟差异落在 p50/p95 的 session 波动内；观测器本身的时钟读取成本两边相同，本对比只回答“消息构造路径是否更便宜”。
+- `observe full` 下 B 的 p50/p95/p99 在两个 session 都更低；p50 差异较明显
+  （A 为 34.25/35.25 µs，B 为 19.125/29.125 µs），p95/p99 只低几微秒。只有两个
+  session，这是方向性证据，不能宣称稳定的延迟收益。
+- 同一 `observe full` 模式下 B 的吞吐约低 1.3%，落在 session 波动内；观测器本身的
+  时钟读取成本两边相同，本对比只回答“消息构造路径是否更便宜”。
 - 结果仅适用于同机、同编译器、同参数的 A/B；`COMPARISON.md` 未重跑，跨框架表保持不变。
