@@ -16,3 +16,9 @@ nexusflow_enable_warnings(nexusflow_tests)
 target_link_libraries(nexusflow_tests PRIVATE nexusflow GTest::gtest)
 
 add_test(NAME nexusflow_tests COMMAND nexusflow_tests)
+
+# CMake-side SemVer validation; shares cmake/ReleaseVersion.cmake with the
+# configure step so the regex cannot drift from the one used at build time.
+add_test(NAME release_version_validation
+         COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${PROJECT_SOURCE_DIR}
+                 -P ${PROJECT_SOURCE_DIR}/tools/test_release_version.cmake)
