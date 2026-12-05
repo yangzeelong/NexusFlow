@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -203,14 +204,7 @@ int main(int argc, char** argv)
         while (PopBlocking(in, frame, stop))
         {
             frame.payload[0] = cmp::Work(frame.seq, opt.iters);
-            if (opt.slowStage == index)
-            {
-                cmp::SleepUs(opt.slowUs);
-            }
-            if (opt.slowStage < 0 && opt.slowMs > 0)
-            {
-                cmp::SleepUs(static_cast<double>(opt.slowMs) * 1000.0);
-            }
+            cmp::ApplyStageDelay(opt, index);
             PushBlocking(out, frame);
         }
     };
@@ -236,14 +230,7 @@ int main(int argc, char** argv)
                 while (PopBlocking(*branchIn[b], frame, stop))
                 {
                     frame.payload[0] = cmp::Work(frame.seq, opt.iters);
-                    if (opt.slowStage == b)
-                    {
-                        cmp::SleepUs(opt.slowUs);
-                    }
-                    if (opt.slowStage < 0 && opt.slowMs > 0)
-                    {
-                        cmp::SleepUs(static_cast<double>(opt.slowMs) * 1000.0);
-                    }
+                    cmp::ApplyStageDelay(opt, b);
                     PushBlocking(*branchOut[b], frame);
                 }
             });
@@ -316,5 +303,12 @@ int main(int argc, char** argv)
     const double wallSeconds = windowEnd > windowStart ? static_cast<double>(windowEnd - windowStart) / 1e9 : 0.0;
     const double cpuSeconds = cmp::CpuSeconds() - cpuAtWindowStart.load(std::memory_order_relaxed);
     cmp::PrintCsv("raw", opt, wallSeconds, delivered.load(), cpuSeconds, histogram, sampler.PeakMiB());
+    const char* traceSlowDelay = std::getenv("CMP_SLOW_DELAY_TRACE");
+    if (traceSlowDelay != nullptr && traceSlowDelay[0] == '1' && traceSlowDelay[1] == '\0')
+    {
+        const unsigned long long hits = cmp::SlowStageDelayHits().load(std::memory_order_relaxed);
+        const unsigned long long mask = cmp::SlowStageDelayMask().load(std::memory_order_relaxed);
+        std::fprintf(stderr, "slow_delay_hits=%llu slow_delay_mask=0x%llx\n", hits, mask);
+    }
     return 0;
 }

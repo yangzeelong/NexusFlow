@@ -77,3 +77,17 @@ add_test(NAME comparison_cli_parse_accepts_branch_slow_stage
 add_test(NAME comparison_cli_parse_rejects_negative_slow_us
          COMMAND comparison_cli_parse_test --slow-us -1)
 set_tests_properties(comparison_cli_parse_rejects_negative_slow_us PROPERTIES WILL_FAIL TRUE)
+
+# Raw C4 runtime regression: the selected branch worker must apply the delay.
+# A trace counter keeps the assertion deterministic instead of timing the run.
+find_package(Threads REQUIRED)
+add_executable(comparison_raw_pipeline comparison/raw_pipeline.cpp)
+nexusflow_enable_warnings(comparison_raw_pipeline)
+target_link_libraries(comparison_raw_pipeline PRIVATE Containers::cli Threads::Threads)
+
+add_test(NAME comparison_raw_c4_applies_slow_stage
+         COMMAND comparison_raw_pipeline --branches 2 --stages 2 --slow-stage 1 --slow-us 20
+                 --seconds 0.3 --warmup-ms 0 --iters 50)
+set_tests_properties(comparison_raw_c4_applies_slow_stage PROPERTIES
+                     ENVIRONMENT "CMP_SLOW_DELAY_TRACE=1"
+                     PASS_REGULAR_EXPRESSION "slow_delay_hits=[1-9][0-9]* slow_delay_mask=0x2")

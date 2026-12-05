@@ -272,6 +272,45 @@ struct Options
     std::string label;
 };
 
+/// Test seam for the C2 slow-stage policy. Counts applied delays and records
+/// which stage indices applied them, so the C4 runtime test can observe the
+/// selected branch worker without comparing wall-clock timings.
+inline std::atomic<unsigned long long>& SlowStageDelayHits()
+{
+    static std::atomic<unsigned long long> hits{0};
+    return hits;
+}
+
+inline std::atomic<unsigned long long>& SlowStageDelayMask()
+{
+    static std::atomic<unsigned long long> mask{0};
+    return mask;
+}
+
+/// Applies the C2 delay policy to one stage and records it for SlowStageDelayHits().
+inline void ApplyStageDelay(const Options& opt, int stage)
+{
+    bool delayed = false;
+    if (opt.slowStage == stage)
+    {
+        SleepUs(opt.slowUs);
+        delayed = true;
+    }
+    if (opt.slowStage < 0 && opt.slowMs > 0)
+    {
+        SleepUs(static_cast<double>(opt.slowMs) * 1000.0);
+        delayed = true;
+    }
+    if (delayed)
+    {
+        SlowStageDelayHits().fetch_add(1, std::memory_order_relaxed);
+        if (stage >= 0 && stage < 64)
+        {
+            SlowStageDelayMask().fetch_or(1ull << stage, std::memory_order_relaxed);
+        }
+    }
+}
+
 /// Source pacing for the C7 (fixed rate) and C8 (burst) cases. The first
 /// `Wait()` anchors the schedule; `Wait()` blocks until the next frame is due.
 class SourcePacer

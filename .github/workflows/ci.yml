@@ -67,9 +67,10 @@ jobs:
           }
 
       - name: Benchmark CLI validation
-        # ctest covers the argument-validation cases that are not gtest suites:
-        # an unknown --payload and --fps together with --burst must exit non-zero.
-        run: ctest --test-dir build -C Release --output-on-failure -R "comparison_cli_parse|pipeline_benchmark_rejects|release_version_validation"
+        # ctest covers the argument-validation cases that are not gtest suites,
+        # plus the raw C4 runtime check that the selected branch worker applies
+        # --slow-us.
+        run: ctest --test-dir build -C Release --output-on-failure -R "comparison_cli_parse|comparison_raw|pipeline_benchmark_rejects|release_version_validation"
 
   linux-gcc:
     name: Linux / GCC Release
@@ -101,9 +102,10 @@ jobs:
         run: stdbuf -oL -eL ./build/tests/nexusflow_tests
 
       - name: Benchmark CLI validation
-        # ctest covers the argument-validation cases that are not gtest suites:
-        # an unknown --payload and --fps together with --burst must exit non-zero.
-        run: ctest --test-dir build --output-on-failure -R "comparison_cli_parse|pipeline_benchmark_rejects|release_version_validation"
+        # ctest covers the argument-validation cases that are not gtest suites,
+        # plus the raw C4 runtime check that the selected branch worker applies
+        # --slow-us.
+        run: ctest --test-dir build --output-on-failure -R "comparison_cli_parse|comparison_raw|pipeline_benchmark_rejects|release_version_validation"
 
   docs:
     name: Documentation
