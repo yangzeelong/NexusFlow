@@ -101,3 +101,24 @@ TEST(DispatcherTest, DropCurrentNamesTheFullOutput) {
     EXPECT_EQ(roomy.getSize(), static_cast<std::size_t>(0));
     EXPECT_EQ(dispatcher.PolicyDroppedCount(), static_cast<std::uint64_t>(1));
 }
+
+TEST(DispatcherTest, SendToKeepsQueueFullReasonWhileShuttingDown) {
+    // During a drain the queue may be full but not yet closed. With kDropCurrent
+    // the refusal must stay a kQueueFull policy drop, not become kQueueClosed.
+    Config config;
+    ViewPtr<Config> configView{&config};
+    dispatcher::Dispatcher dispatcher(configView);
+
+    MessageQueue queue(1);
+    dispatcher.AddSubscriber("out", ViewPtr<MessageQueue>{&queue});
+    dispatcher.SetQueueFullPolicy(QueueFullPolicy::kDropCurrent);
+    std::atomic<bool> shuttingDown{true};
+    dispatcher.SetShuttingDown(&shuttingDown);
+    ASSERT_TRUE(queue.push(MakeMessage(1)));
+
+    EXPECT_FALSE(dispatcher.SendTo("out", MakeMessage(2)));
+    dispatcher::Dispatcher::DropEvent event;
+    ASSERT_TRUE(dispatcher.TakeDropEvent(event));
+    EXPECT_EQ(event.reason, DropReason::kQueueFull);
+    EXPECT_EQ(dispatcher.PolicyDroppedCount(), static_cast<std::uint64_t>(1));
+}

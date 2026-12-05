@@ -320,6 +320,18 @@ Options ParseOptions(int argc, char* argv[]) {
     options.workload.memoryBytes = static_cast<std::size_t>(memoryBytes);
     options.cpus = values.get<int>("cpus");
     options.stragglerUs = values.get<int>("straggler-us");
+    if (options.workload.delayUs < 0) {
+        std::cerr << "--delay-us expects a non-negative number\n";
+        std::exit(1);
+    }
+    if (options.workload.computeIterations < 0) {
+        std::cerr << "--compute-iters expects a non-negative number\n";
+        std::exit(1);
+    }
+    if (options.stragglerUs < 0) {
+        std::cerr << "--straggler-us expects a non-negative number\n";
+        std::exit(1);
+    }
 
     options.pushMode = values.get<std::string>("push-mode");
     if (options.pushMode != "block" && options.pushMode != "try") {

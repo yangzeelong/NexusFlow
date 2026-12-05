@@ -16,6 +16,8 @@ class SemVerPatternTest(unittest.TestCase):
             "2.0.0-..",
             "2.0.0-preview.",
             "2.0.0-preview..1",
+            "2.0.0-preview.01",
+            "2.0.0-01",
             "v2.0.0",
             "2.0",
         ):

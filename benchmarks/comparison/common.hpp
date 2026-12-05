@@ -254,7 +254,7 @@ private:
 struct Options
 {
     int workers = 4;            ///< concurrency: threads (TBB arena, Taskflow) / pool size
-    std::size_t capacity = 64;  ///< per-edge queue capacity (0 = unbounded)
+    std::size_t capacity = 64;  ///< per-edge queue capacity (0 = implementation default)
     double seconds = 5.0;       ///< measured window
     int warmupMs = 1000;        ///< unmeasured run-in before the window opens
     int iters = 500;            ///< integer work per message per stage
@@ -290,25 +290,31 @@ inline std::atomic<unsigned long long>& SlowStageDelayMask()
 /// Applies the C2 delay policy to one stage and records it for SlowStageDelayHits().
 inline void ApplyStageDelay(const Options& opt, int stage)
 {
-    bool delayed = false;
-    if (opt.slowStage == stage)
+    const bool matched = opt.slowStage == stage && opt.slowUs > 0.0;
+    const bool every = opt.slowStage < 0 && opt.slowMs > 0;
+    if (matched)
     {
         SleepUs(opt.slowUs);
-        delayed = true;
     }
-    if (opt.slowStage < 0 && opt.slowMs > 0)
+    if (every)
     {
         SleepUs(static_cast<double>(opt.slowMs) * 1000.0);
-        delayed = true;
     }
-    if (delayed)
+#if defined(NEXUSFLOW_CMP_TRACE)
+    // Test-only: compiled out of normal benchmark targets so the counters
+    // cannot bias the comparison.
+    if (!matched && !every)
     {
-        SlowStageDelayHits().fetch_add(1, std::memory_order_relaxed);
-        if (stage >= 0 && stage < 64)
-        {
-            SlowStageDelayMask().fetch_or(1ull << stage, std::memory_order_relaxed);
-        }
+        return;
     }
+    SlowStageDelayHits().fetch_add(1, std::memory_order_relaxed);
+    if (stage >= 0 && stage < 64)
+    {
+        SlowStageDelayMask().fetch_or(1ull << stage, std::memory_order_relaxed);
+    }
+#else
+    (void)stage;
+#endif
 }
 
 /// Source pacing for the C7 (fixed rate) and C8 (burst) cases. The first
@@ -352,7 +358,7 @@ inline Options ParseOptions(int argc, char** argv)
 {
     containers::CommandParser parser("comparison", "NexusFlow cross-framework comparison");
     parser.addArgument<int>("--workers").defaultValue(4).help("concurrency: threads / pool size");
-    parser.addArgument<std::size_t>("--capacity").defaultValue(64).help("per-edge queue capacity (0 = unbounded)");
+    parser.addArgument<std::size_t>("--capacity").defaultValue(64).help("per-edge queue capacity (0 = implementation default; see CASES.md)");
     parser.addArgument<double>("--seconds").defaultValue(5.0).help("measured window");
     parser.addArgument<int>("--warmup-ms").defaultValue(1000).help("unmeasured run-in before the window opens");
     parser.addArgument<int>("--iters").defaultValue(500).help("integer work per message per stage");
@@ -403,6 +409,26 @@ inline Options ParseOptions(int argc, char** argv)
     if (opt.stages <= 0)
     {
         std::fprintf(stderr, "--stages must be positive\n");
+        std::exit(1);
+    }
+    if (opt.warmupMs < 0)
+    {
+        std::fprintf(stderr, "--warmup-ms expects a non-negative duration\n");
+        std::exit(1);
+    }
+    if (!std::isfinite(opt.seconds) || opt.seconds <= 0.0)
+    {
+        std::fprintf(stderr, "--seconds must be a finite, positive duration\n");
+        std::exit(1);
+    }
+    if (opt.iters < 0)
+    {
+        std::fprintf(stderr, "--iters expects a non-negative count\n");
+        std::exit(1);
+    }
+    if (opt.slowMs < 0)
+    {
+        std::fprintf(stderr, "--slow-ms expects a non-negative delay\n");
         std::exit(1);
     }
     if (opt.branches < 0)
@@ -529,14 +555,29 @@ inline void PrintCsv(const char* impl, const Options& opt, double wallSeconds, s
     const double usPerFrame = delivered > 0 ? cpuSeconds * 1e6 / static_cast<double>(delivered) : 0.0;
     // Columns stay in the original order (results/*.csv rows from 2026-11-26);
     // the case coordinates were appended so older rows simply lack them.
-    std::printf("cmp,%s,%s,%d,%zu,%d,%.3f,%llu,%.3f,%.4f,%.2f,%.2f,%.2f,%d,%d,%.1f,%zu,%d,%d,%d,%d\n", impl,
-                opt.label.empty() ? "-" : opt.label.c_str(), opt.workers, opt.capacity, opt.iters, wallSeconds,
+    std::string label = opt.label.empty() ? "-" : opt.label;
+    if (label.find_first_of(",\"\n\r") != std::string::npos)
+    {
+        std::string quoted = "\"";
+        for (char ch : label)
+        {
+            if (ch == '"')
+            {
+                quoted += '"';
+            }
+            quoted += ch;
+        }
+        quoted += '"';
+        label.swap(quoted);
+    }
+    std::printf("cmp,%s,%s,%d,%zu,%d,%.3f,%llu,%.3f,%.4f,%.2f,%.2f,%.2f,%d,%d,%.1f,%zu,%d,%d,%d,%d,%d\n", impl,
+                label.c_str(), opt.workers, opt.capacity, opt.iters, wallSeconds,
                 static_cast<unsigned long long>(delivered), cpuSeconds, usPerFrame,
                 static_cast<double>(histogram.Percentile(0.50)) / 1000.0,
                 static_cast<double>(histogram.Percentile(0.95)) / 1000.0,
                 static_cast<double>(histogram.Percentile(0.99)) / 1000.0,
                 opt.stages, opt.slowStage, opt.slowUs, opt.payloadBytes, opt.fps, opt.burst, opt.burstPeriodMs,
-                opt.branches);
+                opt.branches, opt.slowMs);
     const double rssNow = ResidentMiB();
     std::printf("rss,%.1f\n", rssNow);
     if (rssPeakMiB >= 0.0)

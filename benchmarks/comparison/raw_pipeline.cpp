@@ -51,20 +51,30 @@ public:
         return true;
     }
 
+    /// No producer will push again. Consumers drain what is buffered, then exit.
+    void Shutdown() { m_closed.store(true, std::memory_order_release); }
+
+    bool IsClosed() const { return m_closed.load(std::memory_order_acquire); }
+
 private:
     std::size_t m_capacity;
     std::unique_ptr<cmp::Frame[]> m_slots;
     alignas(64) std::atomic<std::size_t> m_write{0};
     alignas(64) std::atomic<std::size_t> m_read{0};
+    std::atomic<bool> m_closed{false};
 };
 
-/// Push with backpressure. Returns false only if the consumer vanished, which
-/// cannot happen here, so the caller may ignore the return value.
+/// Push with backpressure. Returns false only if the consumer side shut down
+/// the ring, which the shutdown order below prevents while a producer runs.
 bool PushBlocking(SpscRing& ring, const cmp::Frame& frame)
 {
     unsigned spins = 0;
     while (!ring.TryPush(frame))
     {
+        if (ring.IsClosed())
+        {
+            return false;
+        }
         if (++spins < 64)
         {
             continue;
@@ -74,28 +84,19 @@ bool PushBlocking(SpscRing& ring, const cmp::Frame& frame)
     return true;
 }
 
-/// Pop with backpressure: spins until a frame arrives or the run is over.
-bool PopBlocking(SpscRing& ring, cmp::Frame& frame, const std::atomic<bool>& stop)
+/// Pop with backpressure: returns false only after the ring is shut down and
+/// drained. Shutdown is propagated edge by edge, so no timeout is involved.
+bool PopBlocking(SpscRing& ring, cmp::Frame& frame)
 {
-    std::uint64_t stopSeenNs = 0;
     for (;;)
     {
         if (ring.TryPop(frame))
         {
             return true;
         }
-        if (stop.load(std::memory_order_acquire))
+        if (ring.IsClosed())
         {
-            // Upstream may still be draining its own ring; wait for it, but not
-            // forever if it is already gone.
-            if (stopSeenNs == 0)
-            {
-                stopSeenNs = cmp::NowNs();
-            }
-            else if (cmp::NowNs() - stopSeenNs > 2000000000ull)
-            {
-                return false;
-            }
+            return false;
         }
         std::this_thread::yield();
     }
@@ -145,11 +146,11 @@ int main(int argc, char** argv)
         merged.reset(new SpscRing(capacity));
     }
 
-    std::atomic<bool> stop{false};
     std::atomic<bool> measuring{false};
     std::atomic<std::uint64_t> windowStartNs{0};
     std::atomic<std::uint64_t> windowEndNs{0};
     std::atomic<double> cpuAtWindowStart{0.0};
+    std::atomic<double> cpuAtWindowEnd{0.0};
     std::atomic<std::uint64_t> delivered{0};
     cmp::LatencyHistogram histogram;
 
@@ -195,18 +196,32 @@ int main(int argc, char** argv)
         // stage has drained its ring: draining is shutdown cost, and counting it
         // as throughput would make a 2 s run look 3x slower than it is.
         windowEndNs.store(cmp::NowNs(), std::memory_order_release);
+        cpuAtWindowEnd.store(cmp::CpuSeconds(), std::memory_order_relaxed);
         measuring.store(false, std::memory_order_release);
-        stop.store(true, std::memory_order_release);
+        // Shutdown propagates downstream: each stage closes its output only
+        // after draining its input, so no producer can block on an abandoned ring.
+        if (branches == 0)
+        {
+            edges[0]->Shutdown();
+        }
+        else
+        {
+            for (auto& ring : branchIn)
+            {
+                ring->Shutdown();
+            }
+        }
     });
 
     auto runStage = [&](int index, SpscRing& in, SpscRing& out) {
         cmp::Frame frame;
-        while (PopBlocking(in, frame, stop))
+        while (PopBlocking(in, frame))
         {
             frame.payload[0] = cmp::Work(frame.seq, opt.iters);
             cmp::ApplyStageDelay(opt, index);
             PushBlocking(out, frame);
         }
+        out.Shutdown();
     };
 
     std::vector<std::thread> stageThreads;
@@ -227,12 +242,13 @@ int main(int argc, char** argv)
         {
             stageThreads.emplace_back([&, b]() {
                 cmp::Frame frame;
-                while (PopBlocking(*branchIn[b], frame, stop))
+                while (PopBlocking(*branchIn[b], frame))
                 {
                     frame.payload[0] = cmp::Work(frame.seq, opt.iters);
                     cmp::ApplyStageDelay(opt, b);
                     PushBlocking(*branchOut[b], frame);
                 }
+                branchOut[b]->Shutdown();
             });
         }
     }
@@ -244,15 +260,27 @@ int main(int argc, char** argv)
             for (;;)
             {
                 cmp::Frame keep;
-                if (!PopBlocking(*branchOut[0], keep, stop))
+                if (!PopBlocking(*branchOut[0], keep))
                 {
+                    // Drain the other branches so none of their workers can
+                    // block on a full ring after the joiner is gone. The
+                    // leftover copies share payloads with frames that were
+                    // already released, so they must not be released again.
+                    for (int b = 1; b < branches; ++b)
+                    {
+                        cmp::Frame discard;
+                        while (PopBlocking(*branchOut[b], discard))
+                        {
+                        }
+                    }
+                    merged->Shutdown();
                     break;
                 }
                 bool complete = true;
                 for (int b = 1; b < branches; ++b)
                 {
                     cmp::Frame discard;
-                    if (!PopBlocking(*branchOut[b], discard, stop))
+                    if (!PopBlocking(*branchOut[b], discard))
                     {
                         complete = false;
                         break;
@@ -264,6 +292,7 @@ int main(int argc, char** argv)
                     // half-filled group to the sink. All branch copies share the
                     // same payload, so release it once here.
                     cmp::ReleasePayload(keep);
+                    merged->Shutdown();
                     break;
                 }
                 PushBlocking(*merged, keep);
@@ -274,7 +303,7 @@ int main(int argc, char** argv)
     SpscRing& sinkRing = branches == 0 ? *edges[stageCount] : *merged;
     std::thread sink([&]() {
         cmp::Frame frame;
-        while (PopBlocking(sinkRing, frame, stop))
+        while (PopBlocking(sinkRing, frame))
         {
             // Only frames that reach the sink inside the window count; the
             // drain after `stop` is shutdown cost.
@@ -301,8 +330,10 @@ int main(int argc, char** argv)
     const std::uint64_t windowStart = windowStartNs.load(std::memory_order_relaxed);
     const std::uint64_t windowEnd = windowEndNs.load(std::memory_order_relaxed);
     const double wallSeconds = windowEnd > windowStart ? static_cast<double>(windowEnd - windowStart) / 1e9 : 0.0;
-    const double cpuSeconds = cmp::CpuSeconds() - cpuAtWindowStart.load(std::memory_order_relaxed);
+    const double cpuSeconds = cpuAtWindowEnd.load(std::memory_order_relaxed) -
+                              cpuAtWindowStart.load(std::memory_order_relaxed);
     cmp::PrintCsv("raw", opt, wallSeconds, delivered.load(), cpuSeconds, histogram, sampler.PeakMiB());
+#if defined(NEXUSFLOW_CMP_TRACE)
     const char* traceSlowDelay = std::getenv("CMP_SLOW_DELAY_TRACE");
     if (traceSlowDelay != nullptr && traceSlowDelay[0] == '1' && traceSlowDelay[1] == '\0')
     {
@@ -310,5 +341,6 @@ int main(int argc, char** argv)
         const unsigned long long mask = cmp::SlowStageDelayMask().load(std::memory_order_relaxed);
         std::fprintf(stderr, "slow_delay_hits=%llu slow_delay_mask=0x%llx\n", hits, mask);
     }
+#endif
     return 0;
 }

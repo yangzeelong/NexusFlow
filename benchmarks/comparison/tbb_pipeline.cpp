@@ -73,6 +73,7 @@ struct State
     std::uint64_t windowEndNs = 0;
     std::atomic<bool> measuring{false};
     std::atomic<double> cpuAtWindowStart{0.0};
+    std::atomic<double> cpuAtWindowEnd{0.0};
     std::uint64_t delivered = 0;
     cmp::LatencyHistogram histogram;
     cmp::SourcePacer pacer;
@@ -98,6 +99,7 @@ struct State
         {
             measuring.store(false, std::memory_order_release);
             windowEndNs = now;
+            cpuAtWindowEnd.store(cmp::CpuSeconds(), std::memory_order_relaxed);
             fc.stop();
             return cmp::Frame{};
         }
@@ -180,7 +182,8 @@ int main(int argc, char** argv)
     const double wallSeconds = state.windowEndNs > state.windowStartNs
                                    ? static_cast<double>(state.windowEndNs - state.windowStartNs) / 1e9
                                    : 0.0;
-    const double cpuSeconds = cmp::CpuSeconds() - state.cpuAtWindowStart.load(std::memory_order_relaxed);
+    const double cpuSeconds = state.cpuAtWindowEnd.load(std::memory_order_relaxed) -
+                              state.cpuAtWindowStart.load(std::memory_order_relaxed);
     cmp::PrintCsv("tbb-pipeline", opt, wallSeconds, state.delivered, cpuSeconds, state.histogram, sampler.PeakMiB());
     return 0;
 }

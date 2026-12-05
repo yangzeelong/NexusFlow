@@ -33,6 +33,15 @@ set_tests_properties(pipeline_benchmark_rejects_slow_us_without_stage PROPERTIES
 add_test(NAME pipeline_benchmark_rejects_burst_without_period
          COMMAND pipeline_benchmark --burst 4)
 set_tests_properties(pipeline_benchmark_rejects_burst_without_period PROPERTIES WILL_FAIL TRUE)
+add_test(NAME pipeline_benchmark_rejects_negative_delay
+         COMMAND pipeline_benchmark --workload delay --delay-us -1)
+set_tests_properties(pipeline_benchmark_rejects_negative_delay PROPERTIES WILL_FAIL TRUE)
+add_test(NAME pipeline_benchmark_rejects_negative_compute_iters
+         COMMAND pipeline_benchmark --workload compute --compute-iters -1)
+set_tests_properties(pipeline_benchmark_rejects_negative_compute_iters PROPERTIES WILL_FAIL TRUE)
+add_test(NAME pipeline_benchmark_rejects_negative_straggler
+         COMMAND pipeline_benchmark --straggler-us -1)
+set_tests_properties(pipeline_benchmark_rejects_negative_straggler PROPERTIES WILL_FAIL TRUE)
 
 # The comparison harness has its own CLI (common.hpp). These tests only parse
 # arguments, so they need neither the framework nor Taskflow/TBB/FastFlow.
@@ -77,6 +86,21 @@ add_test(NAME comparison_cli_parse_accepts_branch_slow_stage
 add_test(NAME comparison_cli_parse_rejects_negative_slow_us
          COMMAND comparison_cli_parse_test --slow-us -1)
 set_tests_properties(comparison_cli_parse_rejects_negative_slow_us PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_negative_warmup
+         COMMAND comparison_cli_parse_test --warmup-ms -1)
+set_tests_properties(comparison_cli_parse_rejects_negative_warmup PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_nonpositive_seconds
+         COMMAND comparison_cli_parse_test --seconds 0)
+set_tests_properties(comparison_cli_parse_rejects_nonpositive_seconds PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_negative_seconds
+         COMMAND comparison_cli_parse_test --seconds -1)
+set_tests_properties(comparison_cli_parse_rejects_negative_seconds PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_negative_iters
+         COMMAND comparison_cli_parse_test --iters -1)
+set_tests_properties(comparison_cli_parse_rejects_negative_iters PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_negative_slow_ms
+         COMMAND comparison_cli_parse_test --slow-ms -1)
+set_tests_properties(comparison_cli_parse_rejects_negative_slow_ms PROPERTIES WILL_FAIL TRUE)
 
 # Raw C4 runtime regression: the selected branch worker must apply the delay.
 # A trace counter keeps the assertion deterministic instead of timing the run.
@@ -84,6 +108,9 @@ find_package(Threads REQUIRED)
 add_executable(comparison_raw_pipeline comparison/raw_pipeline.cpp)
 nexusflow_enable_warnings(comparison_raw_pipeline)
 target_link_libraries(comparison_raw_pipeline PRIVATE Containers::cli Threads::Threads)
+# The slow-stage counters are test-only so normal benchmark builds keep the hot
+# path free of extra atomics.
+target_compile_definitions(comparison_raw_pipeline PRIVATE NEXUSFLOW_CMP_TRACE)
 
 add_test(NAME comparison_raw_c4_applies_slow_stage
          COMMAND comparison_raw_pipeline --branches 2 --stages 2 --slow-stage 1 --slow-us 20
@@ -91,3 +118,10 @@ add_test(NAME comparison_raw_c4_applies_slow_stage
 set_tests_properties(comparison_raw_c4_applies_slow_stage PROPERTIES
                      ENVIRONMENT "CMP_SLOW_DELAY_TRACE=1"
                      PASS_REGULAR_EXPRESSION "slow_delay_hits=[1-9][0-9]* slow_delay_mask=0x2")
+
+# Shutdown regression: a stage slower than the old 2 s pop timeout with a small
+# ring used to let a consumer exit before its producer unblocked.
+add_test(NAME comparison_raw_c4_shuts_down_with_slow_stage
+         COMMAND comparison_raw_pipeline --branches 2 --stages 2 --slow-stage 1 --slow-us 2100000
+                 --seconds 0.1 --warmup-ms 0 --iters 1 --capacity 2)
+set_tests_properties(comparison_raw_c4_shuts_down_with_slow_stage PROPERTIES TIMEOUT 60)

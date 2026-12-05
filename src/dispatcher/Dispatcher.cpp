@@ -96,10 +96,11 @@ bool Dispatcher::SendTo(const std::string& outputName, const Message& msg) {
         LOG_WARN("SendTo failed: output queue {} does not exist", outputName);
         return false;
     }
-    // kDropCurrent refuses a full single target instead of blocking, counted as a policy
-    // drop just like Broadcast's whole-message refusal. During a drain the push
-    // below fails fast on the closed queue instead.
-    if (m_policy == QueueFullPolicy::kDropCurrent && !ShuttingDown() && QueueFull(it->second)) {
+    // kDropCurrent refuses a full single target instead of blocking, counted as
+    // a kQueueFull policy drop just like Broadcast. No ShuttingDown() guard: a
+    // full-but-not-yet-closed queue must not be misclassified as kQueueClosed
+    // when the push below refuses it during a drain.
+    if (m_policy == QueueFullPolicy::kDropCurrent && QueueFull(it->second)) {
         RecordPolicyDrop(it->first);
         return false;
     }

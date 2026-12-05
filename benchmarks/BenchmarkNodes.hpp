@@ -292,8 +292,10 @@ public:
     WorkloadModule(std::string name, WorkloadSpec spec)
         : nexusflow::Module(std::move(name)),
           m_spec(spec),
-          m_buffer(spec.memoryBytes, 0),
-          m_scratch(spec.memoryBytes, 0) {
+          // Only the Memory workload touches these buffers; allocating them for
+          // Delay/Compute would inflate RSS and distort memory measurements.
+          m_buffer(spec.kind == WorkloadKind::Memory ? spec.memoryBytes : 0, 0),
+          m_scratch(spec.kind == WorkloadKind::Memory ? spec.memoryBytes : 0, 0) {
 #if defined(_WIN32)
         if (m_spec.kind == WorkloadKind::Delay) {
             m_delayTimer =

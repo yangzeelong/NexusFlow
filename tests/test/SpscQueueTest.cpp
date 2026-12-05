@@ -451,4 +451,30 @@ TEST(SpscQueueTest, SpinWithStaleCachedHeadStillDeliversEveryItemInOrder) {
     EXPECT_EQ(counters.discardedTotal, static_cast<std::uint64_t>(0));
 }
 
+TEST(SpscQueueTest, RestartClearsLocalMode) {
+    SpscQueue<int> queue(1);
+    queue.SetLocalMode(true);
+    ASSERT_TRUE(queue.push(1));
+    queue.restart();
+
+    ASSERT_TRUE(queue.push(1));
+    std::atomic<bool> entered{false};
+    std::atomic<bool> pushed{false};
+    std::thread producer([&queue, &entered, &pushed]() {
+        entered.store(true, std::memory_order_release);
+        pushed.store(queue.push(2), std::memory_order_release);
+    });
+    while (!entered.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    int value = 0;
+    ASSERT_TRUE(queue.tryPop(value));
+    EXPECT_EQ(value, 1);
+    producer.join();
+    // A stale local bit would make the full-queue push refuse instead of park.
+    EXPECT_TRUE(pushed.load(std::memory_order_acquire)) << "restart() must clear a stale local mode";
+}
+
 }    // namespace

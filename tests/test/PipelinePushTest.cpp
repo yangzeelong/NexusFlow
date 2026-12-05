@@ -232,6 +232,45 @@ TEST(PipelinePushTest, TryPushReportsFullQueue) {
     EXPECT_GE(sink->received.load(std::memory_order_relaxed), 1);
 }
 
+TEST(PipelinePushTest, TryPushMultiOutputIsAllOrNothingWhenOneEdgeIsFull) {
+    auto source = std::make_shared<PassiveSourceModule>("source");
+    auto fast = std::make_shared<CountingSinkModule>("fast");
+    auto gate = std::make_shared<GateSinkModule>("gate");
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(fast)
+                        .AddModule(gate)
+                        .Connect("source", "fast")
+                        .Connect("source", "gate")
+                        .Build(1);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    // Keep pushing until the gated edge reports full. Every accepted push must
+    // land on both outputs; the refused one must land on neither.
+    int accepted = 0;
+    bool sawFull = false;
+    for (int i = 0; i < 200 && !sawFull; ++i) {
+        const PushResult result = pipeline->TryPush("source", MakeMessage(i));
+        if (result == PushResult::kQueueFull) {
+            sawFull = true;
+        } else {
+            ASSERT_EQ(result, PushResult::kOk);
+            ++accepted;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_TRUE(sawFull) << "gated edge never reported full";
+    EXPECT_GT(accepted, 0);
+
+    gate->Release();
+    ASSERT_TRUE(WaitForReceived(*fast, accepted, 1000));
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    // The refused message must not have been delivered to the other edge.
+    EXPECT_EQ(fast->received.load(std::memory_order_relaxed), accepted);
+}
+
 TEST(PipelinePushTest, PushAfterStopIsRejected) {
     auto source = std::make_shared<PassiveSourceModule>("source");
     auto sink = std::make_shared<CountingSinkModule>("sink");

@@ -20,6 +20,8 @@ set(invalid_versions
     "2.0.0-.."
     "2.0.0-preview."
     "2.0.0-preview..1"
+    "2.0.0-preview.01"
+    "2.0.0-01"
     "v2.0.0"
     "2.0")
 foreach(version IN LISTS invalid_versions)

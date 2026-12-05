@@ -557,6 +557,9 @@ public:
         m_shutdown.store(false, std::memory_order_release);
         m_consumerWaiting.store(false, std::memory_order_release);
         m_producerWaiting.store(false, std::memory_order_release);
+        // A new run re-evaluates the pool mapping; a stale local bit would keep
+        // relaxed ordering and skip wakeups after the edge became cross-thread.
+        m_localMode = false;
         // A new run starts from the saturated assumption again; an idle run
         // settles back to the idle budget on its first timed-out spin.
         m_producerSpinBudgetMicros = kSpinBudgetBusyMicros;

@@ -72,6 +72,8 @@ public:
     friend bool operator!=(const char* lhs, const SourceName& rhs) { return lhs != rhs.str(); }
     friend bool operator==(const SourceName& lhs, const std::string& rhs) { return lhs.str() == rhs; }
     friend bool operator==(const std::string& lhs, const SourceName& rhs) { return lhs == rhs.str(); }
+    friend bool operator!=(const SourceName& lhs, const std::string& rhs) { return lhs.str() != rhs; }
+    friend bool operator!=(const std::string& lhs, const SourceName& rhs) { return lhs != rhs.str(); }
 
     friend std::ostream& operator<<(std::ostream& os, const SourceName& name) { return os << name.str(); }
 
