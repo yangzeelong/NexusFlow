@@ -367,9 +367,17 @@ Options ParseOptions(int argc, char* argv[]) {
         std::cerr << "--burst expects a non-negative frame count (0 = off)\n";
         std::exit(1);
     }
+    if (options.pacing.fps > 0 && options.pacing.burst > 0) {
+        std::cerr << "--fps and --burst are mutually exclusive\n";
+        std::exit(1);
+    }
     options.pacing.burstPeriodMs = values.get<int>("period-ms");
     if (options.pacing.burstPeriodMs < 0) {
         std::cerr << "--period-ms expects a non-negative idle gap in milliseconds\n";
+        std::exit(1);
+    }
+    if (options.pacing.burst > 0 && options.pacing.burstPeriodMs == 0) {
+        std::cerr << "--burst requires a positive --period-ms\n";
         std::exit(1);
     }
 
@@ -1001,6 +1009,20 @@ int main(int argc, char* argv[]) {
         shape.edges = shape.modules - 1;
     } else {
         shape = ShapeOf(linear, options.modules, options.branches);
+    }
+
+    if (options.slowUs > 0 && options.slowStage < 0) {
+        std::cerr << "--slow-us requires --slow-stage\n";
+        return 1;
+    }
+    if (linear && options.slowStage >= shape.modules - 2) {
+        std::cerr << "--slow-stage " << options.slowStage << " is out of range for "
+                  << shape.modules << " modules (valid: 0.." << shape.modules - 3 << ")\n";
+        return 1;
+    }
+    if (!linear && (options.slowStage >= 0 || options.slowUs > 0)) {
+        std::cerr << "--slow-stage/--slow-us only apply to --topology linear\n";
+        return 1;
     }
 
     std::string pinError;

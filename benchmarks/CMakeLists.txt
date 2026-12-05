@@ -21,6 +21,18 @@ target_link_libraries(pipeline_benchmark PRIVATE nexusflow Containers::cli)
 add_test(NAME pipeline_benchmark_rejects_raw_pacing
          COMMAND pipeline_benchmark --baseline raw --fps 30)
 set_tests_properties(pipeline_benchmark_rejects_raw_pacing PROPERTIES WILL_FAIL TRUE)
+add_test(NAME pipeline_benchmark_rejects_fps_and_burst
+         COMMAND pipeline_benchmark --fps 30 --burst 4)
+set_tests_properties(pipeline_benchmark_rejects_fps_and_burst PROPERTIES WILL_FAIL TRUE)
+add_test(NAME pipeline_benchmark_rejects_out_of_range_slow_stage
+         COMMAND pipeline_benchmark --topology linear --modules 6 --slow-stage 4 --slow-us 50)
+set_tests_properties(pipeline_benchmark_rejects_out_of_range_slow_stage PROPERTIES WILL_FAIL TRUE)
+add_test(NAME pipeline_benchmark_rejects_slow_us_without_stage
+         COMMAND pipeline_benchmark --slow-us 50)
+set_tests_properties(pipeline_benchmark_rejects_slow_us_without_stage PROPERTIES WILL_FAIL TRUE)
+add_test(NAME pipeline_benchmark_rejects_burst_without_period
+         COMMAND pipeline_benchmark --burst 4)
+set_tests_properties(pipeline_benchmark_rejects_burst_without_period PROPERTIES WILL_FAIL TRUE)
 
 # The comparison harness has its own CLI (common.hpp). These tests only parse
 # arguments, so they need neither the framework nor Taskflow/TBB/FastFlow.
@@ -42,3 +54,18 @@ set_tests_properties(comparison_cli_parse_rejects_out_of_range_slow_stage PROPER
 add_test(NAME comparison_cli_parse_rejects_slow_us_without_stage
          COMMAND comparison_cli_parse_test --slow-us 50)
 set_tests_properties(comparison_cli_parse_rejects_slow_us_without_stage PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_burst_without_period
+         COMMAND comparison_cli_parse_test --burst 4)
+set_tests_properties(comparison_cli_parse_rejects_burst_without_period PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_nonpositive_stages
+         COMMAND comparison_cli_parse_test --stages 0)
+set_tests_properties(comparison_cli_parse_rejects_nonpositive_stages PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_negative_fps
+         COMMAND comparison_cli_parse_test --fps -1)
+set_tests_properties(comparison_cli_parse_rejects_negative_fps PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_negative_burst
+         COMMAND comparison_cli_parse_test --burst -1)
+set_tests_properties(comparison_cli_parse_rejects_negative_burst PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_negative_slow_us
+         COMMAND comparison_cli_parse_test --slow-us -1)
+set_tests_properties(comparison_cli_parse_rejects_negative_slow_us PROPERTIES WILL_FAIL TRUE)

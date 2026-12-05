@@ -361,14 +361,39 @@ inline Options ParseOptions(int argc, char** argv)
     opt.branches = values.get<int>("branches");
     opt.label = values.get<std::string>("label");
     opt.payload = values.get<std::string>("payload");
+    if (opt.stages <= 0)
+    {
+        std::fprintf(stderr, "--stages must be positive\n");
+        std::exit(1);
+    }
+    if (opt.fps < 0)
+    {
+        std::fprintf(stderr, "--fps expects a non-negative rate (0 = unpaced)\n");
+        std::exit(1);
+    }
+    if (opt.burst < 0)
+    {
+        std::fprintf(stderr, "--burst expects a non-negative frame count (0 = off)\n");
+        std::exit(1);
+    }
     if (opt.fps > 0 && opt.burst > 0)
     {
         std::fprintf(stderr, "--fps and --burst are mutually exclusive\n");
         std::exit(1);
     }
+    if (opt.burst > 0 && opt.burstPeriodMs <= 0)
+    {
+        std::fprintf(stderr, "--burst requires a positive --period-ms\n");
+        std::exit(1);
+    }
     if (opt.slowStage < -1 || opt.slowStage >= opt.stages)
     {
         std::fprintf(stderr, "--slow-stage must be -1 or in [0, %d)\n", opt.stages);
+        std::exit(1);
+    }
+    if (opt.slowUs < 0)
+    {
+        std::fprintf(stderr, "--slow-us expects a non-negative delay in microseconds\n");
         std::exit(1);
     }
     if (opt.slowUs > 0 && opt.slowStage < 0)
