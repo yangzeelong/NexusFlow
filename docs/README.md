@@ -18,12 +18,12 @@
 | [`platform/linux.md`](platform/linux.md) | Linux hrtimer、`perf` 可用性、WSL2 差异 |
 | [`design/thread-pool.md`](design/thread-pool.md) | 线程池（`--pool-size`）：映射、`StepOnce`、退避阶梯、计数 |
 | [`design/metrics.md`](design/metrics.md) | 四种指标口径与恒等式 |
+| [`design/performance-roadmap-v3.md`](design/performance-roadmap-v3.md) | NexusFlow 3.0 性能工程计划：基线、架构约束、分层测量与验收 |
 | [`adr/`](adr/README.md) | 架构决策记录（ADR）：处境、决定、代价、翻案条件 |
 | [`design/telemetry.md`](design/telemetry.md) | 运行期指标速查（边/模块/自定义指标） |
 | [`design/telemetry-design.md`](design/telemetry-design.md) | 指标系统的设计讨论 |
 | [`../benchmarks/README.md` 的「测量协议」节](../benchmarks/README.md#测量协议) | 测量协议与口径 |
 | [`../HARNESS.md`](../HARNESS.md) | 工程约束总表（角色/流程、代码、测量、文档） |
-| [`../benchmarks/README.md` 的「测量协议」节](../benchmarks/README.md#测量协议) | 测量协议与口径 |
 
 ## 外部阅读
 
