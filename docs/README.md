@@ -24,6 +24,7 @@
 | [`platform/linux.md`](platform/linux.md) | Linux hrtimer、`perf` 可用性、WSL2 差异 |
 | [`design/thread-pool.md`](design/thread-pool.md) | 线程池（`--pool-size`）：映射、`StepOnce`、退避阶梯、计数 |
 | [`design/metrics.md`](design/metrics.md) | 四种指标口径与恒等式 |
+| [`design/v3/README.md`](design/v3/README.md) | NexusFlow 3.0.0 完整规划入口（架构、Schema、Registry、Runtime、SDK、Editor、Extensions、性能与实施路线） |
 | [`adr/`](adr/README.md) | 架构决策记录（ADR）：处境、决定、代价、翻案条件 |
 | [`releases/README.md`](releases/README.md) | Release Notes 结构、写作规则与自动生成流程 |
 | [`design/telemetry.md`](design/telemetry.md) | 运行期指标速查（边/模块/自定义指标） |
