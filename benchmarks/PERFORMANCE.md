@@ -152,19 +152,23 @@ medians; empty 30 s, compute 60 s; `--observe full` for NexusFlow. WSL2 is Ubunt
 g++ 11.4 (the 2026-11-26 table used Kali), Windows is MSVC 19.40. Rows are comparable only
 inside one block below, not against the 2026-11-26 table.
 
+2026-12-05: the comparison harness now samples CPU at the measurement-window
+boundary (it used to include the shutdown drain), so the raw and TBB
+`parallel_pipeline` rows were re-measured; every other row is still from 2026-12-04.
+
 **WSL2, 8 pinned CPUs**
 
 | implementation | case | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| raw | empty | 9.857 [9.639 .. 11.586] | 295.7 | 0.101 | 0.64 | 6.33 | 2,196 | 29/34/46 |
+| raw | empty | 11.032 [9.817 .. 12.296] | 331.0 | 0.091 | 0.54 | 6.00 | 1,859 | 26/30/40 |
 | Taskflow | empty | 4.576 [4.497 .. 4.579] | 137.3 | 0.219 | 0.87 | 3.99 | 2,975 | 0/1/1 |
-| TBB parallel_pipeline | empty | 3.227 [3.176 .. 3.230] | 96.8 | 0.310 | 1.24 | 4.00 | 4,237 | 0/23/28 |
+| TBB parallel_pipeline | empty | 3.146 [3.116 .. 3.183] | 94.4 | 0.318 | 1.27 | 4.00 | 4,346 | 0/24/30 |
 | TBB flow::graph | empty | 1.198 [1.140 .. 1.200] | 35.9 | 0.835 | 2.51 | 3.00 | 8,562 | 1/55/63 |
 | NexusFlow 2.0.0 | empty | 5.006 [4.563 .. 5.026] | 150.2 | 0.200 | 1.20 | 6.00 | 4,095 | 6.03/50.25/66.5 |
 | NexusFlow 2026-11-26 | empty | 3.883 [3.854 .. 3.885] | 116.5 | 0.258 | 1.51 | 5.84 | 5,144 | 3.02/46.25/107.5 |
-| raw | compute | 0.455 [0.453 .. 0.456] | 27.3 | 2.200 | 13.57 | 6.17 | 46,364 | 346/539/788 |
+| raw | compute | 0.454 [0.451 .. 0.454] | 27.2 | 2.203 | 13.22 | 6.00 | 45,169 | 345/536/845 |
 | Taskflow | compute | 0.346 [0.346 .. 0.346] | 20.7 | 2.894 | 11.46 | 3.96 | 39,155 | 11/12/22 |
-| TBB parallel_pipeline | compute | 0.335 [0.334 .. 0.336] | 20.1 | 2.983 | 11.93 | 4.00 | 40,780 | 198/226/261 |
+| TBB parallel_pipeline | compute | 0.334 [0.334 .. 0.335] | 20.1 | 2.990 | 11.96 | 4.00 | 40,879 | 199/226/272 |
 | TBB flow::graph | compute | 0.220 [0.219 .. 0.220] | 13.2 | 4.555 | 13.67 | 3.00 | 46,715 | 284/334/388 |
 | NexusFlow 2.0.0 | compute | 0.417 [0.415 .. 0.417] | 25.0 | 2.399 | 14.40 | 6.00 | 49,198 | 434/628/956 |
 | NexusFlow 2026-11-26 | compute | 0.431 [0.430 .. 0.431] | 25.9 | 2.320 | 13.80 | 5.95 | 47,160 | 510/620/796 |
@@ -173,15 +177,15 @@ inside one block below, not against the 2026-11-26 table.
 
 | implementation | case | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| raw | empty | 11.516 [9.961 .. 11.887] | 345.5 | 0.087 | 0.55 | 6.33 | 1,880 | 25/28/40 |
+| raw | empty | 11.503 [11.064 .. 11.806] | 345.1 | 0.087 | 0.52 | 6.00 | 1,783 | 25/29/38 |
 | Taskflow | empty | 4.580 [4.536 .. 4.697] | 137.4 | 0.218 | 0.87 | 3.99 | 2,974 | 0/1/1 |
-| TBB parallel_pipeline | empty | 3.151 [3.146 .. 3.177] | 94.5 | 0.317 | 1.27 | 4.00 | 4,339 | 0/24/30 |
+| TBB parallel_pipeline | empty | 3.150 [3.034 .. 3.190] | 94.5 | 0.317 | 1.27 | 4.00 | 4,341 | 0/24/29 |
 | TBB flow::graph | empty | 1.155 [1.142 .. 1.182] | 34.7 | 0.866 | 2.60 | 3.00 | 8,877 | 2/59/67 |
 | NexusFlow 2.0.0 | empty | 4.909 [4.879 .. 5.029] | 147.3 | 0.204 | 1.22 | 6.00 | 4,176 | 1.01/44.25/66.5 |
 | NexusFlow 2026-11-26 | empty | 3.872 [3.795 .. 3.883] | 116.2 | 0.258 | 1.51 | 5.84 | 5,144 | 3.02/47.25/109.5 |
-| raw | compute | 0.456 [0.452 .. 0.457] | 27.4 | 2.191 | 13.51 | 6.17 | 46,186 | 350/538/793 |
+| raw | compute | 0.450 [0.443 .. 0.454] | 27.0 | 2.223 | 13.34 | 6.00 | 45,599 | 345/539/904 |
 | Taskflow | compute | 0.347 [0.346 .. 0.348] | 20.8 | 2.881 | 11.42 | 3.97 | 39,038 | 10/12/21 |
-| TBB parallel_pipeline | compute | 0.336 [0.332 .. 0.336] | 20.1 | 2.979 | 11.92 | 4.00 | 40,736 | 198/225/264 |
+| TBB parallel_pipeline | compute | 0.335 [0.334 .. 0.337] | 20.1 | 2.981 | 11.93 | 4.00 | 40,757 | 198/226/272 |
 | TBB flow::graph | compute | 0.219 [0.219 .. 0.220] | 13.2 | 4.558 | 13.68 | 3.00 | 46,740 | 283/335/390 |
 | NexusFlow 2.0.0 | compute | 0.392 [0.391 .. 0.393] | 23.5 | 2.550 | 15.30 | 6.00 | 52,296 | 478/604/948 |
 | NexusFlow 2026-11-26 | compute | 0.429 [0.425 .. 0.429] | 25.7 | 2.333 | 13.86 | 5.94 | 47,381 | 510/628/796 |
@@ -190,15 +194,15 @@ inside one block below, not against the 2026-11-26 table.
 
 | implementation | case | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| raw | empty | 10.411 [10.383 .. 11.212] | 312.3 | 0.096 | 0.60 | 6.25 | 2,056 | 30/34/37 |
+| raw | empty | 11.216 [10.690 .. 11.231] | 336.5 | 0.089 | 0.53 | 5.87 | 1,799 | 19/34/37 |
 | Taskflow | empty | 3.658 [3.540 .. 3.702] | 109.7 | 0.273 | 1.08 | 3.95 | 3,699 | 0/1/1 |
-| TBB parallel_pipeline | empty | 2.312 [2.304 .. 2.320] | 69.3 | 0.433 | 1.72 | 3.97 | 5,871 | 0/32/35 |
+| TBB parallel_pipeline | empty | 2.293 [2.246 .. 2.307] | 68.8 | 0.436 | 1.73 | 3.97 | 5,906 | 0/32/35 |
 | TBB flow::graph | empty | 1.162 [1.143 .. 1.162] | 34.9 | 0.860 | 2.56 | 2.97 | 8,740 | 1/54/60 |
 | NexusFlow 2.0.0 | empty | 4.278 [4.268 .. 4.442] | 128.3 | 0.234 | 1.39 | 5.97 | 4,758 | 42.25/74.5/87.5 |
 | NexusFlow 2026-11-26 | empty | 3.567 [3.426 .. 3.584] | 107.0 | 0.280 | 1.66 | 5.93 | 5,664 | 4.03/78.5/86.5 |
-| raw | compute | 0.820 [0.818 .. 0.821] | 49.2 | 1.220 | 7.42 | 6.09 | 25,345 | 145/260/309 |
+| raw | compute | 0.826 [0.823 .. 0.828] | 49.6 | 1.211 | 7.16 | 5.91 | 24,469 | 216/309/335 |
 | Taskflow | compute | 0.581 [0.578 .. 0.582] | 34.8 | 1.722 | 6.81 | 3.95 | 23,278 | 6/9/11 |
-| TBB parallel_pipeline | compute | 0.477 [0.477 .. 0.479] | 28.6 | 2.096 | 8.33 | 3.97 | 28,453 | 135/150/177 |
+| TBB parallel_pipeline | compute | 0.479 [0.478 .. 0.480] | 28.7 | 2.089 | 8.30 | 3.97 | 28,352 | 135/150/179 |
 | TBB flow::graph | compute | 0.353 [0.349 .. 0.356] | 21.2 | 2.834 | 8.43 | 2.97 | 28,818 | 173/226/301 |
 | NexusFlow 2.0.0 | compute | 0.640 [0.633 .. 0.640] | 38.4 | 1.562 | 9.32 | 5.96 | 31,838 | 350/532/764 |
 | NexusFlow 2026-11-26 | compute | 0.614 [0.607 .. 0.616] | 36.8 | 1.630 | 9.68 | 5.95 | 33,081 | 374/516/668 |
@@ -309,8 +313,8 @@ Raw rows: `comparison/results/part1-nf-2026-11-29-windows.csv` and `...-wsl.csv`
   (`ff/config.hpp` sets `FF_FIXED_SIZE` only under `FF_BOUNDED_BUFFER`); with the
   default this program reached a 1.8 GB working set and 100 ms p50 in a 2 s
   window, so the row is the explicitly bounded form (64 per direction).
-* Run-to-run spread: the raw binary alone measured 11.09–12.00 M fps across its
-  three Windows runs and 9.72–11.81 M across its three WSL2 runs. Compare rows
+* Run-to-run spread: the raw binary alone measured 10.69–11.23 M fps across its
+  three Windows runs and 9.82–12.30 M across its three WSL2 runs with 8 CPUs. Compare rows
   inside one session.
 * The Windows compute table is partly a codegen artifact: MSVC inlines
   Taskflow's lambda (7.97 µs CPU/frame) but not NexusFlow's `RunCompute`
