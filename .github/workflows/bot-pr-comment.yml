@@ -1,0 +1,52 @@
+name: Post PR comment as GitHub App
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number
+        required: true
+        type: number
+      comment:
+        description: Comment body (Markdown supported)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  post-comment:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate GitHub App installation token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+          installation-id: ${{ secrets.BOT_APP_INSTALLATION_ID }}
+          permission-issues: write
+
+      - name: Post PR conversation comment
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          COMMENT_BODY: ${{ inputs.comment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::PR number must be a positive integer."
+            exit 1
+          fi
+
+          if [[ -z "${COMMENT_BODY//[[:space:]]/}" ]]; then
+            echo "::error::Comment body must not be empty."
+            exit 1
+          fi
+
+          gh api --method POST \
+            "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            -f body="${COMMENT_BODY}"
