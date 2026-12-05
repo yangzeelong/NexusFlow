@@ -86,6 +86,12 @@ add_test(NAME comparison_cli_parse_accepts_branch_slow_stage
 add_test(NAME comparison_cli_parse_rejects_negative_slow_us
          COMMAND comparison_cli_parse_test --slow-us -1)
 set_tests_properties(comparison_cli_parse_rejects_negative_slow_us PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_zero_workers
+         COMMAND comparison_cli_parse_test --workers 0)
+set_tests_properties(comparison_cli_parse_rejects_zero_workers PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_negative_workers
+         COMMAND comparison_cli_parse_test --workers -1)
+set_tests_properties(comparison_cli_parse_rejects_negative_workers PROPERTIES WILL_FAIL TRUE)
 add_test(NAME comparison_cli_parse_rejects_negative_warmup
          COMMAND comparison_cli_parse_test --warmup-ms -1)
 set_tests_properties(comparison_cli_parse_rejects_negative_warmup PROPERTIES WILL_FAIL TRUE)

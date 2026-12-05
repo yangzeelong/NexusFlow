@@ -411,6 +411,11 @@ inline Options ParseOptions(int argc, char** argv)
         std::fprintf(stderr, "--stages must be positive\n");
         std::exit(1);
     }
+    if (opt.workers <= 0)
+    {
+        std::fprintf(stderr, "--workers must be positive\n");
+        std::exit(1);
+    }
     if (opt.warmupMs < 0)
     {
         std::fprintf(stderr, "--warmup-ms expects a non-negative duration\n");
