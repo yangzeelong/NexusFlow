@@ -1,5 +1,5 @@
-# same-session Part I matrix, 2026-12-04; all comparison rows re-measured 2026-12-05 on current master
-# NexusFlow stat rows are unchanged from 2026-12-04
+# Part I matrix: comparison rows 2026-12-05, NexusFlow stat rows 2026-12-04
+# comparison rows re-measured as a whole on current master; NexusFlow rows unchanged
 # NexusFlow 2.0.0 (b5a87da) and the 2026-11-26 build (2f2d021 + passive-source fix 2593711)
 # empty: 6 modules / 5 edges, capacity 64, 30 s x 3; compute: 60 s x 3, 500 iterations per stage
 # rows: cmp,* from benchmarks/comparison; stat,* from the NexusFlow benchmark (--observe full)

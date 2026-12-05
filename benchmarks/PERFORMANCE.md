@@ -5,7 +5,8 @@ parts:
 
 - **Part I — cross-framework comparison** (NexusFlow / raw / TBB ×2 / Taskflow /
   FastFlow), measured 2026-11-26 (FastFlow row added 2026-11-30, WSL2 only), plus
-  a same-session re-measurement of the whole matrix on 2026-12-04 and a 2026-11-29
+  a 2026-12-04 comparison matrix (NexusFlow rows from 2026-12-04; the four
+  comparison implementations re-measured on 2026-12-05) and a 2026-11-29
   follow-up that puts NexusFlow in both
   queue-full modes (lossless `block` vs real-time `drop-oldest`) on the same two cases;
 - **Part II — NexusFlow's own parameter sweeps** (depth, capacity, batch (pre-2.0
@@ -138,14 +139,19 @@ is what was still in flight when the window's `Stop()` ran.
 | NexusFlow (pool 4) | WSL2 | 0.221 | 13.2 | 4.53 | 18.14 | 4.00 | 61,997 | 948/1,096/1,576 | 0 | 0 | 5.4 |
 | FastFlow | WSL2 | 0.382 | 22.9 | 2.62 | 15.73 | 6.00 | 53,744 | 386/901/1,136 | 0 | 0 | 4.8 |
 
-### Results — same-session re-measurement (2026-12-04)
+### Results — comparison matrix (comparison rows 2026-12-05, NexusFlow rows 2026-12-04)
 
-The 2026-11-26 table above is the historical ranking. To place the unreleased 2.0.0 build
-(`b5a87da`) against the others without cross-session drift, the whole matrix was rerun in
-one sitting on 2026-12-04: every implementation, both cases, on WSL2 with 8 and 16 pinned
-CPUs and on Windows with 16 pinned CPUs. The 2026-11-26 build (`2f2d021` plus the
-passive-source fix `2593711`) was rebuilt and rerun in the same session, so the
-"2026-11-26" rows below are that build's numbers today, not copies of the table above.
+The 2026-11-26 table above is the historical ranking. The matrix below mixes two dates:
+
+- **NexusFlow rows**: the 2.0.0 build (`b5a87da`) and the 2026-11-26 build (`2f2d021` plus
+  the passive-source fix `2593711`) come from the 2026-12-04 sitting; both were rebuilt
+  and rerun then, so the "2026-11-26" rows are that build's numbers from that day, not
+  copies of the table above.
+- **Four comparison implementations** (raw / TBB ×2 / Taskflow): re-measured as a whole
+  on current master on 2026-12-05.
+
+Each group is internally same-session and comparable only within itself. NexusFlow vs
+comparison readings are order-of-magnitude references, not strict same-session deltas.
 
 Protocol is unchanged: 6 modules / 5 edges, capacity 64, one full warm-up discarded, 3 runs,
 medians; empty 30 s, compute 60 s; `--observe full` for NexusFlow. WSL2 is Ubuntu 20.04 with
