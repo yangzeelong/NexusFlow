@@ -31,13 +31,14 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | `benchmarks/` | 基准程序；测量协议与结果见 [`benchmarks/README.md`](benchmarks/README.md) 与 `benchmarks/PERFORMANCE*.md` |
 | `cmake/` | `include.cmake`（第三方依赖 include）、`Summary.cmake`、`3rdparty/*.cmake`（第三方依赖集成：FetchContent 与 vendor） |
 | `extensions/` | 可选扩展；机制与新增扩展见 [`extensions/README.md`](extensions/README.md) |
-| `tools/` | 仓库级脚本（格式化、文档一致性检查等） |
+| `tools/` | 仓库级脚本（文档/发布一致性检查等） |
 
 ### 代码地图（改哪里找哪里）
 
 | 想改的东西 | 文件 |
 | --- | --- |
 | 消息容器 / COW | `include/nexusflow/Message.hpp` |
+| 版本宏 / 运行时版本 | `include/nexusflow/Version.hpp`（构建时由 `cmake/Version.hpp.in` 生成） |
 | 模块基类（`Process` 单消息单输出 / 广播发送；`OnStop`/`OnError`/`OnDropped` 生命周期钩子；逐跳计时链默认关闭，用 `PipelineContext::EnableModuleTimings()` 打开） | `include/nexusflow/Module.hpp`、`include/nexusflow/ModuleTypes.hpp` |
 | 流水线对外 API | `include/nexusflow/Pipeline.hpp`、`include/nexusflow/PipelineBuilder.hpp` |
 | 交付参数（容量 / 队列满策略） | `PipelineBuilder::Build(capacity)` 或 YAML `graph.messageQueueCapacity`；`PipelineContext::WithQueueFullPolicy`；YAML `graph.queueFullPolicy` |
@@ -239,3 +240,23 @@ cmake --build build --config Release --parallel 16
 - 时间戳、帧号、业务事件时间等由用户通过自定义数据结构（payload）维护，框架不强制、不生成、不改写。
 - 不要为了方便某个 Example 或特定业务场景而扩展核心 Message API；示例展示的是用 payload 承载业务元数据。
 - 删除或调整 `MessageMeta` 字段属于公开语义与布局变更，必须先确认没有其他模块依赖，并在 CHANGELOG 说明原因。
+
+---
+
+## 9. Release Management
+
+本节只写约束；具体操作步骤见 [`HARNESS.md` §6.5](HARNESS.md)，Release Notes 的写作结构见
+[`docs/releases/README.md`](docs/releases/README.md)。
+
+1. **职责边界**：`CHANGELOG.md` 是完整变更记录的事实来源；GitHub Release 是面向使用者的
+   发布说明；`docs/releases/<version>.md` 是该正文的草案与存档。三者不得互相替代。
+2. **与代码一致**：Release Notes 不得与对应 tag 的实际代码矛盾。已发布的 Release 不覆盖、
+   不重写；需要更正时追加说明并同步存档。
+3. **Breaking 必带迁移**：含 `**breaking**` 的版本必须在 CHANGELOG 与 Release Notes 中都有
+   迁移说明；只写“重构了 X”不算说明，必须给出旧 API → 新 API。
+4. **性能必须可追溯**：写入 Release 的性能结论必须注明平台、编译器、测试参数、对比对象
+   （commit/构建）与数据来源；未验证或跨机器/跨 commit 的绝对值不写。
+5. **发布前一致性检查**：必须运行 `python3 tools/check_release.py` 与
+   `python3 tools/check_docs.py`，并确认版本号、Tag、CHANGELOG、Release Notes 四者一致。
+6. **人工授权**：未经用户明确确认，Agent 不得创建正式 GitHub Release、不得推送或移动
+   版本 tag、不得擅自修改版本号。自动生成的 Release Notes 只是草稿，不能直接发布。

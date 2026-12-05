@@ -105,6 +105,7 @@ for the full tables.
 | [`TODO.md`](TODO.md) | Long-term roadmap: finished work, open items, known pitfalls. |
 | [`NEXT-VERSION.md`](NEXT-VERSION.md) | The next release's work order: items, decisions to settle first, acceptance criteria. |
 | [`CHANGELOG.md`](CHANGELOG.md) | What each release changed. v1.0.0 is the first stable release. |
+| [`docs/releases/`](docs/releases/README.md) | Per-release notes for users; `CHANGELOG.md` stays the full record. |
 | [`benchmarks/README.md`](benchmarks/README.md) | Benchmark numbers, measurement protocol, and the machine they were taken on. |
 | [`extensions/README.md`](extensions/README.md) | Extension layout and how to add a new one. |
 
@@ -704,6 +705,20 @@ containers and utilities and is exported as well. The exported targets link
 `spdlog::spdlog` and `yaml-cpp::yaml-cpp`, so a consumer must be able to resolve
 those targets; `nexusflowConfig.cmake` calls `find_dependency` when they are
 missing.
+
+#### Version information
+
+The package version file carries only the numeric `PROJECT_VERSION` (no
+pre-release suffix), which is what a versioned `find_package(Nexusflow ...)`
+request compares, so CMake compatibility stays numeric. The full release
+identity, including any SemVer pre-release suffix, is available in three places:
+
+- `NEXUSFLOW_RELEASE_VERSION` at configure time, also exposed to consumers as
+  `Nexusflow_RELEASE_VERSION` together with `Nexusflow_VERSION_IS_PRERELEASE`;
+- `nexusflow/Version.hpp` at compile time (`NEXUSFLOW_RELEASE_VERSION`,
+  `NEXUSFLOW_VERSION_IS_PRERELEASE`, and the numeric
+  `NEXUSFLOW_VERSION_MAJOR/MINOR/PATCH`);
+- `nexusflow::ReleaseVersion()` at runtime.
 
 ## Contributing
 

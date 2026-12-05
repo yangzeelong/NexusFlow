@@ -9,7 +9,8 @@ Checks:
   1. Every example directory has an add_subdirectory() entry and is listed in
      examples/README.md; every add_subdirectory() target exists.
   2. Every required document exists.
-  3. Relative markdown links in the required documents point at existing paths.
+  3. Relative markdown links in the required documents and in docs/releases/*.md
+     point at existing paths.
 
 Exit code is 0 when everything is consistent, 1 otherwise.
 """
@@ -30,6 +31,7 @@ REQUIRED_DOCUMENTS = [
     "examples/README.md",
     "benchmarks/README.md",
     "vendor/README.md",
+    "docs/releases/README.md",
 ]
 
 errors = []
@@ -71,7 +73,15 @@ def check_examples():
 
 
 def check_links():
-    for document in REQUIRED_DOCUMENTS:
+    documents = list(REQUIRED_DOCUMENTS)
+    releases_dir = os.path.join(ROOT, "docs", "releases")
+    if os.path.isdir(releases_dir):
+        for name in sorted(os.listdir(releases_dir)):
+            if name.endswith(".md"):
+                document = os.path.join("docs", "releases", name)
+                if document not in documents:
+                    documents.append(document)
+    for document in documents:
         path = os.path.join(ROOT, document)
         if not os.path.exists(path):
             errors.append("{}: required document is missing".format(document))

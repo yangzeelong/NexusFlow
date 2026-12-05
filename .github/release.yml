@@ -1,0 +1,55 @@
+# GitHub 自动生成 Release Notes 的分类配置。
+#
+# 用法：在 “Draft a new release” 中选择两个 tag 后点击 “Generate release notes”。
+# 自动结果只是草稿，必须由维护者按 docs/releases/README.md 的结构人工改写，
+# 不能直接发布。Agent 不得自行创建 Release 或推送版本 tag（AGENTS.md §9）。
+#
+# label 说明：
+#   breaking-change  不兼容变更（必须先创建该 label 才会生效）
+#   feature          新功能（可选；enhancement 是 GitHub 默认 label）
+#   performance      性能优化
+#   bug              缺陷修复（默认 label）
+#   documentation    文档（默认 label）
+#   maintenance      维护性改动（依赖、CI、重构等）
+#   skip-changelog   明确不进入 Release Notes 的 PR
+#
+# 未命中任何 label 的 PR 落入 Other Changes，便于人工查漏。
+
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+    authors:
+      - dependabot[bot]
+      - github-actions[bot]
+
+  categories:
+    - title: Breaking Changes
+      labels:
+        - breaking-change
+
+    - title: Features
+      labels:
+        - feature
+        - enhancement
+
+    - title: Performance
+      labels:
+        - performance
+
+    - title: Bug Fixes
+      labels:
+        - bug
+
+    - title: Documentation
+      labels:
+        - documentation
+
+    - title: Maintenance
+      labels:
+        - maintenance
+        - dependencies
+
+    - title: Other Changes
+      labels:
+        - "*"

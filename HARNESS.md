@@ -99,6 +99,9 @@ tag 标识。完整规则（命名、生命周期、发布与维护分支）见 
 | 公开 API | `include/nexusflow/` |
 | 构建选项与默认值 | 根 `CMakeLists.txt` 与 `cmake/` |
 | 配置行为 | 配置实现与对应测试 |
+| 版本号 | `CMakeLists.txt` 的 `NEXUSFLOW_RELEASE_VERSION`（完整版本，含预发布后缀）；`project(... VERSION)` 只放数字基版本；编译期/运行时见 `include/nexusflow/Version.hpp` |
+| 完整变更记录 | `CHANGELOG.md` |
+| 发布说明（面向使用者） | `docs/releases/<version>.md`；GitHub Release 正文 |
 | Benchmark 方法与结果 | `benchmarks/README.md` 与 `benchmarks/PERFORMANCE*.md` |
 | 架构设计决策 | `docs/adr/` |
 | 开发流程与 Agent 约束 | 本文件；操作入口见 [`AGENTS.md`](AGENTS.md) |
@@ -214,10 +217,34 @@ PR 汇报必须包含 **Documentation Consistency**：
 
 ### 6.5 发布管理
 
-- 使用 annotated tag `v<major>.<minor>.<patch>`。
+约束（Agent 行为边界）见 [`AGENTS.md` §9](AGENTS.md)；Release Notes 的结构与写作规则见
+[`docs/releases/README.md`](docs/releases/README.md)。本节只列操作顺序。
+
+- 使用 annotated tag `v<major>.<minor>.<patch>`；预发布用
+  `v<major>.<minor>.<patch>-<suffix>`（如 `v2.0.0-preview.1`），并在 GitHub Release
+  勾选 **This is a pre-release**。
 - tag 必须指向 `master` 上已验证的提交。
 - 常规发布不创建 `release/*` 分支。
 - 只有多个已发布版本需要各自修 bug 时，才使用维护分支。
+
+发布流程：
+
+1. **确认版本**：`CMakeLists.txt` 的 `NEXUSFLOW_RELEASE_VERSION` 与 `CHANGELOG.md`
+   最新版本标题一致（`project(... VERSION)` 只校验数字基版本）；
+   `CHANGELOG.md` 含该版本的完整条目、正确的 compare/tag 链接与日期；含 breaking 的版本
+   必须有 `### Migration`。
+2. **准备正文**：按 [`docs/releases/README.md`](docs/releases/README.md) 的结构写
+   `docs/releases/<version>.md`。GitHub 的 “Generate release notes” 结果（按
+   `.github/release.yml` 分类）只作为查漏输入，必须人工重写。
+3. **校验**：在发布候选提交上运行
+   `python3 tools/check_release.py` 与 `python3 tools/check_docs.py`；再按 §1.4 完成构建、
+   `nexusflow_tests` 与必要的基准 smoke。发布相关的未合并提交必须先合入 `master`。
+4. **打 tag**：确认 tag 指向已验证的 `master` 提交后，由用户确认再创建 annotated tag
+   `vX.Y.Z` 或预发布 `vX.Y.Z-<suffix>`。Agent 不得自行创建或推送 tag。
+5. **发布**：由维护者人工审核 `docs/releases/<version>.md` 后，把正文发布为 GitHub Release；
+   预发布必须勾选 **This is a pre-release**，不直接使用自动生成结果。
+6. **发布后核对**：确认 tag 能在 `CHANGELOG.md` 找到、README 的 Release 入口解析到该版本、
+   `docs/releases/<version>.md` 与发布页正文一致；若发布页有更正，同步回写存档。
 
 ### 6.6 PR 合并策略
 

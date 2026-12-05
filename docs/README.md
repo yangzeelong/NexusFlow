@@ -1,9 +1,12 @@
 # docs
 
-本仓的工程文档，入版本控制。只放两类：
+本仓的工程文档，入版本控制。主体分两类，另有面向使用者的发布说明：
 
 - **`platform/`**：平台事实——会直接约束代码决策、并随平台版本变化的那些事。
 - **`design/`**：设计文档——与实现同源，改设计时和代码一起改。
+- **`releases/`**：面向使用者的 Release Notes 草案与存档（结构与规则见
+  [`releases/README.md`](releases/README.md)）；完整变更记录仍在
+  [`../CHANGELOG.md`](../CHANGELOG.md)。
 
 不放这里：复盘、长文、跨项目对比。那些放
 [engineering-notes](https://github.com/yangzeelong/engineering-notes)，
@@ -22,6 +25,7 @@
 | [`design/thread-pool.md`](design/thread-pool.md) | 线程池（`--pool-size`）：映射、`StepOnce`、退避阶梯、计数 |
 | [`design/metrics.md`](design/metrics.md) | 四种指标口径与恒等式 |
 | [`adr/`](adr/README.md) | 架构决策记录（ADR）：处境、决定、代价、翻案条件 |
+| [`releases/README.md`](releases/README.md) | Release Notes 结构、写作规则与自动生成流程 |
 | [`design/telemetry.md`](design/telemetry.md) | 运行期指标速查（边/模块/自定义指标） |
 | [`design/telemetry-design.md`](design/telemetry-design.md) | 指标系统的设计讨论 |
 | [`blog/cache-line.md`](blog/cache-line.md) | 长文：cache line 原理（MESI、真/伪共享、字段行号、对齐、实战技巧） |

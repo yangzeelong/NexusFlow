@@ -17,6 +17,7 @@ include(GNUInstallDirs)
 add_library(nexusflow_common INTERFACE)
 target_compile_features(nexusflow_common INTERFACE cxx_std_14)
 target_include_directories(nexusflow_common INTERFACE
+    $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
@@ -40,6 +41,8 @@ install(TARGETS nexusflow nexusflow_common
     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/nexusflow"
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES "${PROJECT_BINARY_DIR}/include/nexusflow/Version.hpp"
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/nexusflow)
 
 install(EXPORT nexusflowTargets
     NAMESPACE Nexusflow::
