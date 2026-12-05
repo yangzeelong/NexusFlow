@@ -366,6 +366,11 @@ inline Options ParseOptions(int argc, char** argv)
         std::fprintf(stderr, "--stages must be positive\n");
         std::exit(1);
     }
+    if (opt.branches < 0)
+    {
+        std::fprintf(stderr, "--branches expects a non-negative count (0 = linear chain)\n");
+        std::exit(1);
+    }
     if (opt.fps < 0)
     {
         std::fprintf(stderr, "--fps expects a non-negative rate (0 = unpaced)\n");
@@ -386,9 +391,10 @@ inline Options ParseOptions(int argc, char** argv)
         std::fprintf(stderr, "--burst requires a positive --period-ms\n");
         std::exit(1);
     }
-    if (opt.slowStage < -1 || opt.slowStage >= opt.stages)
+    const int slowStageLimit = opt.branches > 0 ? opt.branches : opt.stages;
+    if (opt.slowStage < -1 || opt.slowStage >= slowStageLimit)
     {
-        std::fprintf(stderr, "--slow-stage must be -1 or in [0, %d)\n", opt.stages);
+        std::fprintf(stderr, "--slow-stage must be -1 or in [0, %d)\n", slowStageLimit);
         std::exit(1);
     }
     if (opt.slowUs < 0)

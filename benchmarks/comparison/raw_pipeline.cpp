@@ -236,6 +236,14 @@ int main(int argc, char** argv)
                 while (PopBlocking(*branchIn[b], frame, stop))
                 {
                     frame.payload[0] = cmp::Work(frame.seq, opt.iters);
+                    if (opt.slowStage == b)
+                    {
+                        cmp::SleepUs(opt.slowUs);
+                    }
+                    if (opt.slowStage < 0 && opt.slowMs > 0)
+                    {
+                        cmp::SleepUs(static_cast<double>(opt.slowMs) * 1000.0);
+                    }
                     PushBlocking(*branchOut[b], frame);
                 }
             });

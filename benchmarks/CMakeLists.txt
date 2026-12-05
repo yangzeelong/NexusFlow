@@ -66,6 +66,14 @@ set_tests_properties(comparison_cli_parse_rejects_negative_fps PROPERTIES WILL_F
 add_test(NAME comparison_cli_parse_rejects_negative_burst
          COMMAND comparison_cli_parse_test --burst -1)
 set_tests_properties(comparison_cli_parse_rejects_negative_burst PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_negative_branches
+         COMMAND comparison_cli_parse_test --branches -1)
+set_tests_properties(comparison_cli_parse_rejects_negative_branches PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_rejects_slow_stage_beyond_branches
+         COMMAND comparison_cli_parse_test --branches 4 --stages 6 --slow-stage 4 --slow-us 50)
+set_tests_properties(comparison_cli_parse_rejects_slow_stage_beyond_branches PROPERTIES WILL_FAIL TRUE)
+add_test(NAME comparison_cli_parse_accepts_branch_slow_stage
+         COMMAND comparison_cli_parse_test --branches 4 --slow-stage 3 --slow-us 50)
 add_test(NAME comparison_cli_parse_rejects_negative_slow_us
          COMMAND comparison_cli_parse_test --slow-us -1)
 set_tests_properties(comparison_cli_parse_rejects_negative_slow_us PROPERTIES WILL_FAIL TRUE)
