@@ -1,10 +1,13 @@
 name: CI
 
-# Runs on every pull request, and on demand from the Actions tab.
-# Pushes to branches (i.e. every commit) deliberately do NOT trigger it:
-# use "Run workflow" when you want a build for a branch tip.
+# Runs on every pull request, every release tag push (v*), and on demand from
+# the Actions tab. Pushes to branches (i.e. every commit) deliberately do NOT
+# trigger it: use "Run workflow" when you want a build for a branch tip.
 on:
   pull_request:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
