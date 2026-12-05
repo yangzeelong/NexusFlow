@@ -1,12 +1,15 @@
-include(FetchContent)
-FetchContent_Declare(
-    GoogleBenchmark
-    GIT_REPOSITORY https://github.com/google/benchmark.git
-    GIT_TAG v1.8.0
+# Google Benchmark 1.8.0, vendored under vendor/benchmark (Apache-2.0).
+# Its own tests and install rules stay off; only benchmark::benchmark is used.
+#
+# These are normal variables, not cache entries: benchmark's
+# cmake_minimum_required(VERSION 3.10...3.22) sets CMP0077 to NEW, so option()
+# honours them without leaking third-party switches into the project cache.
+set(BENCHMARK_ENABLE_TESTING OFF)
+set(BENCHMARK_ENABLE_GTEST_TESTS OFF)
+set(BENCHMARK_ENABLE_INSTALL OFF)
+
+add_subdirectory(
+    "${PROJECT_SOURCE_DIR}/vendor/benchmark"
+    "${PROJECT_BINARY_DIR}/vendor/benchmark"
+    EXCLUDE_FROM_ALL
 )
-# googlebenchmark ships its own gtest-based test suite and builds it by default.
-# We only want the library: those tests added a dozen extra targets to every
-# build, which is why WITH_BENCHMARK=ON used to be expensive enough to keep out
-# of CI.
-set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(GoogleBenchmark)

@@ -443,4 +443,80 @@ TEST(PipelineMetricsTest, ResetMetricsClearsOnlyTheWaterMark) {
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
+// The worker publishes its counters behind a release fence (Worker::PublishCounters)
+// and a snapshot reader takes an acquire fence before loading them. This is a
+// monotonicity smoke test, not a proof of the fence: relaxed atomics never move
+// backwards on their own, so removing the fence would still pass. What it catches
+// is a publish bug -- a lost update, or a snapshot assembled out of order -- while
+// GetSnapshot() is hammered from a second thread; the final snapshot still has to
+// account for every message the source emitted.
+TEST(PipelineMetricsTest, SnapshotCountersNeverRegressWhileThePipelineRuns) {
+    auto source = std::make_shared<MetricsStreamSourceModule>("live-source");
+    auto sink = std::make_shared<MetricsSinkModule>("live-sink");
+
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("live-source", "live-sink")
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    std::atomic<bool> stopped{false};
+    std::atomic<bool> regressed{false};
+    std::atomic<int> samples{0};
+
+    std::thread reader([&]() {
+        std::uint64_t lastSource = 0;
+        std::uint64_t lastSink = 0;
+        std::uint64_t lastPushed = 0;
+        while (!stopped.load(std::memory_order_relaxed)) {
+            const PipelineSnapshot snapshot = pipeline->GetSnapshot();
+            std::uint64_t sourceProcessed = 0;
+            std::uint64_t sinkProcessed = 0;
+            for (const ModuleSnapshot& module : snapshot.modules) {
+                if (module.name.find("live-source") != std::string::npos) {
+                    sourceProcessed = module.processedTotal;
+                } else if (module.name.find("live-sink") != std::string::npos) {
+                    sinkProcessed = module.processedTotal;
+                }
+            }
+            const std::uint64_t pushed = snapshot.edges.empty() ? 0 : snapshot.edges.front().pushedTotal;
+            if (sourceProcessed < lastSource || sinkProcessed < lastSink || pushed < lastPushed) {
+                regressed.store(true, std::memory_order_relaxed);
+            }
+            lastSource = sourceProcessed;
+            lastSink = sinkProcessed;
+            lastPushed = pushed;
+            samples.fetch_add(1, std::memory_order_relaxed);
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+    });
+
+    // GetSnapshot copies the whole snapshot (names included), so sampling it is
+    // far from free; a longer window keeps the sample count meaningful.
+    constexpr int kLiveRunMs = 300;
+    std::this_thread::sleep_for(std::chrono::milliseconds(kLiveRunMs));
+    stopped.store(true, std::memory_order_relaxed);
+    reader.join();
+
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    EXPECT_FALSE(regressed.load()) << "a snapshot read moved a counter backwards";
+    EXPECT_GT(samples.load(), 10) << "the reader never sampled the running pipeline";
+
+    const PipelineSnapshot finalSnapshot = pipeline->GetSnapshot();
+    std::uint64_t sinkProcessed = 0;
+    std::uint64_t sourceDropped = 0;
+    for (const ModuleSnapshot& module : finalSnapshot.modules) {
+        if (module.name.find("live-sink") != std::string::npos) {
+            sinkProcessed = module.processedTotal;
+        } else if (module.name.find("live-source") != std::string::npos) {
+            sourceDropped = module.droppedTotal;
+        }
+    }
+    EXPECT_GT(sinkProcessed, std::uint64_t(0));
+    EXPECT_EQ(sinkProcessed + sourceDropped, static_cast<std::uint64_t>(source->Emitted()));
+}
+
 } // namespace

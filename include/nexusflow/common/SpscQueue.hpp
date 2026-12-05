@@ -81,7 +81,7 @@ public:
     struct QueueCounters {
         std::size_t size          = 0;
         std::size_t capacity      = 0;    // 0 means unbounded
-        std::size_t highWaterMark = 0;
+        std::size_t highWaterMark = 0;    // Conservative peak estimate under concurrent push/pop.
         std::uint64_t pushed      = 0;
         std::uint64_t popped      = 0;
         std::uint64_t discardedTotal = 0;
@@ -98,6 +98,10 @@ public:
             return;
         }
         m_slotCount = static_cast<std::size_t>(capacity);
+        // A power-of-two capacity lets the hot path mask instead of taking a
+        // runtime modulo, which compiles to a 30-40 cycle divide.
+        m_powerOfTwo = (m_slotCount & (m_slotCount - 1)) == 0;
+        m_slotMask   = m_slotCount - 1;
         m_slots.reset(new Slot[m_slotCount]);
         // Each slot starts free for the write generation equal to its index, which
         // is what the overwrite-oldest claim protocol compares against.
@@ -114,7 +118,7 @@ public:
         const std::size_t head = m_head.load(std::memory_order_relaxed);
         const std::size_t tail = m_tail.load(std::memory_order_relaxed);
         for (std::size_t index = head; index != tail; ++index) {
-            ElementAt(index % m_slotCount)->~T();
+            ElementAt(SlotIndex(index))->~T();
         }
     }
 
@@ -155,8 +159,8 @@ public:
         // The item is still alive here: PutIfSpace() only moves once it takes a
         // free slot. The producer therefore retries the very same object after
         // every wake-up instead of re-publishing a moved-from one.
-        const int spun = SpinAttempt([this, &item]() { return PutIfSpace(item); },
-                                     [this]() { return m_head.load(std::memory_order_acquire); });
+        const int spun = SpinAttempt([this, &item](int tick) { return PutIfSpace(item, (tick & kSpinRefreshMask) == 0); },
+                                     [this]() { return m_head.load(std::memory_order_acquire); }, m_producerSpinBudgetMicros);
         if (spun > 0) {
             WakeConsumer();
             return true;
@@ -301,10 +305,10 @@ public:
         // The spin comes out of the caller's timeout, not on top of it, and it is
         // skipped entirely when the timeout is shorter than the spin budget, so a
         // short timeout is never stretched into a long busy wait.
-        const int spun = timeout < std::chrono::microseconds(kSpinBudgetMicros)
+        const int spun = timeout < std::chrono::microseconds(m_producerSpinBudgetMicros)
                              ? 0
-                             : SpinAttempt([this, &item]() { return PutIfSpace(item); },
-                                           [this]() { return m_head.load(std::memory_order_acquire); });
+                             : SpinAttempt([this, &item](int tick) { return PutIfSpace(item, (tick & kSpinRefreshMask) == 0); },
+                                           [this]() { return m_head.load(std::memory_order_acquire); }, m_producerSpinBudgetMicros);
         if (spun > 0) {
             WakeConsumer();
             return true;
@@ -379,8 +383,8 @@ public:
             WakeProducer();
             return true;
         }
-        const int spun = SpinAttempt([this, &itemRef]() { return PopIfAvailable(itemRef); },
-                                     [this]() { return m_tail.load(std::memory_order_acquire); });
+        const int spun = SpinAttempt([this, &itemRef](int) { return PopIfAvailable(itemRef); },
+                                     [this]() { return m_tail.load(std::memory_order_acquire); }, m_consumerSpinBudgetMicros);
         if (spun > 0) {
             WakeProducer();
             return true;
@@ -427,10 +431,10 @@ public:
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         // The spin comes out of the caller's timeout, not on top of it, and it is
         // skipped entirely when the timeout is shorter than the spin budget.
-        const int spun = timeout < std::chrono::microseconds(kSpinBudgetMicros)
+        const int spun = timeout < std::chrono::microseconds(m_consumerSpinBudgetMicros)
                              ? 0
-                             : SpinAttempt([this, &itemRef]() { return PopIfAvailable(itemRef); },
-                                           [this]() { return m_tail.load(std::memory_order_acquire); });
+                             : SpinAttempt([this, &itemRef](int) { return PopIfAvailable(itemRef); },
+                                           [this]() { return m_tail.load(std::memory_order_acquire); }, m_consumerSpinBudgetMicros);
         if (spun > 0) {
             WakeProducer();
             return true;
@@ -553,6 +557,13 @@ public:
         m_shutdown.store(false, std::memory_order_release);
         m_consumerWaiting.store(false, std::memory_order_release);
         m_producerWaiting.store(false, std::memory_order_release);
+        // A new run re-evaluates the pool mapping; a stale local bit would keep
+        // relaxed ordering and skip wakeups after the edge became cross-thread.
+        m_localMode = false;
+        // A new run starts from the saturated assumption again; an idle run
+        // settles back to the idle budget on its first timed-out spin.
+        m_producerSpinBudgetMicros = kSpinBudgetBusyMicros;
+        m_consumerSpinBudgetMicros = kSpinBudgetBusyMicros;
     }
 
     /**
@@ -661,8 +672,8 @@ public:
         if (!Full()) {
             return true;
         }
-        const int spun = SpinAttempt([this]() { return !Full(); },
-                                     [this]() { return m_head.load(std::memory_order_acquire); });
+        const int spun = SpinAttempt([this](int) { return !Full(); },
+                                     [this]() { return m_head.load(std::memory_order_acquire); }, m_producerSpinBudgetMicros);
         if (spun > 0) {
             return true;
         }
@@ -765,16 +776,46 @@ private:
     /// How long a blocking path re-checks the ring before it parks on the
     /// condition variable. Both ends of an edge are usually only a processing
     /// batch apart, while parking costs a round trip through the OS scheduler:
-    /// measured on a saturated 3-stage pipeline with a small (single-digit) edge capacity
-    /// the wake round trip dominates and caps throughput at ~480k msg/s with a
-    /// 2 us budget, at ~1.06M with 8 us, ~1.63M with 20 us and ~1.71M with 24 us
-    /// (average latency dropping from ~34 us to ~10 us on the way). 20 us is the
-    /// flat part of that curve, so it is the default; the budget is a bound, not
-    /// a promise, so a genuinely idle stage still parks and sleeps.
-    static constexpr int kSpinBudgetMicros = 20;
-    /// The clock is only read every kSpinClockMask+1 pauses: a steady_clock
-    /// read costs about as much as a dozen pauses.
-    static constexpr int kSpinClockMask = 15;
+    /// measured on a saturated 3-stage pipeline with a small (single-digit) edge
+    /// capacity the wake round trip dominates and caps throughput at ~480k msg/s
+    /// with a 2 us budget, at ~1.06M with 8 us, ~1.63M with 20 us and ~1.71M with
+    /// 24 us (average latency dropping from ~34 us to ~10 us on the way).
+    ///
+    /// A single fixed budget cannot serve both ends of that trade-off: a
+    /// saturated pipeline wants a long spin to ride out the peer's scheduling
+    /// gap instead of paying a park/wake-up round trip, while an idle pipeline
+    /// (a 60 fps source, say) wants to park almost immediately so it does not
+    /// burn a core. Each side therefore keeps its own budget and adapts it from
+    /// its own history (see m_producerSpinBudgetMicros): a spin that succeeds
+    /// means the peer is keeping up, so the next wait may spin longer; a spin
+    /// that times out means the edge is genuinely idle, so the next wait parks
+    /// quickly. The budget is a bound, not a promise, so a genuinely idle stage
+    /// still parks and sleeps.
+    static constexpr int kSpinBudgetBusyMicros = 200;
+    static constexpr int kSpinBudgetIdleMicros = 20;
+    /// Per-side adaptive budget: the value the owning thread uses on its next
+    /// blocking wait. A spin that succeeds means the peer is keeping up, so the
+    /// next wait may spin longer; a spin that times out means the edge is
+    /// genuinely idle, so the next wait parks quickly. Each is touched only by
+    /// its own thread (the producer for m_producerSpinBudgetMicros, the consumer
+    /// for m_consumerSpinBudgetMicros), so no synchronization is needed. Both
+    /// start busy: a saturated pipeline is the common case, and an idle one
+    /// settles to the idle budget after its first timed-out spin.
+    int m_producerSpinBudgetMicros = kSpinBudgetBusyMicros;
+    int m_consumerSpinBudgetMicros = kSpinBudgetBusyMicros;
+    /// The far index is polled every kSpinProgressMask+1 pauses, so a peer that
+    /// is moving renews the budget promptly.
+    static constexpr int kSpinProgressMask = 15;
+    /// A spinning producer refreshes its cached head every kSpinRefreshMask+1
+    /// attempts instead of every attempt: the consumer's head line is the one it
+    /// writes, so reading it every pause keeps it shared in the producer's cache
+    /// and makes the consumer's next store pay an RFO. A stale cached head only
+    /// delays the push by a few pauses.
+    static constexpr int kSpinRefreshMask = 3;
+    /// The clock and the shutdown flag are checked every kSpinClockMask+1
+    /// pauses: a steady_clock read costs about as much as a dozen pauses, and a
+    /// shutdown is still noticed within a few microseconds.
+    static constexpr int kSpinClockMask = 127;
     /// Upper bound for a parked consumer in waitAndPop(): it re-checks the queue
     /// and the shutdown flag at most this often, so a missed wake-up delays it by
     /// one poll instead of parking it for the rest of the run.
@@ -806,30 +847,39 @@ private:
      * scheduler (microseconds), while re-checking the ring costs nanoseconds, so
      * a thread spins as long as the other end is actually moving: every change
      * of @p progress (the far index) renews the budget. A stage whose peer is
-     * idle never renews it and parks after kSpinBudgetMicros, so an idle
-     * pipeline still sleeps instead of burning a core.
+     * idle never renews it and parks after @p budgetMicros, so an idle pipeline
+     * still sleeps instead of burning a core.
+     *
+     * @p budgetMicros is the caller's own adaptive budget (see
+     * kSpinBudgetBusyMicros): it is read on entry and rewritten on exit -- busy
+     * after a success, idle after a timeout -- so the next wait on this side
+     * starts from what this one learned about the peer.
      *
      * @return 1 on success, 0 when the budget expired, -1 on shutdown.
      */
     template <typename Attempt, typename Progress>
-    int SpinAttempt(Attempt attempt, Progress progress) {
-        const auto budget    = std::chrono::microseconds(kSpinBudgetMicros);
+    int SpinAttempt(Attempt attempt, Progress progress, int& budgetMicros) {
+        const auto budget    = std::chrono::microseconds(budgetMicros);
         std::size_t observed = progress();
         auto deadline        = std::chrono::steady_clock::now() + budget;
         for (int tick = 0;; ++tick) {
-            if (attempt()) {
+            if (attempt(tick)) {
+                budgetMicros = kSpinBudgetBusyMicros;
                 return 1;
             }
-            if (m_shutdown.load(std::memory_order_acquire)) {
-                return -1;
-            }
-            if ((tick & kSpinClockMask) == 0) {
-                const auto now            = std::chrono::steady_clock::now();
+            if ((tick & kSpinProgressMask) == 0) {
                 const std::size_t current = progress();
                 if (current != observed) {
                     observed = current;
-                    deadline = now + budget;
-                } else if (now >= deadline) {
+                    deadline = std::chrono::steady_clock::now() + budget;
+                }
+            }
+            if ((tick & kSpinClockMask) == 0) {
+                if (m_shutdown.load(std::memory_order_acquire)) {
+                    return -1;
+                }
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    budgetMicros = kSpinBudgetIdleMicros;
                     return 0;
                 }
             }
@@ -860,6 +910,12 @@ private:
             const_cast<typename std::aligned_storage<sizeof(T), alignof(T)>::type*>(&m_slots[index].storage));
     }
 
+    /// Ring position -> slot index. A power-of-two capacity masks instead of
+    /// taking a runtime modulo (a 30-40 cycle divide on the hot path).
+    std::size_t SlotIndex(std::size_t position) const {
+        return m_powerOfTwo ? (position & m_slotMask) : (position % m_slotCount);
+    }
+
     /**
      * @brief Destroys the buffered items and counts them as discarded.
      *
@@ -877,7 +933,7 @@ private:
         const std::size_t head = m_head.load(std::memory_order_relaxed);
         const std::size_t tail = m_tail.load(std::memory_order_relaxed);
         for (std::size_t index = head; index != tail; ++index) {
-            ElementAt(index % m_slotCount)->~T();
+            ElementAt(SlotIndex(index))->~T();
         }
         // Evicted items (overwrite-oldest mode) were published as discarded and
         // never as pops, so fold them out of the popped baseline before the
@@ -892,6 +948,11 @@ private:
         m_evictedTotal.store(0, std::memory_order_relaxed);
         m_head.store(0, std::memory_order_release);
         m_tail.store(0, std::memory_order_release);
+        // The cached indices are lower bounds on the real ones; after a rewind
+        // they would be larger than the new head/tail and underflow the size
+        // arithmetic, so they are rewound with them.
+        m_cachedHead = 0;
+        m_cachedTail = 0;
         // Rewind the per-slot tags so the next run's writer starts from a clean
         // generation. Only safe here because no thread is using the queue.
         for (std::size_t index = 0; index < m_slotCount; ++index) {
@@ -917,14 +978,27 @@ private:
      * @p item is moved only on success, so a caller that retries keeps a valid
      * object. The caller must be the single producer.
      */
-    bool PutIfSpace(T& item) {
-        const std::size_t head = m_head.load(std::memory_order_acquire);
+    bool PutIfSpace(T& item, bool refresh = true) {
         const std::size_t tail = m_tail.load(std::memory_order_relaxed);
-        const std::size_t size = tail - head;
-        if (size >= m_slotCount) {
-            return false;
+        // The consumer only ever advances head, so the cached value is a lower
+        // bound: reload it only when the ring looks full. Without this the
+        // producer pulls the consumer's head line on every push, which is a
+        // cross-core transfer per message. A spinning producer passes refresh
+        // false on most attempts so the consumer's head line stays in its own
+        // cache; a stale cached head only delays the push by a few pauses.
+        // Only a spin retry passes refresh=false; the first attempt (the
+        // push/tryPush PutIfSpace call) still refreshes, so a stale cached head
+        // can never turn "room available" into a false "full".
+        if (tail - m_cachedHead >= m_slotCount) {
+            if (refresh) {
+                m_cachedHead = m_head.load(std::memory_order_acquire);
+            }
+            if (tail - m_cachedHead >= m_slotCount) {
+                return false;
+            }
         }
-        const std::size_t index = tail % m_slotCount;
+        const std::size_t size = tail - m_cachedHead;
+        const std::size_t index = SlotIndex(tail);
         new (ElementAt(index)) T(std::move(item));
         if (m_overwriteOldest) {
             // Tag the slot with the generation this item belongs to so a consumer
@@ -933,13 +1007,20 @@ private:
             m_slots[index].seq.store(tail + 1, std::memory_order_release);
             m_slots[index].claim.store(kClaimNone, std::memory_order_relaxed);
         }
-        // seq_cst, not release: this store publishes the item *and* acts as the
-        // StoreLoad barrier before WakeConsumer() reads the waiter flag (the
-        // index line is already owned here, so the locked store is cheap), see
-        // the class comment.
+        // seq_cst, not release: this store both publishes the item and acts as
+        // the StoreLoad barrier before WakeConsumer() reads the wait flag (the
+        // index line is already owned by this core, so the locked store is
+        // cheap). Measured: release loses wake-ups.
         m_tail.store(tail + 1, m_localMode ? std::memory_order_relaxed : std::memory_order_seq_cst);
-        if (size + 1 > m_highWaterMark.load(std::memory_order_relaxed)) {
-            m_highWaterMark.store(size + 1, std::memory_order_relaxed);
+        // m_cachedHead is a lower bound on the real head, so size + 1 is a
+        // conservative upper bound on the depth reached by this push. Do not
+        // re-read m_head after publishing: the consumer may already have popped
+        // this item, making tail - head wrap to SIZE_MAX (and +1 wrap to zero).
+        // The estimate can overstate the exact peak when the cached head is stale,
+        // but it never loses a peak because the consumer wins this race.
+        const std::size_t candidateHighWater = size + 1;
+        if (candidateHighWater > m_highWaterMark.load(std::memory_order_relaxed)) {
+            m_highWaterMark.store(candidateHighWater, std::memory_order_relaxed);
         }
         return true;
     }
@@ -972,7 +1053,7 @@ private:
                 }
                 continue;
             }
-            const std::size_t index = head % m_slotCount;
+            const std::size_t index = SlotIndex(head);
             Slot& slot = m_slots[index];
             std::uint8_t expected = kClaimNone;
             if (!slot.claim.compare_exchange_strong(expected, kClaimEvict, std::memory_order_acq_rel,
@@ -1016,16 +1097,21 @@ private:
             return PopIfAvailableOverwrite(itemRef);
         }
         const std::size_t head = m_head.load(std::memory_order_relaxed);
-        const std::size_t tail = m_tail.load(std::memory_order_acquire);    // sees the item
-        if (head == tail) {
-            return false;
+        // The producer only ever advances tail, so the cached value is a lower
+        // bound: reload it only when the ring looks empty. This keeps the
+        // consumer from pulling the producer's tail line on every pop.
+        if (head == m_cachedTail) {
+            m_cachedTail = m_tail.load(std::memory_order_acquire);    // sees the item
+            if (head == m_cachedTail) {
+                return false;
+            }
         }
-        T* slot = ElementAt(head % m_slotCount);
+        T* slot = ElementAt(SlotIndex(head));
         itemRef = std::move(*slot);
         slot->~T();
-        // The slot is free again: publish the new head so the producer may reuse
-        // it. seq_cst for the same reason as the tail in PutIfSpace(): the store
-        // is also the StoreLoad barrier before WakeProducer() reads its flag.
+        // A slot just became free: publish the new head with seq_cst so the
+        // producer may reuse it; this is also the StoreLoad barrier before
+        // WakeProducer() reads the wait flag (same reason as m_tail).
         m_head.store(head + 1, m_localMode ? std::memory_order_relaxed : std::memory_order_seq_cst);
         return true;
     }
@@ -1046,7 +1132,7 @@ private:
             if (head == tail) {
                 return false;
             }
-            const std::size_t index = head % m_slotCount;
+            const std::size_t index = SlotIndex(head);
             Slot& slot = m_slots[index];
             std::uint8_t expected = kClaimNone;
             if (!slot.claim.compare_exchange_strong(expected, kClaimRead, std::memory_order_acq_rel,
@@ -1076,11 +1162,13 @@ private:
      * @brief Wakes a consumer that is already waiting. Caller must not hold m_waitMutex.
      */
     void WakeConsumer() {
-        // seq_cst: pairs with the waiter's seq_cst store so that a false result
-        // is ordered before that store in the flag's modification order (the
-        // StoreLoad barrier is the seq_cst tail store in PutIfSpace), see the
-        // class comment. Reading a stale "no waiter" here loses the wake-up for
-        // good, reading a stale "waiter" only costs one spurious notify.
+        // Keep seq_cst: together with the waiter's seq_cst store it forms the
+        // Dekker handshake ensuring "nobody is waiting" is read before the other
+        // side's "I am going to sleep" store; otherwise the wake-up is lost
+        // forever. The index store (m_tail in PutIfSpace) is a StoreLoad barrier
+        // as well, and measured release loses wake-ups. relaxed + acquire fence
+        // saves nothing on x86 while leaving the seq_cst total order, so it is
+        // not used.
         if (m_consumerWaiting.load(std::memory_order_seq_cst)) {
             std::lock_guard<std::mutex> lock(m_waitMutex);
             m_condNotEmpty.notify_one();
@@ -1091,7 +1179,8 @@ private:
      * @brief Wakes a producer that is already waiting. Caller must not hold m_waitMutex.
      */
     void WakeProducer() {
-        // seq_cst for the same reason as WakeConsumer().
+        // Same as WakeConsumer: seq_cst is half of the Dekker handshake and must
+        // not be relaxed.
         if (m_producerWaiting.load(std::memory_order_seq_cst)) {
             std::lock_guard<std::mutex> lock(m_waitMutex);
             m_condNotFull.notify_one();
@@ -1100,23 +1189,53 @@ private:
 
     int m_capacity          = -1;
     std::size_t m_slotCount = 0;
+    /// True when m_slotCount is a power of two; see SlotIndex().
+    bool m_powerOfTwo       = false;
+    /// m_slotCount - 1, used as the mask when m_powerOfTwo is true.
+    std::size_t m_slotMask  = 0;
     std::unique_ptr<Slot[]> m_slots;
     std::unique_ptr<ConcurrentQueue<T>> m_fallback;
 
     // Producer-owned hot line: tail moves on every push, the high-water mark is
     // only ever written by the producer (read by observers via GetStats()).
+    struct ProducerHotFields
+    {
+        std::atomic<std::size_t> tail{0};
+        std::size_t cachedHead = 0;
+        bool localMode = false;
+        bool overwriteOldest = false;
+        std::atomic<std::size_t> highWaterMark{0};
+    };
+    static_assert(sizeof(ProducerHotFields) <= kCacheLineSize,
+                  "producer hot fields must fit in one cache line");
     std::atomic<std::size_t> m_tail{0};
+    /// Producer-local lower bound on m_head; reloaded only when the ring looks
+    /// full. Plain (not atomic): only the single producer touches it.
+    std::size_t m_cachedHead = 0;
 
     /// Set before any worker thread starts; read on both hot paths.
     bool m_localMode = false;
     /// Overwrite-oldest mode; see SetOverwriteOldest(). Set before threads start.
     bool m_overwriteOldest = false;
     std::atomic<std::size_t> m_highWaterMark{0};
-    char m_producerLine[kCacheLineSize - 2 * sizeof(std::atomic<std::size_t>)];
+    char m_producerLine[kCacheLineSize - sizeof(ProducerHotFields)];
 
-    // Consumer-owned hot line.
+    // Consumer-owned hot line: head moves on every pop, and cachedTail is the
+    // consumer-local lower bound on m_tail. Keeping cachedTail here avoids
+    // invalidating the producer's m_tail line when a paced/lightly loaded queue
+    // drains between messages.
+    struct ConsumerHotFields
+    {
+        std::atomic<std::size_t> head{0};
+        std::size_t cachedTail = 0;
+    };
+    static_assert(sizeof(ConsumerHotFields) <= kCacheLineSize,
+                  "consumer hot fields must fit in one cache line");
     std::atomic<std::size_t> m_head{0};
-    char m_consumerLine[kCacheLineSize - sizeof(std::atomic<std::size_t>)];
+    /// Consumer-local lower bound on m_tail; reloaded only when the ring looks
+    /// empty. Plain (not atomic): only the single consumer touches it.
+    std::size_t m_cachedTail = 0;
+    char m_consumerLine[kCacheLineSize - sizeof(ConsumerHotFields)];
 
     // Handshake flags: written by the side that is about to sleep, read by the
     // other side's wake path on every message, so each gets its own line as
@@ -1146,6 +1265,8 @@ private:
     // published popped total subtracts it because an eviction moves head without
     // a delivery. Stays 0 on every non-overwrite edge.
     std::atomic<std::uint64_t> m_evictedTotal{0};
+
+    friend struct SpscQueueLayoutProbe;
 };
 
 // C++14 needs an out-of-class definition for a static constexpr data member as

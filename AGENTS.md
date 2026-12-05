@@ -4,6 +4,9 @@
 规则；扩展专属规程在 `extensions/<name>/AGENTS.md`（AI-Football 见
 [`extensions/aifootball/AGENTS.md`](extensions/aifootball/AGENTS.md)）。
 
+容易变化的事实（示例清单、测试数量、构建选项默认值等）不在本文件维护；权威来源
+与变更检查清单见 [`HARNESS.md` §4](HARNESS.md)。
+
 ---
 
 ## 1. 这是什么项目
@@ -23,18 +26,19 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | `include/nexusflow/` | 公开头文件（Message/Module/Pipeline/PipelineBuilder/ModuleFactory/MetricsCollector/Logging…） |
 | `src/` | 框架实现：`base/`（Graph、队列）、`core/`（Worker）、`module/`（ModuleActor）、`dispatcher/`、`pipeline/impl/`、`common/`（MetricsCollector、Logging 实现） |
 | `include/nexusflow/common/` | 公开的 header-only 容器/工具：`Any`、`ConcurrentQueue`、`Optional`、`ViewPtr`（`Nexusflow::nexusflow_common` INTERFACE target） |
-| `tests/test/` | gtest 用例（`nexusflow_tests`，当前 232 个，见 §3）；**全部用例都在这一层**，没有第二处 test 目录 |
-| `examples/` | 3 个纯框架示例：`1-how-to-use`、`2-linear-vision-pipline`、`3-joined-vision-pipline` |
-| `benchmarks/` | 两个基准目标：Google Benchmark 用例（`nexusflow_benchmarks`）与端到端吞吐（`pipeline_benchmark`，`--capacity`）；**全部基准源码都在这一层**；测量规则见 [`benchmarks/README.md` 的「测量协议」节](benchmarks/README.md#测量协议) |
-| `cmake/` | `include.cmake`（第三方依赖 include）、`Summary.cmake`、`3rdparty/*.cmake`（FetchContent 定义） |
+| `tests/test/` | gtest 用例源码（目标 `nexusflow_tests`）；用例如何被发现与构建见 `tests/CMakeLists.txt` |
+| `examples/` | 纯框架示例；清单与用途见 [`examples/README.md`](examples/README.md)，构建目标见 [`examples/CMakeLists.txt`](examples/CMakeLists.txt) |
+| `benchmarks/` | 基准程序；测量协议与结果见 [`benchmarks/README.md`](benchmarks/README.md) 与 `benchmarks/PERFORMANCE*.md` |
+| `cmake/` | `include.cmake`（第三方依赖 include）、`Summary.cmake`、`3rdparty/*.cmake`（第三方依赖集成：FetchContent 与 vendor） |
 | `extensions/` | 可选扩展；机制与新增扩展见 [`extensions/README.md`](extensions/README.md) |
-| `tools/` | 仓库级脚本（`clang-format-all.sh`） |
+| `tools/` | 仓库级脚本（文档/发布一致性检查等） |
 
 ### 代码地图（改哪里找哪里）
 
 | 想改的东西 | 文件 |
 | --- | --- |
 | 消息容器 / COW | `include/nexusflow/Message.hpp` |
+| 版本宏 / 运行时版本 | `include/nexusflow/Version.hpp`（构建时由 `cmake/Version.hpp.in` 生成） |
 | 模块基类（`Process` 单消息单输出 / 广播发送；`OnStop`/`OnError`/`OnDropped` 生命周期钩子；逐跳计时链默认关闭，用 `PipelineContext::EnableModuleTimings()` 打开） | `include/nexusflow/Module.hpp`、`include/nexusflow/ModuleTypes.hpp` |
 | 流水线对外 API | `include/nexusflow/Pipeline.hpp`、`include/nexusflow/PipelineBuilder.hpp` |
 | 交付参数（容量 / 队列满策略） | `PipelineBuilder::Build(capacity)` 或 YAML `graph.messageQueueCapacity`；`PipelineContext::WithQueueFullPolicy`；YAML `graph.queueFullPolicy` |
@@ -48,7 +52,7 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | 容器/工具（Any、队列、Optional、ViewPtr、Timer） | `include/nexusflow/common/*.hpp` |
 | 日志 | `include/nexusflow/Logging.hpp`（公开门面：Level/LoggerParam/LogRecord/LogSink/SetSink，不 include spdlog）+ `src/common/Logging.cpp`（spdlog 后端） |
 | 每 pipeline 上下文（日志 sink / profiler / 自定义指标 / 停止令牌） | `include/nexusflow/PipelineContext.hpp`、`src/pipeline/PipelineContext.cpp` |
-| 单测 | `tests/test/*.cpp`（扁平一层，文件名以 `Test.cpp` 结尾就自动进构建） |
+| 单测 | `tests/test/*.cpp` |
 
 ---
 
@@ -82,20 +86,19 @@ cmake --build build --parallel 16
 
 ### 离线构建（无外网）
 
-第三方依赖走 `FetchContent`（`cmake/3rdparty/`：spdlog、yaml-cpp、jsoncpp、
-googletest、googlebenchmark）。离线时显式指向本地源码：
+运行时依赖走 `FetchContent`（`cmake/3rdparty/`：spdlog、yaml-cpp、jsoncpp）；
+googletest、google benchmark 与 Containers 的 CLI 解析头已经 vendor 到 `vendor/`
+（版本与来源见 `vendor/README.md`），不再下载。离线时只需指向 spdlog / yaml-cpp：
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
       -DFETCHCONTENT_SOURCE_DIR_SPDLOG=$PWD/build/_deps/spdlog-src \
       -DFETCHCONTENT_SOURCE_DIR_YAML=$PWD/build/_deps/yaml-src \
-      -DFETCHCONTENT_SOURCE_DIR_JSONCPP=$PWD/build/_deps/jsoncpp-src \
-      -DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=$PWD/build/_deps/googletest-src \
-      -DFETCHCONTENT_SOURCE_DIR_GOOGLEBENCHMARK=$PWD/build/_deps/googlebenchmark-src
+      -DFETCHCONTENT_SOURCE_DIR_JSONCPP=$PWD/build/_deps/jsoncpp-src
 ```
 
 `-DFETCHCONTENT_FULLY_DISCONNECTED=ON` **不行**：它会让 `spdlog::spdlog` /
-`GTest::gtest` / `benchmark::benchmark` 这些别名目标不生成。
+`yaml-cpp` 这些别名目标不生成。
 
 改名/搬迁构建目录时注意 cache 里的绝对输出目录（`CMAKE_*_OUTPUT_DIRECTORY`）
 与生成物里的旧路径（如 `build/CMakeFiles/VerifyGlobs.cmake`）：换目录后先重新
@@ -106,14 +109,10 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 ```bash
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release \
       -DFETCHCONTENT_SOURCE_DIR_SPDLOG=C:/Code/3rdparty/spdlog-1.15.3 \
-      -DFETCHCONTENT_SOURCE_DIR_YAML=C:/Code/3rdparty/yaml-cpp-0.8.0 \
-      -DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=C:/Code/3rdparty/googletest-1.15.2
+      -DFETCHCONTENT_SOURCE_DIR_YAML=C:/Code/3rdparty/yaml-cpp-0.8.0
 cmake --build build --config Release --parallel 16
 ./build/tests/Release/nexusflow_tests.exe
 ```
-
-实测：`build/src/Release/nexusflow.lib` 编译通过，`nexusflow_tests` **232 tests
-from 34 suites，PASSED 232**（MSVC 19.40）。
 
 ---
 
@@ -123,8 +122,9 @@ from 34 suites，PASSED 232**（MSVC 19.40）。
 ./build/tests/nexusflow_tests   # Unix（Makefiles 默认布局）；Windows 见上（build/tests/Release/）
 ```
 
-- 当前 232 个用例（34 个 suite）：消息 7、计时器 10、图 7、Optional 23（TestOptional 18 + OptionalTest 2 + OptionalThrowingTest 3）、Any 5、ConcurrentQueue 9、Dispatcher 4、日志 8、Config 3、MessageMeta 3、SpscQueue 18、SpscMessageStress 1、Timer 2、模块钩子 21、Pipeline 生命周期 6、Pipeline 严格生命周期 5、Pipeline 边模式 10、Pipeline 错误路径 15、Pipeline 图序 2、Pipeline 计时 2、Pipeline 指标 8、Pipeline 上下文 12、Pipeline 排水 5、Pipeline 取消 7、Pipeline 停机计时 4、Pipeline 停止报告 3、Worker 行为 9、Worker 启动 3、Worker 计时 2、Pipeline 注入 9、ThreadPool 4、QueueFullPolicy 5。
-- 用例数随手改：`./build/tests/Release/nexusflow_tests.exe --gtest_list_tests` 数一遍，别照抄本节。
+- 用例与 suite 数量不写死在文档里：以 `./build/tests/nexusflow_tests --gtest_list_tests`
+  或实际运行输出为准；CI 会把二进制里的数量与 `EXPECTED_TEST_COUNT`/`EXPECTED_SUITE_COUNT`
+  比对，漂移即失败。
 - 改框架（Message/Module/Pipeline/Dispatcher/Graph/Timer）**必须**跑；不要为了
   让测试通过而改测试语义。
 
@@ -171,11 +171,14 @@ from 34 suites，PASSED 232**（MSVC 19.40）。
   一条**带 lock 前缀的 `lock xadd`**（locked RMW），不是普通 `add`；relaxed 省的是环绕的
   屏障，不是 lock 前缀本身。热路径成本以目标编译器生成的汇编与实测为准。
 - 写者每个循环迭代结束调一次 `PublishCounters()` 发布；读者先调
-  `ObserveCounters()`（acquire fence）再读。`Worker::PublishCounters()` 用的是
-  **seq_cst fence**（比 acquire 配对所需的 release 更强），`Dispatcher` 内部用 release
-  fence——两者并不统一，描述时按各自实现写。读者可能读到"从未同时出现"的组合
-  （例如 pushed 已经 `+1` 而 popped 还没跟上），所以 `GetSnapshot()` **先填 modules 再填
-  edges**：先读模块、后读它写出去的那条边，就不会看到凭空出现的消息。
+  `ObserveCounters()`（acquire fence）再读。`Worker::PublishCounters()` 与
+  `Dispatcher` 内部都用 **release fence**。注意这对 fence 之间没有原子握手，
+  fence-to-fence 并不建立 happens-before；快照的可见性由每个计数器自身的 relaxed
+  原子保证，fence 只影响重排。每个计数器各自单调，但**跨计数器的快照是近似的**：
+  读者可能读到"从未同时出现"的组合（例如 pushed 已经 `+1` 而 popped 还没跟上，
+  或模块 `processedTotal` 还是旧的而边 `pushedTotal` 已经是新的）。`GetSnapshot()`
+  先填 modules 再填 edges 只能让偏差方向更常见，并不能保证快照内部一致；要严格一致
+  得在所有计数器之间做版本/序列号握手，当前没有这样做。
 - 对外可写的入口（`Worker::RecordDropped` / `RecordFailed`）第一次被第二个线程调用时，
   用一次 compare-exchange 把 `m_counterWriters` 由 1 翻到 0，此后
   `CountersAreSingleWriter()` 返回 false。这是**检测**而非约定；正确性不依赖它，因为计数器
@@ -209,3 +212,51 @@ from 34 suites，PASSED 232**（MSVC 19.40）。
    上用 Git Bash 时 `git` 默认 `autocrlf=false`，会把整个工作区显示成 CRLF 假 diff。
 6. 汇报带**数字 + 命令原文**；拿不准标"未确认"，不要猜。
 7. **流程与提交约束**：提交收敛、PR 只能由用户提交、PR 自解释（架构对比表 + 新增函数说明）、文档落点——全部见 [`HARNESS.md`](HARNESS.md)。
+8. **合并策略**：PR 默认 Create a merge commit，不得为缩短历史而 Squash；未经明确授权不得改写已推送分支历史。规则见 §7。
+
+---
+
+## 7. Pull Request Merge Policy
+
+本节是长期的、不可违反的行为约束；PR 合并前要执行的具体检查见
+[`HARNESS.md` §6.6](HARNESS.md)。
+
+- Create a merge commit is the default merge strategy.
+- Preserve meaningful commits whenever possible.
+- Squash merge is allowed only when a PR contains mostly temporary, trivial, or logically inseparable commits.
+- Do not squash a PR merely to make the commit history shorter.
+- Before squashing, verify that no meaningful commit-level history or attribution will be lost.
+- Rebase and merge is not the default strategy and should generally be avoided.
+- Release PRs must use Create a merge commit to preserve the release integration boundary.
+- Never rewrite published branch history without explicit authorization.
+
+---
+
+## 8. Message Metadata Boundary
+
+`MessageMeta` 只保存框架通用的消息元数据（`messageId`、`sourceName`、逐跳计时表）。
+
+- 不要把应用层特定的数据或属性直接加进 `MessageMeta`。
+- 时间戳、帧号、业务事件时间等由用户通过自定义数据结构（payload）维护，框架不强制、不生成、不改写。
+- 不要为了方便某个 Example 或特定业务场景而扩展核心 Message API；示例展示的是用 payload 承载业务元数据。
+- 删除或调整 `MessageMeta` 字段属于公开语义与布局变更，必须先确认没有其他模块依赖，并在 CHANGELOG 说明原因。
+
+---
+
+## 9. Release Management
+
+本节只写约束；具体操作步骤见 [`HARNESS.md` §6.5](HARNESS.md)，Release Notes 的写作结构见
+[`docs/releases/README.md`](docs/releases/README.md)。
+
+1. **职责边界**：`CHANGELOG.md` 是完整变更记录的事实来源；GitHub Release 是面向使用者的
+   发布说明；`docs/releases/<version>.md` 是该正文的草案与存档。三者不得互相替代。
+2. **与代码一致**：Release Notes 不得与对应 tag 的实际代码矛盾。已发布的 Release 不覆盖、
+   不重写；需要更正时追加说明并同步存档。
+3. **Breaking 必带迁移**：含 `**breaking**` 的版本必须在 CHANGELOG 与 Release Notes 中都有
+   迁移说明；只写“重构了 X”不算说明，必须给出旧 API → 新 API。
+4. **性能必须可追溯**：写入 Release 的性能结论必须注明平台、编译器、测试参数、对比对象
+   （commit/构建）与数据来源；未验证或跨机器/跨 commit 的绝对值不写。
+5. **发布前一致性检查**：必须运行 `python3 tools/check_release.py` 与
+   `python3 tools/check_docs.py`，并确认版本号、Tag、CHANGELOG、Release Notes 四者一致。
+6. **人工授权**：未经用户明确确认，Agent 不得创建正式 GitHub Release、不得推送或移动
+   版本 tag、不得擅自修改版本号。自动生成的 Release Notes 只是草稿，不能直接发布。

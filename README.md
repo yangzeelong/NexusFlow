@@ -18,7 +18,11 @@ The core idea of the framework is to decompose complex processing workflows into
 | `--topology linear --modules 4 --capacity 16 --pool-size 4`<br>(Windows, 300 s) | **3.00 M msg/s** — 105% of the `--pool-size 0` row above |
 | `--topology linear --modules 16 --capacity 8 --pool-size 4`<br>(Windows, 5 s × 3) | **1.41 M msg/s**, +44% after the Windows timer fix |
 | `--topology inject --modules 6 --capacity 64`<br>(WSL2, 5 s × 3, cycle cost) | **5,005 cycles/msg**, about 1,000 per hop |
-| `nexusflow_tests` | **232 tests / 34 suites**, Windows MSVC + Linux GCC |
+| `nexusflow_tests` | Windows MSVC + Linux GCC; the binary reports the current count |
+
+The benchmark rows are a snapshot for orientation; the authoritative numbers and
+measurement protocol live in [`benchmarks/PERFORMANCE.md`](benchmarks/PERFORMANCE.md)
+(Chinese: [`benchmarks/PERFORMANCE.zh-CN.md`](benchmarks/PERFORMANCE.zh-CN.md)).
 
 ### What those numbers mean
 
@@ -101,6 +105,7 @@ for the full tables.
 | [`TODO.md`](TODO.md) | Long-term roadmap: finished work, open items, known pitfalls. |
 | [`NEXT-VERSION.md`](NEXT-VERSION.md) | The next release's work order: items, decisions to settle first, acceptance criteria. |
 | [`CHANGELOG.md`](CHANGELOG.md) | What each release changed. v1.0.0 is the first stable release. |
+| [`docs/releases/`](docs/releases/README.md) | Per-release notes for users; `CHANGELOG.md` stays the full record. |
 | [`benchmarks/README.md`](benchmarks/README.md) | Benchmark numbers, measurement protocol, and the machine they were taken on. |
 | [`extensions/README.md`](extensions/README.md) | Extension layout and how to add a new one. |
 
@@ -187,12 +192,9 @@ graph:
 
 using namespace nexusflow;
 
-// Register all custom modules with the factory at application startup.
-void registerAllModules() {
-    NEXUSFLOW_REGISTER_MODULE(MockInputModule);
-    NEXUSFLOW_REGISTER_MODULE(MockProcessModule);
-    NEXUSFLOW_REGISTER_MODULE(MockOutputModule);
-}
+// Each module header registers its class with the factory through
+// NEXUSFLOW_REGISTER_MODULE(...), so including the header is enough for
+// Pipeline::CreateFromYaml() to resolve the class name.
 
 // A helper function to encapsulate the pipeline execution and teardown logic.
 void executePipeline(Pipeline& pipeline) {
@@ -216,7 +218,6 @@ int main(int argc, char* argv[]) {
     }
 
     try {
-        registerAllModules();
         std::string configPath = argv[1];
         
         // The Pipeline class provides a static factory method.
@@ -253,14 +254,11 @@ void runWithBuilder() {
     auto outputModule   = std::make_shared<MockOutputModule>("OutputNode");
 
     auto pipeline = PipelineBuilder()
-                        .AddModule(inputModule)
-                        .AddModule(process1Module)
-                        .AddModule(process2Module)
-                        .AddModule(outputModule)
-                        .Connect("InputNode", "ProcessNode1")
-                        .Connect("InputNode", "ProcessNode2")
-                        .Connect("ProcessNode1", "OutputNode")
-                        .Connect("ProcessNode2", "OutputNode")
+                        .AddModules(inputModule, process1Module, process2Module, outputModule)
+                        .Connect(inputModule, process1Module)
+                        .Connect(inputModule, process2Module)
+                        .Connect(process1Module, outputModule)
+                        .Connect(process2Module, outputModule)
                         .Build();
     if (!pipeline) {
         throw std::runtime_error("Failed to build pipeline.");
@@ -431,8 +429,8 @@ Rules of the road:
   stopping pipeline reporting `kClosed` is the common case.
 - `Stop()` drains what was pushed, exactly like a self-feeding source: after `Stop()` returns,
   every accepted message has been processed. `Cancel()` discards it.
-- The framework does not rewrite the message timestamp; the caller decides what the
-  sink's latency histogram measures.
+- The framework does not attach a timestamp to messages. If an application needs event time,
+  it carries it in its own payload; the caller decides what the sink's latency histogram measures.
 
 The behavior is covered by `tests/test/PipelinePushTest.cpp`.
 
@@ -624,19 +622,21 @@ public:
 };
 ```
 
-#### 2. Register it with the `ModuleFactory` in your application
+#### 2. Register it in the module header
 
 ```cpp
-// main.cpp
+// modules/MultiplierModule.hpp
+#include "nexusflow/Module.hpp"
 #include "nexusflow/ModuleFactory.hpp"
-#include "modules/MultiplierModule.hpp"
 
-void registerAllModules() {
-    // Register the MultiplierModule with the factory.
-    NEXUSFLOW_REGISTER_MODULE(MultiplierModule);
-}
+class MultiplierModule : public nexusflow::Module {
+    // ...
+};
+
+// Runs when the header is included: registers "MultiplierModule" with the factory.
+NEXUSFLOW_REGISTER_MODULE(MultiplierModule);
 ```
-That's it! You can now use `class: "MultiplierModule"` in your `graph.yaml` file.
+That's it! Any application that includes the header can now use `class: "MultiplierModule"` in its `graph.yaml` file.
 
 ## Building the Project
 
@@ -650,13 +650,15 @@ cmake --build build --parallel 16
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `WITH_TESTING` | `ON` | Build the GoogleTest suite (`nexusflow_tests`). |
-| `WITH_EXAMPLES` | `ON` | Build the example pipelines under `examples/`. |
+| `WITH_EXAMPLES` | `ON` | Build the example programs under `examples/`. |
 | `WITH_BENCHMARK` | `ON` | Build the Google Benchmark targets under `benchmarks/`. |
 | `NEXUSFLOW_EXTENSIONS` | empty | Semicolon-separated extensions to build from `extensions/<name>` (see [Extensions](#extensions)). |
 
-Third-party dependencies (spdlog, yaml-cpp, jsoncpp, GoogleTest, Google
-Benchmark) are pulled in with CMake `FetchContent`. On an offline machine point
-`FETCHCONTENT_SOURCE_DIR_<NAME>` at local checkouts.
+Third-party dependencies: GoogleTest, Google Benchmark and the Containers CLI
+parser are vendored under `vendor/` (versions and licenses in
+[`vendor/README.md`](vendor/README.md)); spdlog, yaml-cpp and jsoncpp are pulled
+in with CMake `FetchContent`. On an offline machine point
+`FETCHCONTENT_SOURCE_DIR_<NAME>` at local checkouts for the FetchContent ones.
 
 There is no custom output directory: the tree is CMake's default layout, so the
 library lands in `build/src/` and the test binary in `build/tests/`. Multi-config
@@ -667,6 +669,11 @@ generators (Visual Studio) add a per-configuration directory such as
 ./build/tests/nexusflow_tests                                      # unit tests
 ./build/examples/1-how-to-use/nexusflow_how_to_use examples/1-how-to-use/config.yaml
 ```
+
+Examples cover the framework from a first pipeline to lifecycle hooks,
+`Pipeline::Push()`, metrics, the thread pool and a business timestamp carried in
+a custom payload. See
+[`examples/README.md`](examples/README.md) for the index and every run command.
 
 ### Installing and Exporting the Package
 
@@ -698,6 +705,20 @@ containers and utilities and is exported as well. The exported targets link
 `spdlog::spdlog` and `yaml-cpp::yaml-cpp`, so a consumer must be able to resolve
 those targets; `nexusflowConfig.cmake` calls `find_dependency` when they are
 missing.
+
+#### Version information
+
+The package version file carries only the numeric `PROJECT_VERSION` (no
+pre-release suffix), which is what a versioned `find_package(Nexusflow ...)`
+request compares, so CMake compatibility stays numeric. The full release
+identity, including any SemVer pre-release suffix, is available in three places:
+
+- `NEXUSFLOW_RELEASE_VERSION` at configure time, also exposed to consumers as
+  `Nexusflow_RELEASE_VERSION` together with `Nexusflow_VERSION_IS_PRERELEASE`;
+- `nexusflow/Version.hpp` at compile time (`NEXUSFLOW_RELEASE_VERSION`,
+  `NEXUSFLOW_VERSION_IS_PRERELEASE`, and the numeric
+  `NEXUSFLOW_VERSION_MAJOR/MINOR/PATCH`);
+- `nexusflow::ReleaseVersion()` at runtime.
 
 ## Contributing
 

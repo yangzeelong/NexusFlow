@@ -5,7 +5,7 @@
 [Semantic Versioning](https://semver.org/)。v1.0.0 起，公开头文件
 (`include/nexusflow/`) 中的 API 按 semver 承诺。
 
-## [2.0.0] - 2026-11-30
+## [2.0.0-preview.1] - 2026-12-04
 
 2.0.0 收敛执行契约与停机语义：一条消息一次 `Process`，模块获得可冲刷、可清理的停止钩子。
 
@@ -19,6 +19,11 @@
 - **breaking**：删除从未发布的 `PipelineContext::WithMaxOutputsPerInvocation()`；输出上限由单输出
   契约固定为 1。
 - 基准侧删除 `--batch` 参数（框架已无攒批，历史 `batch=N` 结果保留旧口径）。
+- **breaking**：`MessageMeta::sourceName` 的类型由 `std::string` 改为 `SourceName`
+  （共享只读字符串，用来把 `Message` 压到 56 字节，小于一个 64 字节 cache line）。`SourceName` 只覆盖 assign、比较、
+  `str()`、`c_str()`、`empty()`、`size()`、流输出与到 `std::string` 的隐式转换；
+  依赖 `find`、`substr`、`clear`、`append` 等 string 成员的下游代码，需要先取 `str()`
+  或 `std::string(sourceName)` 再操作。
 
 ### Added
 
@@ -30,7 +35,8 @@
   opt-in 的 `OnDropped(const DropInfo&)`（`HasDropEvents()` 默认关闭；覆盖
   `kQueueFull`/`kQueueClosed`/`kJoinTimeout`/`kEvicted`，按每轮汇总、Join 一轮可 `count > 1`）。
   `HasStopWork()==true` 的模块在共享线程池下启动会被明确拒绝，不再静默漏回调。
-- 新增可选的队列满策略 `QueueFullPolicy::kDrop`（`PipelineContext::WithQueueFullPolicy`，2.0 起更名为 `kDropCurrent`）：
+- 新增可选的队列满策略 `QueueFullPolicy::kDropCurrent`（`PipelineContext::WithQueueFullPolicy`；
+  2.0 开发期的 `kDrop` 是未发布旧名，正式 API 只有 `kBlock` / `kDropCurrent` / `kDropOldest`）：
   输出队列满时丢弃整条消息而不是阻塞（拒收发生在模块发送路径，队列里的旧消息不会被驱逐），丢弃数计入 `ModuleSnapshot::droppedTotal`；默认仍是 `kBlock`。
   基准侧新增 `--queue-full block|drop`，`cov,` 行在 drop 下把策略丢弃记为预期结果。
 - 新增 `QueueFullPolicy::kDropOldest`：边队列满时**驱逐队首**（最旧、未被消费的那条）并立刻放入新消息，保最新帧而不施加背压。被驱逐的消息计入该边的 `EdgeSnapshot::discardedTotal`（不计模块 `droppedTotal`），`pushed == popped + size + discarded` 不变。有界边才触发。实现上 `SpscQueue` 为覆盖式写入增加了每槽 `seq`/`claim` 标签，消费端读取前 CAS 认领槽位，避免生产者推进 head 时撕裂正在拷贝的帧；该路径仅在策略为 kDropOldest 时启用，`kBlock` 热路径零改动。
@@ -42,23 +48,61 @@
 
 ### Changed
 
+- **breaking**：Remove the built-in `timestamp` field from `MessageMeta`. Message timestamps are application-specific
+  metadata and should be defined in user-provided data structures rather than imposed by the framework.
+  This avoids introducing unnecessary storage and maintenance overhead for every message, while keeping
+  the core message abstraction lightweight and flexible. A new example demonstrates how to attach
+  timestamps to custom data structures and propagate them through a pipeline.
 - **breaking**：框架里“汇合”这套概念统一改名为 join，与公开头文件注释和示例目录一致：
   `Worker::RunJoin()`、`Worker::HasJoinInputs()`、`ModuleSnapshot::joinExpiredTotal`、
   `Worker::AddJoinExpired()`、`Worker::m_joinTimeout`；旧名 `fusion*` 全部移除。
   配置键优先读 `joinTimeoutMs`，同时兼容旧拼写 `fusionTimeoutMs`（保留一个版本）。
 - 基准文档 §14.5 的池化对比改用 60 s 窗口重测：此前 5 s 窗口在 WSL2 上量到的是进程/虚拟机启动后的爬坡段，非池化吞吐被低估约 2 倍；同时把“跨平台 p0 数字至少用 60 s 窗口”写进测量协议。
 
+### Performance
+
+- Message 布局：`sourceName` 由 32 字节 `std::string` 改为 16 字节 `SourceName`，并删除内置
+  timestamp，`Message` 从 80 字节降到 56 字节（`78c1f81` 当时为 80→64，随后删除 timestamp
+  再降到 56），从必然跨两条 cache line 变为通常只占一条。`78c1f81` 的 A/B（WSL2 Ubuntu 20.04、
+  g++ 11 `-O3 -DNDEBUG`、`--cpus 8`、linear 6 模块、capacity 64、10 s + 1 s 预热、3 次取中位）
+  空链 3.59→4.03 M msg/s（+12%），compute 不变；该数字对应 80→64 阶段，56 字节没有单独 A/B。
+- 2.0 热路径收尾（`perf/round2`）：SPSC 队列在 2 的幂容量时用位掩码代替取模，自旋轮询拆分并降频，
+  自旋重试时延迟刷新 cached head；消息 id 改为每线程按 64 个一块领取；单输入边跳过候选扫描；
+  单订阅者广播跳过 `unordered_map` 遍历。公开 API 不变。空链吞吐 +4.8%（A/B 3/3 轮同向），
+  compute 的差值在 −0.8% ~ +3.2% 之间翻转，按噪声处理、不宣称提升；数据与口径见
+  `benchmarks/PERFORMANCE.zh-CN.md` §17。
+- 线程池空闲退避改为“4096 轮 PAUSE → 4096 轮 yield → 1 ms 停泊”，修复 MSVC 把
+  `sleep_for(10us/50us)` 向上取整成 `Sleep(1)` 并按系统 tick 醒来导致的 tick 级停顿
+  （实测 1.9 ms，默认分辨率下 15.4 ms）。MSVC 上 pool4 由 pool0 的 63–68% 回到 93.6%，
+  L16cap8 p4 提升 44%；机制与 API 对照见 `benchmarks/TIMERS.md`。
+
 ### Fixed
 
 - 启动前校验所有模块的旧 batch 配置和池化停止钩子限制，避免上游已开始工作后才拒绝下游；
   启动失败回滚先通知取消并唤醒队列，再等待线程退出，清理所有 actor 的线程池关联，允许修正配置后重试。
 - 修复 `SendTo()` 丢弃通知的目标边名引用：暂存输出清空后，`OnDropped()` 仍收到正确的 `to`。
+- 修复 `SpscQueue` 的热字段布局：消费者写的 `m_cachedTail` 原本与生产者写的 `m_tail`
+  同处一个 cache line，轻载/限速时空队列转换会让生产者的行反复失效。现在 `m_cachedTail`
+  归入 consumer 行，producer/consumer padding 按成员实际大小计算，并新增布局回归测试。
 - 恢复可选逐跳计时的关闭路径：`Process()` 和 `OnStop()` 不需要计时时不读取时钟。
-- 线程池的空闲退避把 `sleep_for(10us/50us)` 当成"等一会儿"，而 MSVC 会向上取整成
-  `Sleep(1)` 并按系统 tick 醒来（实测 1.9 ms；默认分辨率下 15.4 ms），池线程又没有唤醒源，
-  于是每次空闲都让这一级流水线停一个 tick：MSVC 上 pool4 只有 pool0 的 63–68%。
-  退避阶梯改为"4096 轮 PAUSE → 4096 轮 yield → 1 ms 停泊"，pool4/pool0 回到 93.6%，
-  L16cap8 p4 提升 44%。机制与 API 对照见 `benchmarks/TIMERS.md`。
+
+### Migration
+
+- `Module::ProcessBatch` → `Module::Process`：框架不再自动攒批；需要批次时把一批数据放进
+  payload（如 `Message<FrameBatch>`）。`maxBatchSize` / `batchTimeoutMs` 删除，保留会在
+  `Start()` 时失败。
+- `MessageMeta::timestamp` → 自定义 payload 字段；示例见
+  `examples/7-business-timestamp`。
+- `MessageMeta::sourceName`（`std::string`）→ `SourceName`；需要 string 成员操作时先取
+  `.str()` 或 `std::string(sourceName)`。
+- `nexusflow::Timer` / `time::NowMs` / `time::ElapsedMs` / `time::ElapsedMsF` →
+  `nexusflow::time::Timer::Elapsed<Duration>()` / `ElapsedCount<Duration>()`，单位别名用
+  `time::Ms`、`time::MsF` 等。
+- `fusionTimeoutMs` → `joinTimeoutMs`（旧拼写兼容一个版本）；对应统计字段为
+  `joinExpiredTotal`。
+- 2.0 开发期的 `QueueFullPolicy::kDrop` → `kDropCurrent`（旧名从未发布；默认仍为 `kBlock`）。
+- `PipelineContext::WithMaxOutputsPerInvocation()` → 无对应 API；一次 `Process` 至多一条
+  逻辑输出。
 
 ## [1.0.2] - 2026-11-23
 
@@ -151,7 +195,7 @@
   见 `benchmarks/PERFORMANCE.zh-CN.md` 第二部分 §7。
 - 三维以上（深度、扇出、容量、batch、payload）的完整矩阵与 soak 测试尚未进入 CI。
 
-[2.0.0]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.2...v2.0.0
+[2.0.0-preview.1]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.2...v2.0.0-preview.1
 [1.0.2]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/yangzeelong/Nexusflow/releases/tag/v1.0.0

@@ -3,6 +3,7 @@
 #include "nexusflow/ErrorCode.hpp"
 #include "nexusflow/Message.hpp"
 #include <nexusflow/Module.hpp>
+#include <nexusflow/ModuleFactory.hpp>
 
 class MockProcessModule : public nexusflow::Module {
 public:
@@ -16,3 +17,5 @@ protected:
 private:
     int m_count = 0;
 };
+
+NEXUSFLOW_REGISTER_MODULE(MockProcessModule);

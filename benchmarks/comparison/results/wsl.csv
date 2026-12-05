@@ -107,3 +107,17 @@ stat,nf-compute-default-r3,linux-gcc,framework,4,1,linear,6,0,5,64,none,0,0,1,37
 csv,nf-compute-pool4-r3,linux-gcc,framework,4,1,linear,6,0,64,none,0,0,60,1,13029424,217106,240.173,4.00195,971.358,948,1320,1704,18.455,3704.45,8,0,compute,500,block,0,0,5.35156,5.375,5.37891,64,1.58455,62997.2,4
 cov,nf-compute-pool4-r3,framework,6,0,64,1,65147120,65147120,0,0,13029424,13029424,78176544,0,0,0,0,0,1,1
 stat,nf-compute-pool4-r3,linux-gcc,framework,4,1,linear,6,0,5,64,none,0,0,1,217106,217106,217106,0,4.00195,4.00195,4.00195,948,1320,1704,18.4331,0
+# fastflow: measured 2026-11-30 (fastflow master 2026-11-30, header-only, g++-11, -O3 -DNDEBUG -std=c++17)
+# fastflow: queues explicitly bounded at 64 per direction; same window/pinning as the rest of the file
+cmp,fastflow,empty-r1,4,64,0,30.000,232346503,179.974,0.7746,1.00,34.00,54.00
+rss,4.6
+cmp,fastflow,empty-r2,4,64,0,30.000,231869277,179.973,0.7762,1.00,38.00,53.00
+rss,4.7
+cmp,fastflow,empty-r3,4,64,0,30.000,223376086,179.984,0.8057,1.00,41.00,58.00
+rss,4.7
+cmp,fastflow,compute-r1,4,64,500,60.000,23485337,359.933,15.3259,375.00,895.00,1086.00
+rss,4.8
+cmp,fastflow,compute-r2,4,64,500,60.000,22890178,359.957,15.7254,391.00,901.00,1136.00
+rss,4.9
+cmp,fastflow,compute-r3,4,64,500,60.001,22484328,359.939,16.0085,386.00,908.00,1157.00
+rss,4.8

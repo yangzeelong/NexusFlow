@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-// TODO 能否做不依赖Graph
+// TODO: can this avoid depending on Graph?
 // Forward declaration
 class Graph;
 namespace nexusflow {

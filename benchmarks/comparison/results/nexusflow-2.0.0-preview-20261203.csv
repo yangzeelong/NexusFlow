@@ -1,0 +1,18 @@
+﻿# NexusFlow v2.0.0-preview, Windows 11, MSVC 19.40 Release, commit e864eb3
+# machine: Intel i7-14700KF, first 8 logical CPUs via --cpus 8
+# empty: --topology linear --modules 6 --capacity 64 --duration 30 --repeat 3 --cpus 8 --workload none --observe full
+# compute: --topology linear --modules 6 --capacity 64 --duration 60 --repeat 3 --cpus 8 --workload compute --compute-iters 500 --observe full
+csv,nf2-preview-empty,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,30,1,114039057,3798853,178.594,5.94929,36.5463,35.25,78.5,89.5,0.8,7720.2,8,0,none,0,block,0,0,5.81641,5.97656,5.84375,64,0.3575,5352.23,0,block,-1,0
+cov,nf2-preview-empty,framework,6,0,64,1,570195285,570195285,0,0,114039057,114039057,684234342,0,0,0,0,0,0,1
+csv,nf2-preview-empty,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,30,2,106393387,3544874,178.578,5.94997,41.0016,38.25,83.5,90.5,0.8,5154.5,8,0,none,0,block,0,0,5.8125,5.96875,5.85156,64,0.267,5736.36,0,block,-1,0
+cov,nf2-preview-empty,framework,6,0,64,2,531966935,531966935,0,0,106393387,106393387,638360322,0,0,0,0,0,0,1
+csv,nf2-preview-empty,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,30,3,109774828,3656266,179.031,5.96299,34.1244,34.25,75.5,79.5,0.8,5454.8,8,0,none,0,block,0,0,5.85156,5.96875,5.85156,64,0.2949,5573.76,0,block,-1,0
+cov,nf2-preview-empty,framework,6,0,64,3,548874140,548874140,0,0,109774828,109774828,658648968,0,0,0,0,0,0,1
+stat,nf2-preview-empty,windows-msvc,framework,1,1,linear,6,0,5,64,none,0,0,3,3656266,3544874,3798853,6.94642,5.94997,5.94929,5.96299,35.25,78.5,89.5,1.6309,0
+csv,nf2-preview-compute,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,60,1,25371587,422703,356.469,5.93895,438.315,454,636,676,6.9,7110.1,8,0,compute,500,block,0,0,6.30469,6.45703,6.33984,64,2.1471,48017.2,0,block,-1,0
+cov,nf2-preview-compute,framework,6,0,64,1,126857935,126857935,0,0,25371587,25371587,152229522,0,0,0,0,0,2,1
+csv,nf2-preview-compute,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,60,2,25285644,421424,356.406,5.94006,441.837,450,644,700,6.9,8677.5,8,0,compute,500,block,0,0,6.32422,6.45703,6.33984,64,1.2753,48172,0,block,-1,0
+cov,nf2-preview-compute,framework,6,0,64,2,126428220,126428220,0,0,25285644,25285644,151713864,0,0,0,0,0,1,1
+csv,nf2-preview-compute,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,60,3,25392323,423178,356.984,5.94936,436.559,446,636,676,6.9,8463.6,8,0,compute,500,block,0,0,6.32812,6.46875,6.35156,64,0.4843,48047.4,0,block,-1,0
+cov,nf2-preview-compute,framework,6,0,64,3,126961615,126961615,0,0,25392323,25392323,152353938,0,0,0,0,0,0,1
+stat,nf2-preview-compute,windows-msvc,framework,1,1,linear,6,0,5,64,none,0,0,3,422703,421424,423178,0.414921,5.94006,5.93895,5.94936,450,636,676,14.0588,0

@@ -39,3 +39,13 @@ TEST(MessageMetaTest, CopiedMessageAddsTimingsWithoutTouchingTheOriginal) {
     ASSERT_EQ(copy.MetaData().GetModuleTimings().count("copy_stage"), 1u);
     EXPECT_DOUBLE_EQ(copy.MetaData().GetModuleTimings().at("copy_stage"), 3.0);
 }
+
+TEST(MessageMetaTest, SourceNameComparesWithStdStringInBothOrders) {
+    Message message = MakeMessage(1);
+    message.MetaData().sourceName = std::string("source");
+
+    EXPECT_FALSE(message.MetaData().sourceName != std::string("source"));
+    EXPECT_TRUE(message.MetaData().sourceName != std::string("other"));
+    EXPECT_FALSE(std::string("source") != message.MetaData().sourceName);
+    EXPECT_TRUE(std::string("other") != message.MetaData().sourceName);
+}

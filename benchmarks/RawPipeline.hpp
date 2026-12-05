@@ -165,8 +165,8 @@ struct RawMessageFactory {
  *     the framework builds one -- so the gap between the two flavours is the
  *     allocation, and the gap from there to the framework is its dispatch work.
  *
- * Neither flavour batches (one message per hand-off), so a like-for-like
- * comparison runs the framework with `--batch 1`.
+ * Neither flavour batches (one message per hand-off), which is also the 2.0
+ * framework contract: one message per Process() call.
  */
 template <typename Factory>
 class RawChain {

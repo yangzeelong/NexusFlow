@@ -115,6 +115,21 @@ bool Worker::IsRunning() const {
 }
 
 void Worker::IdleAfterEmptyOutput() {
+    const auto idleBudget = std::chrono::milliseconds(m_sourceIdleMs);
+    if (m_externalProducer) {
+        // Pipeline::Push() fills this source's output edges from the caller's
+        // thread. The worker must not touch those queues' producer side:
+        // waitForRoom() shares the adaptive spin budget and the producer-waiting
+        // flag with the real producer, so calling it here is a data race on the
+        // budget and can swallow a wake-up. Pace by the idle budget instead; the
+        // input wait inside Process() wakes this worker when work arrives.
+        if (idleBudget.count() > 0) {
+            std::this_thread::sleep_for(idleBudget);
+        } else {
+            std::this_thread::yield();
+        }
+        return;
+    }
     if (m_outputQueues.empty()) {
         // Nothing to watch: no edge of ours can be full, and the next invocation
         // is the only thing that can tell us otherwise. Come back immediately;
@@ -122,7 +137,6 @@ void Worker::IdleAfterEmptyOutput() {
         // definition, and Module::Process() is the place that decides its pace.
         return;
     }
-    const auto idleBudget = std::chrono::milliseconds(m_sourceIdleMs);
     ViewPtr<MessageQueue> fullEdge;
     for (const auto& queue : m_outputQueues) {
         // capacity() <= 0 means unbounded, and an unbounded edge is never full.
@@ -241,6 +255,14 @@ void Worker::WorkLoop() {
         const std::string moduleName = m_modulePtr->GetModuleName();
         // A source module never blocks on an input queue. When an invocation
         // produced no output, yield briefly instead of spinning a core at 100%.
+        //
+        // Both scratch messages live outside the loop: PullMessage() overwrites
+        // the input one and a source ignores the empty one, so constructing them
+        // per iteration would only zero 64 bytes that the next call replaces.
+        // The input scratch is cleared after every invocation so an idle stage
+        // does not pin the previous payload while it waits for the next message.
+        Message emptyMessage;
+        Message inputMessage;
 
         while (!m_stopFlag.load()) {
             // Queue plumbing sits outside the module calls; a stray exception here
@@ -248,7 +270,6 @@ void Worker::WorkLoop() {
             try {
                 if (isSourceModule) {
                     // Source Module Loop
-                    Message emptyMessage;
                     bool produced = false;
                     try {
                         OptionalScopeTimer processTimer(m_profileTimers, Profiler(), m_processTimer, 5000,
@@ -288,7 +309,6 @@ void Worker::WorkLoop() {
                 } else {
                     // Sink or Filter/Transformer Module Loop: one input message,
                     // one invocation. There is no framework batched call.
-                    Message inputMessage;
                     bool hasMessage = false;
                     {
                         OptionalScopeTimer waitTimer(m_profileTimers, Profiler(), m_waitTimer, 5000,
@@ -318,6 +338,10 @@ void Worker::WorkLoop() {
                     if (m_profileTimers) {
                         Profiler().EndAverage(m_processTimer);
                     }
+                    // A timed-out PullMessage() leaves the scratch untouched; clear
+                    // it now so the last payload is not retained until the next
+                    // message arrives.
+                    inputMessage = Message();
                 }
             } catch (const std::exception& e) {
                 LOG_ERROR("Worker for module '{}' caught an unexpected exception: {}", moduleName, e.what());
@@ -377,9 +401,8 @@ void Worker::RunJoin() {
     // Key: message id, value: map of source module name and message.
     // Keyed by the full 64-bit message id (this used to be int and truncated it).
     std::unordered_map<uint64_t, std::unordered_map<std::string, Message>> messageCache;
-    // First-seen time per message id, in steady-clock milliseconds. Message
-    // timestamps come from system_clock, so they cannot be compared against the
-    // steady-clock "now" used for the timeout (that comparison never fired).
+    // First-seen time per message id, in steady-clock milliseconds. Keep this
+    // clock separate from any application wall-clock value carried in the payload.
     std::unordered_map<uint64_t, uint64_t> cacheArrivalMs;
     const std::size_t expectedInputCount = m_inputQueueMap.size(); // Expected number of inputs.
 
@@ -526,7 +549,7 @@ void Worker::RunJoin() {
         for (auto& pair : messageCache) {
             LOG_TRACE("Message ID: {}", pair.first);
             for (auto& innerPair : pair.second) {
-                LOG_TRACE("Source module: {}, Timestamp: {}", innerPair.first, innerPair.second.GetMetaData().timstamp);
+                LOG_TRACE("Source module: {}", innerPair.first);
             }
         }
 #endif
@@ -723,6 +746,13 @@ bool Worker::TryPullMessage(Message& out) {
     const std::size_t n = m_inputQueuesFlat.size();
     if (n == 0) {
         return false;
+    }
+    // The overwhelmingly common case in a linear pipeline is exactly one input
+    // edge. Bypass the modulo scan: n==1 means cursor is always 0, so the scan
+    // was one redundant modulo, one branch, and an extra increment of cursor
+    // every single message.
+    if (n == 1) {
+        return m_inputQueuesFlat[0]->tryPop(out);
     }
     for (std::size_t i = 0; i < n; ++i) {
         const std::size_t index = (m_pullCursor + i) % n;

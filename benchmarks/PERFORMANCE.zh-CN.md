@@ -1,11 +1,14 @@
 # CPU 实测 —— 基准机（台式机）
 
-本文件是基准台式机（i7-14700KF）上的正式实测记录，分两部分：
+本文件是基准台式机（i7-14700KF）上的正式实测记录，分三部分：
 
-- **第一部分：跨框架横评**（NexusFlow / raw / TBB ×2 / Taskflow / ai-pipe），2026-11-26；
-  另加 2026-11-29 的补充：在同一组用例上分别用 NexusFlow 的两种队列满模式
-  （不丢数据的 `block` / 实时的 `drop-oldest`）各测一遍；
-- **第二部分：NexusFlow 自身的参数扫描**（深度、容量、batch、载荷、扇出/融合、外部注入、线程池、`--queue-full`、计时归因），2026-11-18 起。
+- **第一部分：跨框架横评**（NexusFlow / raw / TBB ×2 / Taskflow / FastFlow），2026-11-26
+  （FastFlow 行 2026-11-30 补测，仅 WSL2）；
+  另加 2026-12-04 同场复测（整套矩阵在同一时段重跑）与 2026-11-29 的补充：在同一组用例上
+  分别用 NexusFlow 的两种队列满模式（不丢数据的 `block` / 实时的 `drop-oldest`）各测一遍；
+- **第二部分：NexusFlow 自身的参数扫描**（深度、容量、batch（2.0 前历史口径）、载荷、扇出/融合、外部注入、线程池、`--queue-full`、计时归因、perf/round2 的 A/B），2026-11-18 起；
+- **第三部分：Message 时间戳 A/B**（2026-12-03）：对比内置每消息时间戳与 `MessageMeta`
+  移除时间戳，同机同编译器测量。
 
 中文版；英文版见 [`PERFORMANCE.md`](PERFORMANCE.md)。第一部分的成本归因与代码级分析见英文技术附录
 [`COMPARISON.md`](COMPARISON.md)，本文件不重复维护。
@@ -22,7 +25,7 @@ GPU benchmark 是另一份计划：[`gpu/README.md`](gpu/README.md)。
 | NexusFlow | https://github.com/yangzeelong/Nexusflow | `2f2d021` + passive-source 修复 `2593711`（本地，未提交） |
 | oneTBB | https://github.com/uxlfoundation/oneTBB | tag `v2021.13.0` |
 | Taskflow | https://github.com/taskflow/taskflow | `9d9cea0`（2026-10-14），header-only，C++20 |
-| ai-pipe | https://github.com/yangzeelong/ai-pipe | `c33edf1`（2026-02-12），静态库 |
+| FastFlow | https://github.com/fastflow/fastflow | master `2026-11-30`，header-only；仅 WSL2（MSVC 的 pthread shim 缺 `pthread_cond_timedwait`） |
 
 ### 测试机（基准台式机）
 
@@ -47,8 +50,7 @@ GPU benchmark 是另一份计划：[`gpu/README.md`](gpu/README.md)。
 | NexusFlow（WSL2） | g++-11 11.4.0，CMake `Release` | `-O3 -DNDEBUG` |
 | raw / TBB / Taskflow（Windows） | MSVC 14.40 | `/O2 /DNDEBUG /std:c++20` |
 | raw / TBB / Taskflow（WSL2） | g++-11 11.4.0 | `-O3 -DNDEBUG -std=c++17`（Taskflow `-std:c++20`） |
-| ai-pipe（Windows） | MSVC 14.40，静态 `ai_pipe.lib` | `/O2 /Ob2 /DNDEBUG /std:c++20`，`/MD` |
-| ai-pipe（WSL2） | g++-11 11.4.0，静态 `libai_pipe.a` | `-O3 -DNDEBUG -std=c++20` |
+| FastFlow（WSL2） | g++-11 11.4.0，header-only | `-O3 -DNDEBUG -std=c++17` |
 
 两侧都按各自平台 CMake `Release` 给 NexusFlow 用的那套 flags 编译。MSVC 没有
 `-O3`，`/O2` 就是它的“最大化速度”开关。
@@ -62,22 +64,22 @@ GPU benchmark 是另一份计划：[`gpu/README.md`](gpu/README.md)。
 | empty | 6（source + 4 stage + sink） | 5 | 无（`--iters 0`） | 30 s × 3 次 |
 | compute | 6（source + 4 stage + sink） | 5 | 每帧 500 次 `sin(x)*cos(x)` | 60 s × 3 次 |
 
-公共参数：每条边容量 64（`--capacity 64`），4 个 worker，绑定 8 个逻辑 CPU；对比
+公共参数：每条边容量 64（`--capacity 64`），4 个并发的 stage worker（各实现实际用的线程数见下表），绑定 8 个逻辑 CPU；对比
 程序丢弃 1 s warm-up，NexusFlow 丢弃一整次重复；只统计窗口内到达 sink 的帧，排水
 不计；结束时采 RSS。`cycles/帧` = CPU 秒 × 3.4176 GHz。NexusFlow 的边也支持无界队列
 （capacity ≤ 0 时回落到 `ConcurrentQueue`），横评统一用 64 是为了让 NexusFlow、
-TBB `parallel_pipeline`、ai-pipe 和 raw 的环深度一致；Part II §4 已证明容量 ≥4 后
+TBB `parallel_pipeline`、FastFlow 显式设定的队列和 raw 的环深度一致；Part II §4 已证明容量 ≥4 后
 吞吐就平了，这个上限不产生可测成本。
 
 | 实现 | 线程 / worker | 细节 |
 | --- | --- | --- |
-| raw | 6（producer + 4 stage + sink） | 每条边一个有界 SPSC 环（64），满/空时 `yield` |
-| Taskflow | 4 worker，5 条 serial pipe | token 留在本行，级间无队列 |
-| TBB `parallel_pipeline` | 4 个 arena 线程 | `max_live_tokens` = capacity（64），`global_control` 限制 arena |
-| TBB `flow::graph` | 4（arena） | 4 个 `function_node<Frame, Frame, serial>`，节点缓冲无界 |
-| NexusFlow（默认） | 6 个模块线程 | 活跃 source 模块 + 4 stage + sink，每模块一线程，每条边 capacity 64，batch 4 |
+| raw | 6（producer + 4 stage + sink） | 每条边一个有界 SPSC 环（64），满/空时 `yield`；`--workers` 被忽略，因为这个基线就是“每级一条线程” |
+| Taskflow | 4（`tf::Executor executor(4)`） | `tf::Pipeline` 4 行、6 条 serial pipe（造帧 + 4 级 + sink）；token 留在本行，级间无队列，所以 `--capacity` 不生效 |
+| TBB `parallel_pipeline` | 4 个 arena 槽（`global_control::max_allowed_parallelism(4)`） | 6 个 `serial_in_order` filter（source + 4 级 + sink）；`max_live_tokens` = capacity（64） |
+| TBB `flow::graph` | 4 个 arena 槽 | 1 个 `input_node` source + 4 个 serial `function_node` stage + 1 个 serial sink 节点；TBB 节点缓冲无界，64 帧的上限是 source 里的在飞计数 |
+| NexusFlow（默认） | 6 个模块线程 | 活跃 source 模块 + 4 stage + sink，每模块一线程，每条边 capacity 64；`--workers` 不是 NexusFlow 的参数 |
 | NexusFlow（pool 4） | 4 个池槽 | 同图，`--pool-size 4`（source 也在池里） |
-| ai-pipe | 4 worker | `EngineConfig::stream(4, 64)`，统计开、同步协调关、满则丢最旧 |
+| FastFlow（WSL2） | 6 个节点线程 | 每级一个 `ff_node_t`（source + 4 级 + sink），`--workers` 被忽略；队列默认无界，程序自己调 `setXNode{Input,Output}QueueLength(64, true)` |
 
 ### 结果 —— empty（只算框架成本）
 
@@ -98,8 +100,7 @@ TBB `parallel_pipeline`、ai-pipe 和 raw 的环深度一致；Part II §4 已�
 | NexusFlow（默认） | WSL2 | 3.459 | 103.8 | 0.29 | 1.66 | 5.75 | 5,662 | 32/78/161 | 0 | 155 | 4.7 |
 | NexusFlow（pool 4） | Windows | 2.368 | 71.1 | 0.42 | 1.67 | 3.95 | 5,724 | 76/106/131 | 0 | 8 | 5.3 |
 | NexusFlow（pool 4） | WSL2 | 2.962 | 88.9 | 0.34 | 1.35 | 4.00 | 4,616 | 66/80/118 | 0 | 16 | 4.7 |
-| ai-pipe | Windows | 0.055 | 1.6 | 18.27 | 85.52 | 4.69 | 292,285 | 1,639/2,172/2,388 | 6,116,669 | 0 | 7.3 |
-| ai-pipe | WSL2 | 0.342 | 10.2 | 2.93 | 11.65 | 4.00 | 39,803 | 339/483/566 | 1,203,976 | 0 | 4.9 |
+| FastFlow | WSL2 | 7.729 | 231.9 | 0.13 | 0.78 | 6.00 | 2,653 | 1/38/54 | 0 | 0 | 4.7 |
 
 ### 结果 —— compute（每级 500 次迭代）
 
@@ -117,13 +118,114 @@ TBB `parallel_pipeline`、ai-pipe 和 raw 的环深度一致；Part II §4 已�
 | NexusFlow（默认） | WSL2 | 0.403 | 24.2 | 2.48 | 14.69 | 5.91 | 50,194 | 470/716/1,020 | 0 | 96 | 5.5 |
 | NexusFlow（pool 4） | Windows | 0.282 | 16.9 | 3.55 | 13.96 | 3.93 | 47,696 | 684/1,020/1,176 | 0 | 0 | 5.8 |
 | NexusFlow（pool 4） | WSL2 | 0.221 | 13.2 | 4.53 | 18.14 | 4.00 | 61,997 | 948/1,096/1,576 | 0 | 0 | 5.4 |
-| ai-pipe | Windows | 0.054 | 3.3 | 18.42 | 88.80 | 4.78 | 303,482 | 1,319/1,761/1,940 | 17,482,136 | 0 | 7.2 |
-| ai-pipe | WSL2 | 0.105 | 6.3 | 9.52 | 45.71 | 4.81 | 156,214 | 720/918/1,050 | 29,675,773 | 0 | 5.0 |
+| FastFlow | WSL2 | 0.382 | 22.9 | 2.62 | 15.73 | 6.00 | 53,744 | 386/901/1,136 | 0 | 0 | 4.8 |
+
+### 结果 —— 同场复测（2026-12-04）
+
+上面的 2026-11-26 表是历史排名。为了不带跨时段漂移地把未发布的 2.0.0 构建（`b5a87da`）
+和其他实现放在一起比，2026-12-04 在同一时段把整套矩阵重跑了一遍：所有实现、两个用例，
+分别在 WSL2 绑 8 / 16 个逻辑 CPU 与 Windows 绑 16 个逻辑 CPU 下测。2026-11-26 的构建
+（`2f2d021` 加 passive-source 修复 `2593711`）也在同一场重新编译并复测，所以下面的
+“2026-11-26”行是那个构建今天的数字，不是从上面表里抄下来的。
+
+协议不变：6 模块 / 5 条边、capacity 64、丢弃一次完整预热、3 次取中位；空链 30 s、
+计算链 60 s；NexusFlow 用 `--observe full`。WSL2 是 Ubuntu 20.04 + g++ 11.4
+（2026-11-26 表是 Kali），Windows 是 MSVC 19.40。行只在下面对应的块内可比，不与
+2026-11-26 表做跨块对比。
+
+2026-12-05：对比程序的 CPU 采样点修正为测量窗口结束（原实现把停机 drain 计入 CPU），
+因此 raw 与 TBB parallel_pipeline 两行已重跑；其余行沿用 2026-12-04。
+
+**WSL2，8 个逻辑 CPU**
+
+| 实现 | 用例 | 吞吐（M frames/s） | delivered（M frames） | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| raw | 空链 | 11.032 [9.817 .. 12.296] | 331.0 | 0.091 | 0.54 | 6.00 | 1,859 | 26/30/40 |
+| Taskflow | 空链 | 4.576 [4.497 .. 4.579] | 137.3 | 0.219 | 0.87 | 3.99 | 2,975 | 0/1/1 |
+| TBB parallel_pipeline | 空链 | 3.146 [3.116 .. 3.183] | 94.4 | 0.318 | 1.27 | 4.00 | 4,346 | 0/24/30 |
+| TBB flow::graph | 空链 | 1.198 [1.140 .. 1.200] | 35.9 | 0.835 | 2.51 | 3.00 | 8,562 | 1/55/63 |
+| NexusFlow 2.0.0 | 空链 | 5.006 [4.563 .. 5.026] | 150.2 | 0.200 | 1.20 | 6.00 | 4,095 | 6.03/50.25/66.5 |
+| NexusFlow 2026-11-26 | 空链 | 3.883 [3.854 .. 3.885] | 116.5 | 0.258 | 1.51 | 5.84 | 5,144 | 3.02/46.25/107.5 |
+| raw | 计算链 | 0.454 [0.451 .. 0.454] | 27.2 | 2.203 | 13.22 | 6.00 | 45,169 | 345/536/845 |
+| Taskflow | 计算链 | 0.346 [0.346 .. 0.346] | 20.7 | 2.894 | 11.46 | 3.96 | 39,155 | 11/12/22 |
+| TBB parallel_pipeline | 计算链 | 0.334 [0.334 .. 0.335] | 20.1 | 2.990 | 11.96 | 4.00 | 40,879 | 199/226/272 |
+| TBB flow::graph | 计算链 | 0.220 [0.219 .. 0.220] | 13.2 | 4.555 | 13.67 | 3.00 | 46,715 | 284/334/388 |
+| NexusFlow 2.0.0 | 计算链 | 0.417 [0.415 .. 0.417] | 25.0 | 2.399 | 14.40 | 6.00 | 49,198 | 434/628/956 |
+| NexusFlow 2026-11-26 | 计算链 | 0.431 [0.430 .. 0.431] | 25.9 | 2.320 | 13.80 | 5.95 | 47,160 | 510/620/796 |
+
+**WSL2，16 个逻辑 CPU**
+
+| 实现 | 用例 | 吞吐（M frames/s） | delivered（M frames） | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| raw | 空链 | 11.503 [11.064 .. 11.806] | 345.1 | 0.087 | 0.52 | 6.00 | 1,783 | 25/29/38 |
+| Taskflow | 空链 | 4.580 [4.536 .. 4.697] | 137.4 | 0.218 | 0.87 | 3.99 | 2,974 | 0/1/1 |
+| TBB parallel_pipeline | 空链 | 3.150 [3.034 .. 3.190] | 94.5 | 0.317 | 1.27 | 4.00 | 4,341 | 0/24/29 |
+| TBB flow::graph | 空链 | 1.155 [1.142 .. 1.182] | 34.7 | 0.866 | 2.60 | 3.00 | 8,877 | 2/59/67 |
+| NexusFlow 2.0.0 | 空链 | 4.909 [4.879 .. 5.029] | 147.3 | 0.204 | 1.22 | 6.00 | 4,176 | 1.01/44.25/66.5 |
+| NexusFlow 2026-11-26 | 空链 | 3.872 [3.795 .. 3.883] | 116.2 | 0.258 | 1.51 | 5.84 | 5,144 | 3.02/47.25/109.5 |
+| raw | 计算链 | 0.450 [0.443 .. 0.454] | 27.0 | 2.223 | 13.34 | 6.00 | 45,599 | 345/539/904 |
+| Taskflow | 计算链 | 0.347 [0.346 .. 0.348] | 20.8 | 2.881 | 11.42 | 3.97 | 39,038 | 10/12/21 |
+| TBB parallel_pipeline | 计算链 | 0.335 [0.334 .. 0.337] | 20.1 | 2.981 | 11.93 | 4.00 | 40,757 | 198/226/272 |
+| TBB flow::graph | 计算链 | 0.219 [0.219 .. 0.220] | 13.2 | 4.558 | 13.68 | 3.00 | 46,740 | 283/335/390 |
+| NexusFlow 2.0.0 | 计算链 | 0.392 [0.391 .. 0.393] | 23.5 | 2.550 | 15.30 | 6.00 | 52,296 | 478/604/948 |
+| NexusFlow 2026-11-26 | 计算链 | 0.429 [0.425 .. 0.429] | 25.7 | 2.333 | 13.86 | 5.94 | 47,381 | 510/628/796 |
+
+**Windows，16 个逻辑 CPU**
+
+| 实现 | 用例 | 吞吐（M frames/s） | delivered（M frames） | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| raw | 空链 | 11.216 [10.690 .. 11.231] | 336.5 | 0.089 | 0.53 | 5.87 | 1,799 | 19/34/37 |
+| Taskflow | 空链 | 3.658 [3.540 .. 3.702] | 109.7 | 0.273 | 1.08 | 3.95 | 3,699 | 0/1/1 |
+| TBB parallel_pipeline | 空链 | 2.293 [2.246 .. 2.307] | 68.8 | 0.436 | 1.73 | 3.97 | 5,906 | 0/32/35 |
+| TBB flow::graph | 空链 | 1.162 [1.143 .. 1.162] | 34.9 | 0.860 | 2.56 | 2.97 | 8,740 | 1/54/60 |
+| NexusFlow 2.0.0 | 空链 | 4.278 [4.268 .. 4.442] | 128.3 | 0.234 | 1.39 | 5.97 | 4,758 | 42.25/74.5/87.5 |
+| NexusFlow 2026-11-26 | 空链 | 3.567 [3.426 .. 3.584] | 107.0 | 0.280 | 1.66 | 5.93 | 5,664 | 4.03/78.5/86.5 |
+| raw | 计算链 | 0.826 [0.823 .. 0.828] | 49.6 | 1.211 | 7.16 | 5.91 | 24,469 | 216/309/335 |
+| Taskflow | 计算链 | 0.581 [0.578 .. 0.582] | 34.8 | 1.722 | 6.81 | 3.95 | 23,278 | 6/9/11 |
+| TBB parallel_pipeline | 计算链 | 0.479 [0.478 .. 0.480] | 28.7 | 2.089 | 8.30 | 3.97 | 28,352 | 135/150/179 |
+| TBB flow::graph | 计算链 | 0.353 [0.349 .. 0.356] | 21.2 | 2.834 | 8.43 | 2.97 | 28,818 | 173/226/301 |
+| NexusFlow 2.0.0 | 计算链 | 0.640 [0.633 .. 0.640] | 38.4 | 1.562 | 9.32 | 5.96 | 31,838 | 350/532/764 |
+| NexusFlow 2026-11-26 | 计算链 | 0.614 [0.607 .. 0.616] | 36.8 | 1.630 | 9.68 | 5.95 | 33,081 | 374/516/668 |
+
+NexusFlow 行的 `delivered` 是吞吐 × 窗口（该基准报的是速率）；对比程序的 `delivered`
+是三次运行的中位帧数。
+
+**2026-11-26 构建 vs 2.0.0（`b5a87da`），同场**
+
+| 平台 | 用例 | 2026-11-26（M frames/s） | 2.0.0（M frames/s） | 变化 |
+| --- | --- | ---: | ---: | ---: |
+| WSL2，8 CPU | 空链 | 3.883 | 5.006 | +28.9% |
+| WSL2，8 CPU | 计算链 | 0.431 | 0.417 | -3.2% |
+| WSL2，16 CPU | 空链 | 3.872 | 4.909 | +26.8% |
+| WSL2，16 CPU | 计算链 | 0.429 | 0.392 | -8.6% |
+| Windows，16 CPU | 空链 | 3.567 | 4.278 | +19.9% |
+| Windows，16 CPU | 计算链 | 0.614 | 0.640 | +4.2% |
+
+空链的提升在三个平台一致（+19.9% 到 +28.9%），并且每帧 CPU 更低（Windows 1.66 → 1.39 µs，
+WSL2 1.51 → 1.20 µs）。计算链在 Windows 上持平（+4.2%），在 WSL2 上低 3–9%；它是唯一
+2.0.0 没有领先的用例。
+
+Windows 的 `--cpus 8` 块也跑了，但空链塌成 0.45 M frames/s、波动 23.6%，而同一个
+2026-11-26 二进制在 WSL2 绑 8 CPU 下是 3.883 M、波动 0.78%；该块是 Windows 平台
+伪影，未纳入。
+
+**Compute 的 Message 布局对照。** 为确认 2.0 的消息布局是否解释 WSL2 的 compute 差值，
+用三个构建重跑了同一个 compute 用例：A 当前 56 B / `alignof` 8；B
+`Message alignas(64)` + aligned new；E 56 B、`SpscQueue` 槽位 64 对齐 + aligned new。
+WSL2 绑 8 CPU、10 s、`--repeat 3`：A 0.405、B 0.411（+1.4%）、E 0.415（+2.4%）
+M frames/s。布局与对齐因此不解释 −3.2% / −8.6%；WSL2 的 compute 回退仍未归因，需要
+profile。
+
+原始行：[`comparison/results/part1-20261204-wsl-cpus8.csv`](comparison/results/part1-20261204-wsl-cpus8.csv)、
+[`comparison/results/part1-20261204-wsl-cpus16.csv`](comparison/results/part1-20261204-wsl-cpus16.csv) 与
+[`comparison/results/part1-20261204-windows-cpus16.csv`](comparison/results/part1-20261204-windows-cpus16.csv)。
+`COMPARISON.md` 未重跑，保持不变。
 
 ### 结果 —— NexusFlow 的两种队列满模式（2026-11-29）
 
 上面的 NexusFlow 行是默认 `block` 策略：一条都不丢。同一个框架还有 `drop-oldest`，所以在当前 HEAD
-上用两种策略重跑了这两个用例——同样的 6 模块 / 5 条边、capacity 64、batch 4、8 个固定 CPU，
+上用两种策略重跑了这两个用例——同样的 6 模块 / 5 条边、capacity 64、batch 4（2.0 前的消息
+契约）、8 个固定 CPU，
 一次完整预热丢弃 + 3 次取中位，empty 30 s、compute 60 s。其余实现没有改动，沿用 2026-11-26 的行。
 
 | 用例 | 平台 | 策略 | 吞吐（M 帧/秒） | 交付（M 帧） | µs/帧 | µs CPU/帧 | 核 | cycles/帧 | p50/p95/p99 µs | 丢弃占比 | RSS MiB |
@@ -175,16 +277,17 @@ build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --
 * empty 档的“µs CPU/帧”包含等待策略：raw 在循环里 `yield`，NexusFlow 先自旋后
   park，TBB 阻塞。compute 档线程基本饱和，它是真实工作量。
 * `dropped (running)` 是运行期丢帧（harness 的 `midDropped`）：24 次 NF 运行全为 0；
-  四个阻塞型对比程序按定义也是 0。`droppedAtStop` 是窗口结束调 `Stop()` 时还在流水线
+  其余对比程序按定义也是 0。`droppedAtStop` 是窗口结束调 `Stop()` 时还在流水线
   里、没到 sink 的帧（停机残留，三次合计 0–155 帧），不是稳态丢帧。上面模式表里的
   `drop-oldest` 行是另一种策略：丢失记在边的 `discardedTotal` 上，不是模块丢帧，所以那张表
   给的是 `丢弃占比`。
-* ai-pipe 按设计丢帧（满则丢最旧），全部计入 `dropped (running)`：empty 档 WSL2 丢
-  4%、Windows 丢 54%，满载时两侧都在 60% 左右。吞吐仍只计到 sink 的帧。
-* ai-pipe 在 Windows 比 WSL2 慢 6.2×；厂商自带的 `ai_pipe_match.exe` 在同一台机器
-  复现了该差距，所以这是库在该平台的表现，不是探针问题。
-* 运行间波动：raw 单程序三次 Windows 为 11.09–12.00 M fps，三次 WSL2 为
-  9.72–11.81 M。只在同一会话内比较行。
+* FastFlow 只在 WSL2 测：它的 MSVC 端（`pthread_minport_windows.h`）没有
+  `pthread_cond_timedwait`，`build_win.bat` 不构建它。它的队列默认无界
+  （`ff/config.hpp` 只有定义了 `FF_BOUNDED_BUFFER` 才置 `FF_FIXED_SIZE`）；用默认
+  配置时该程序在 2 s 窗口内涨到 1.8 GB 常驻、p50 100 ms，所以表里这一行是显式把两个
+  方向都限到 64 的版本。
+* 运行间波动：raw 单程序三次 Windows 为 10.69–11.23 M fps，WSL2 绑 8 CPU 为
+  9.82–12.30 M。只在同一会话内比较行。
 * Windows 的 compute 表有一部分是 codegen 差异：MSVC 内联了 Taskflow 的 lambda
   （7.97 µs CPU/帧），但没有内联 NexusFlow 的 `RunCompute`（14.28 µs）；WSL2 上
   同一对是 12.14 vs 14.69 µs。
@@ -197,8 +300,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 16
 
 # 对比程序
-benchmarks/comparison/build_win.bat          # Windows：cmp_raw、cmp_tbb、cmp_tbbpipe、cmp_tf、cmp_ai
-benchmarks/comparison/build_wsl.sh           # WSL2：/root/cmp_*
+benchmarks/comparison/build_win.bat          # Windows：cmp_raw、cmp_tbb、cmp_tbbpipe、cmp_tf
+benchmarks/comparison/build_wsl.sh           # WSL2：/root/cmp_*（多一个 cmp_ff）
 
 # 各跑一格
 build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 \
@@ -208,10 +311,8 @@ benchmarks/comparison/cmp_raw.exe --workers 4 --capacity 64 --cpus 8 \
 ```
 
 逐次 CSV：`comparison/results/windows.csv`、`comparison/results/wsl.csv`
-（头部记录本次会话条件；`cmp,`/`csv,` 是测量行，`rss,` 是常驻内存，`drop,` 只有
-ai-pipe 会输出）。
-
----
+（头部记录本次会话条件；`cmp,`/`csv,` 是测量行，`rss,` 是常驻内存，本部分所有程序
+都阻塞而不丢弃）。
 
 ## 第二部分：NexusFlow 自身参数扫描（同一台基准机）
 
@@ -237,13 +338,45 @@ ai-pipe 会输出）。
 
 本部分覆盖 **116 个 stat 档 / 489 条覆盖率断言**（`cov,` 行全部 ok，没有任何一次运行中出现丢弃）。
 
-三个同构基线（`--baseline`，都不分批，所以框架侧用 `--batch 1` 对照）：
+三个同构基线（`--baseline`，都不分批，与 2.0 的框架侧同口径）：
 
 | 口径 | 消息长什么样 | 用途 |
 | --- | --- | --- |
 | `raw` | 普通结构体，**不分配** | 任何框架成本的下界 |
 | `raw-alloc` | 每消息 `make_shared` 一个 payload 包装 | 扣掉「分配」这一项 |
 | `raw-message` | 直接用框架的 `nexusflow::Message` | 扣掉「Message 自身」这一项 |
+
+#### 0.0 2.0 单消息基线（2026-11-30，commit `8b0e115`，PR #47）
+
+2.0 删除了框架攒批，`--batch` 参数也已从 harness 删除（下表的数据是在它还只在 1 时跑的）。下表用与 §1 相同的口径重跑（linear、cap 8、空载荷、
+5 s × 3、`--observe full`、不绑核），用于确认去掉攒批后的基线：
+
+| 模块数 | 吞吐 (M msg/s) | CPU/消息 (µs) | 比上一档多花 (µs) | spread |
+| --- | --- | --- | --- | --- |
+| 2 | 2.766 | 0.719 | — | 3.3% |
+| 3 | 2.808 | 1.054 | +0.335 | 8.7% |
+| 4 | 2.606 | 1.511 | +0.457 | 6.9% |
+| 5 | 2.627 | 1.879 | +0.368 | 2.4% |
+| 6 | 2.585 | 2.256 | +0.377 | 3.1% |
+| 8 | 2.409 | 3.265 | +0.505/模块 | 1.8% |
+| 10 | 2.280 | 4.184 | +0.459/模块 | 3.0% |
+| 12 | 2.215 | 5.272 | +0.544/模块 | 4.8% |
+| 16 | 2.197 | 5.923 | +0.163/模块 | 1.7% |
+
+与 §1 的 1.0 batch1 同口径对比：3 模块 2.05 → 2.81 M msg/s（+37%），16 模块 1.76 → 2.20 M
+（+25%），16 模块 CPU/消息 8.755 → 5.923 µs（−32%）。拐点仍在 16 附近（16 模块 2.20 M，
+未跨到 18），与 §1 的结论一致。
+
+外部注入（`--topology inject`，cap 8，5 s × 3）：
+
+| 配置 | 吞吐 (M msg/s) | CPU/消息 (µs) | spread |
+| --- | --- | --- | --- |
+| inject 3, block | 2.984 | 0.993 | 2.3% |
+| inject 3, try | 2.934 | 1.003 | 2.0% |
+| inject 6, block | 2.465 | 2.343 | 5.6% |
+| inject 6, try | 2.540 | 2.321 | 5.1% |
+
+所有 `cov,` 行 `ok=1`，跑动中无丢弃/失败。历史 batch4 列只属于 1.0，不能与本节混读。
 
 #### 0.1 术语速查（先看这个再看表）
 
@@ -255,7 +388,7 @@ ai-pipe 会输出）。
 | **分配** | 每产生一条消息的那一次堆分配。算 `raw-alloc − raw`，按**每消息**计，与模块数无关。 |
 | **Message** | 消息被复制一次的开销（shared_ptr + 元数据）。算 `raw-message − raw-alloc`，按**每多一个模块**计。 |
 | **调度** | 框架把消息从上游搬到下游那一圈的额外开销。算 `框架 − raw-message`，按**每多一个模块**计。 |
-| **batch** | 一个 worker 一次取几条消息再处理（`maxBatchSize`，默认 4）。`batch1` = 一次一条，和裸基线同口径。 |
+| **batch** | 历史口径：1.0 允许一个 worker 一次取几条消息再处理（`maxBatchSize`，默认 4）。2.0 起一次 `Process()` 只处理一条消息，`--batch` 参数已删除；下文的 `batch4` 列是 2.0 之前的记录。 |
 | **高精度定时器** | delay 负载在 Windows 上用 `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`，不用 `sleep_for`；后者在长跑里会被合并到 15.6 ms tick（§8 末）。 |
 
 ### 1. 线性深度阶梯（CPU，µs/消息，中位数）
@@ -389,6 +522,9 @@ ai-pipe 会输出）。
 
 ### 5. 批大小（linear 3 模块，capacity 8）
 
+> 2.0 起该维度不存在：一次 `Process()` 只处理一条消息，`--batch` 参数也已删除。下表是 1.0 的历史
+> 记录，不能与 §0.0 的 2.0 结果混读。
+
 | batch | 吞吐 (msg/s) | CPU/消息 (µs) | 比上一档多花 (µs) | p50 (µs) | p99 (µs) | 稳定 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 2,571,834 | 1.153 | — | 3.016 | 7.031 | ok |
@@ -516,8 +652,13 @@ delay 档的「比上一档多花」会出现负数：等待本身不烧 CPU，C
 
 ### 12. 复现
 
+命令按版本分成两组。第一组是 1.x 的原始命令集，包含 2.0 已删除的 `--batch`；
+在当前构建上这些命令会失败，只用于复现上方的历史表。第二组是当前 2.0+ 的等价命令。
+
+**1.x 历史命令（`--batch` 已不存在）：**
+
 ```powershell
-# 深度（框架 batch1，与裸基线同口径；18/20/24 建议 --repeat 5 复测）
+# 深度（1.x 框架 batch1，与裸基线同口径）
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 16 --capacity 8 --duration 5 --repeat 3 --batch 1
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 18 --capacity 8 --duration 5 --repeat 5 --batch 1
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 40 --capacity 8 --duration 5 --repeat 3 --batch 1
@@ -541,9 +682,39 @@ delay 档的「比上一档多花」会出现负数：等待本身不烧 CPU，C
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --batch 1 --workload compute --compute-iters 2000
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --batch 1 --workload delay --delay-us 2000
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology inject --modules 3 --capacity 8 --duration 5 --repeat 3 --push-mode block
-
-# 取数：grep "^stat," 拼阶梯；grep "^cov," 查覆盖率；grep "^csv," 看单次样本
 ```
+
+**2.0+ 当前命令（框架攒批已删除）：**
+
+```powershell
+# 深度
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 16 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 18 --capacity 8 --duration 5 --repeat 5
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 40 --capacity 8 --duration 5 --repeat 3
+
+# 三种裸基线
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw-alloc
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw-message
+
+# 容量 / 载荷 / 观测
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 16 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --payload 1080p-rgb --payload-fresh --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 8 --duration 5 --repeat 3 --observe none
+
+# 扇出 / join
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology diamond --branches 8 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology diamond --branches 4 --capacity 8 --duration 5 --repeat 3 --sync-inputs
+
+# 负载 / 注入
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --workload compute --compute-iters 2000
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --workload delay --delay-us 2000
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology inject --modules 3 --capacity 8 --duration 5 --repeat 3 --push-mode block
+```
+
+取数：`grep "^stat,"` 拼阶梯；`grep "^cov,"` 查覆盖率；`grep "^csv,"` 看单次样本。
 
 ### 13. 工作区
 
@@ -813,13 +984,13 @@ build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 16 -
 
 #### 15.1 它做什么
 
-`--queue-full drop` 打开 `QueueFullPolicy::kDrop`：模块在广播前先看所有输出队列，
+`--queue-full drop` 打开 `QueueFullPolicy::kDropCurrent`：模块在广播前先看所有输出队列，
 **只要有一条满了就整条消息丢掉**并计数（计入 `ModuleSnapshot::droppedTotal`），而不是阻塞在
 `queue->push()` 上。默认 `block` 保持历史行为：阻塞，慢下游给上游施加背压。
 
 丢弃点不在队列里，而在模块的发送路径：`Dispatcher::Broadcast` 先读 `queue->capacity()/getSize()`，
-发现满就 `return`，消息**根本没有入队**。队列中已有的消息不会被驱逐（这是与 ai-pipe 的
-DropHead/DropTail 的本质区别：那边是队列内部 evict，这里是入队前拒收）。`drop-oldest`
+发现满就 `return`，消息**根本没有入队**。队列中已有的消息不会被驱逐（DropHead/DropTail 式
+的策略是队列内部 evict，这里是入队前拒收）。`drop-oldest`
 （§15.4）是它的反面：发送路径不阻塞，改为驱逐队首。
 
 全有或全无是刻意的：如果一条消息只进了部分输出队列，join 组就永远等不到另一半，下游会挂到
@@ -861,7 +1032,7 @@ DropHead/DropTail 的本质区别：那边是队列内部 evict，这里是入�
 不施加配额，发送路径就是“push，满了就覆盖最旧的一条”。
 
 容量 64 的均衡链根本填不满边，所以策略必须在**过载**形状上测：`linear`，6 模块 / 5 条边，
-capacity 64，batch 1，8 个固定 CPU，stage 1 每帧延迟 2 ms，源不限速，30 s × 3 次取中位。
+capacity 64，8 个固定 CPU，stage 1 每帧延迟 2 ms，源不限速，30 s × 3 次取中位。
 此时吞吐对所有策略都被瓶颈钉住，有信息量的是延迟与丢弃占比两列。
 
 | 平台 | 策略 | 交付/秒 | p50 | p95 | p99 | 丢弃占比 | 核 |
@@ -897,14 +1068,14 @@ capacity 64，batch 1，8 个固定 CPU，stage 1 每帧延迟 2 ms，源不限�
 ```bash
 # Windows
 build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
-    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full block \
+    --cpus 8 --duration 30 --repeat 3 --queue-full block \
     --slow-stage 1 --slow-us 2000 --label overload-block
 build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
-    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
+    --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
     --slow-stage 1 --slow-us 2000 --label overload-drop-oldest
 # WSL2（g++-11 构建，同一份源码）
 /tmp/nf-wsl-build-g11/benchmarks/pipeline_benchmark --topology linear --modules 6 --capacity 64 \
-    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
+    --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
     --slow-stage 1 --slow-us 2000 --label overload-drop-oldest
 ```
 
@@ -1022,3 +1193,102 @@ perf script -i p0.data > p0.txt
 本身变成可选（`--no-latency`），那是测量成本，不是框架成本。
 
 两条改动都已回退；真正留下的是 16.4 的那一处（关掉计时就不读钟）。
+
+### 17. perf/round2 的优化与 A/B 结果（2026-12-02）
+
+提交为 `perf/round2` 的 perf commit（基于 `8470137`）。本轮只改热路径实现，公开 API
+不变；`m_tail` / `m_head` 与唤醒标志仍为 `seq_cst`。A/B 脚本是本地临时脚本，不随仓库跟踪。
+
+#### 17.1 改动
+
+| # | 文件 | 改动 | 预期作用 |
+| --- | --- | --- | --- |
+| 1 | `common/SpscQueue.hpp` | 容量为 2 的幂时 `SlotIndex()` 用 `& (N-1)` 代替 `% N` | 去掉热路径上的运行期除法（约 30–40 周期）；非 2 的幂仍取模 |
+| 2 | `common/SpscQueue.hpp` | 自旋轮询拆分：进度每 16 tick、时钟与 shutdown 每 128 tick；重试每 4 tick 才重读一次 cached head | 减少自旋期间的读钟与跨核 cache line 争用 |
+| 3 | `Message.hpp` | `GenerateMessageId()` 每线程按 64 个一块领取，线程内自增 | 每条消息一次 `lock xadd` 摊到 64 条一次；id 仍唯一，跨线程不保序 |
+| 4 | `core/Worker.cpp` | 单输入边直接 `tryPop(0)`，跳过 `(cursor+i) % n` | 线性链上省一次取模、分支和 cursor 自增 |
+| 5 | `core/Worker.hpp` | `PublishCounters()` 由 seq_cst fence 改为 release fence | 去掉写端每轮一次的全屏障 |
+| 6 | `dispatcher/Dispatcher.*` | 缓存唯一订阅者，`Broadcast` 两个重载走快路径 | 跳过 `unordered_map` 遍历 |
+
+#### 17.2 口径
+
+m6、capacity 64、`--cpus 8`；每轮 `--duration 10 --repeat 1`，取 `csv,` 第 17 列
+（`delivered/wall`）的逐轮中位数。A = `8470137` 构建，B = 本轮 perf commit 的构建
+（两者源码差异就是 §17.1 这六项；之后只改过文档，源码未变）；同机 WSL2 g++-11，每轮先 A 后 B。
+
+每行是一次对照：`N × 10 s` = N 轮、每轮 10 s；A/B 是这 N 轮的中位吞吐；`变化` =
+(B−A)/A；`逐轮 B>A` = N 轮里 B 更快的轮数。方向看"逐轮 B>A"是否一边倒，幅度看中位差，
+单轮本身的波动（约 2%–7%）比中位差还大时只能当区间。
+
+#### 17.3 结果
+
+| 场景 | A | B | 变化 | 逐轮 B>A |
+| --- | ---: | ---: | ---: | ---: |
+| empty，3 × 10 s（最终提交） | 3.899 M | 4.087 M | +4.8% | 3/3 |
+| empty，7 × 10 s（06:45） | 4.439 M | 4.551 M | +2.5% | 7/7 |
+| empty，5 × 10 s，B 先（反向校验） | 4.440 M | 4.636 M | +4.4% | 5/5 |
+| compute，3 × 10 s（最终提交） | 0.223 M | 0.226 M | +1.3% | 2/3 |
+| compute，7 × 10 s（06:45） | 0.379 M | 0.387 M | +2.1% | 5/7 |
+
+#### 17.4 读法
+
+- empty 方向可信（同会话 12/12 与最终 3/3 同向），幅度落在 **+2.5% ~ +4.8%**；
+  20 s 窗口的中间版本测到过 +5.4%。
+- compute 的符号在 −0.8% ~ +3.2% 之间翻转，**判噪声，不宣称提升**。
+- 跨会话绝对值漂移约 7%（同一 HEAD 的 empty 中位 4.20–4.49 M），跨会话绝对值不可比。
+- 本轮没有逐条改动的单变量对照，只有合并 A/B；表 17.1 的"预期作用"是机理推测，
+  不是单独测得的收益。
+- 同提交下 `nexusflow_tests` 236/236 通过（含 4 个新增回归用例）。
+
+#### 17.5 复现
+
+空链；compute 加 `--workload compute --compute-iters 500`：
+
+```bash
+./pipeline_benchmark --topology linear --modules 6 --capacity 64 \
+    --duration 10 --repeat 1 --cpus 8 --label A
+./pipeline_benchmark --topology linear --modules 6 --capacity 64 \
+    --duration 10 --repeat 1 --cpus 8 --label B
+```
+
+## 第三部分：Message 时间戳 A/B（2026-12-03）
+
+对比“每条 Message 构造读取一次墙上时钟”（A）与“MessageMeta 不再带 timestamp”（B）：
+
+| 项 | 值 |
+| --- | --- |
+| A | `f268d57`，内置 timestamp，构造时读系统时钟 |
+| B | `b926d6c`，移除内置 timestamp |
+| 机器 | Intel i7-14700KF，Windows 11 |
+| 编译器 | MSVC 19.40，Release |
+| 绑定 | `--cpus 8`（前 8 个逻辑 CPU） |
+| 命令 | `pipeline_benchmark --topology linear --modules 6 --capacity 64 --duration 10 --repeat 3 --cpus 8` |
+| 负载 | 空链 `--workload none`；计算链 `--workload compute --compute-iters 500` |
+| 观察 | 吞吐主数据用 `--observe none`；延迟另跑 `--observe full` |
+| 原始数据 | [`comparison/results/message-timestamp-ab-windows-20261203.csv`](comparison/results/message-timestamp-ab-windows-20261203.csv) |
+
+每个实现/负载跑 2 个 session，顺序交替；每个 session 为 10 s × 3 次测量，另含 1 次预热。
+
+| 用例 | A session 中位 (msg/s) | B session 中位 (msg/s) | B/A |
+| --- | ---: | ---: | ---: |
+| 空链，observe none | 3,639,192 / 3,583,247 | 3,691,560 / 3,752,987 | +3.1%（两个 session 同向） |
+| 计算链（500 iters），observe none | 426,572 / 423,649 | 421,441 / 426,744 | −0.2%（噪声） |
+| 空链，observe full | 3,543,303 / 3,648,565 | 3,483,273 / 3,616,669 | −1.3%（落在 session 波动内） |
+
+延迟（`observe full`，两个 session 的 p50 / p95 / p99，单位 µs）：
+
+| 实现 | session 1 | session 2 |
+| --- | --- | --- |
+| A | 34.25 / 78.5 / 82.5 | 35.25 / 79.5 / 84.5 |
+| B | 19.125 / 75.5 / 81.5 | 29.125 / 72.5 / 77.5 |
+
+结论：
+
+- 空链上 B 在 2 个 session 都高于 A，中位约 **+3.1%**；session 内 spread 为 1.9%–3.8%，是可测但不大的收益。
+- 计算链相差 −0.2%，被计算负载掩盖，不能据此宣称收益。
+- `observe full` 下 B 的 p50/p95/p99 在两个 session 都更低；p50 差异较明显
+  （A 为 34.25/35.25 µs，B 为 19.125/29.125 µs），p95/p99 只低几微秒。只有两个
+  session，这是方向性证据，不能宣称稳定的延迟收益。
+- 同一 `observe full` 模式下 B 的吞吐约低 1.3%，落在 session 波动内；观测器本身的
+  时钟读取成本两边相同，本对比只回答“消息构造路径是否更便宜”。
+- 结果仅适用于同机、同编译器、同参数的 A/B；`COMPARISON.md` 未重跑，跨框架表保持不变。

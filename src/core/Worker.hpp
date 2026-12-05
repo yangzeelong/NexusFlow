@@ -422,10 +422,15 @@ private:
     void ObserveCounters() const { std::atomic_thread_fence(std::memory_order_acquire); }
 
     /// Publishes everything this worker recorded; called by the loop thread once
-    /// per iteration. A seq_cst fence (stronger than the release the acquire-side
-    /// ObserveCounters() strictly needs); it orders the counter writes before a
-    /// reader's loads. The Dispatcher publishes with a release fence instead.
-    void PublishCounters() const { std::atomic_thread_fence(std::memory_order_seq_cst); }
+    /// per iteration. The counters are relaxed atomics and a snapshot reader takes
+    /// an acquire fence (ObserveCounters()) before loading them. That fence pair
+    /// does not establish happens-before by itself -- there is no atomic
+    /// handshake between the two fences (AGENTS.md §5) -- so this is a freshness
+    /// hint, not a cross-counter consistency guarantee; monotonicity comes from
+    /// each counter being atomic. It used to be seq_cst: on x86 that emits an
+    /// mfence per loop iteration, whereas a release fence only constrains
+    /// compiler reordering. Dispatcher publishes with a release fence too.
+    void PublishCounters() const { std::atomic_thread_fence(std::memory_order_release); }
 
     // Guards m_loopExited: IsRunning() reads it from another thread while the
     // loop thread writes it at the end of a run.

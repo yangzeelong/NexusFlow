@@ -1,20 +1,19 @@
-// A hand-written five-stage pipeline. No framework, no graph, no allocator on
-// the hot path: one thread per stage, one bounded SPSC ring per edge, and a
-// 64-byte frame copied by value. This is the lower bound the frameworks are
-// measured against -- the smallest amount of machinery that still runs the same
-// graph with the same ordering and blocking behaviour.
+// A hand-written pipeline. No framework, no graph, no allocator on the hot path:
+// one thread per stage, one bounded SPSC ring per edge, and a 64-byte frame
+// copied by value. This is the lower bound the frameworks are measured against
+// -- the smallest amount of machinery that still runs the same graph with the
+// same ordering and blocking behaviour.
+//
+// Case switches: --stages (C1), --slow-stage/--slow-us (C2), --payload (C3),
+// --branches (C4, source -> B parallel stages -> join), --fps/--burst (C7/C8).
 
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <thread>
 #include <vector>
-
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
 
 #include "common.hpp"
 
@@ -52,36 +51,30 @@ public:
         return true;
     }
 
+    /// No producer will push again. Consumers drain what is buffered, then exit.
+    void Shutdown() { m_closed.store(true, std::memory_order_release); }
+
+    bool IsClosed() const { return m_closed.load(std::memory_order_acquire); }
+
 private:
     std::size_t m_capacity;
     std::unique_ptr<cmp::Frame[]> m_slots;
     alignas(64) std::atomic<std::size_t> m_write{0};
     alignas(64) std::atomic<std::size_t> m_read{0};
+    std::atomic<bool> m_closed{false};
 };
 
-void SleepMs(int ms)
-{
-    if (ms <= 0)
-    {
-        return;
-    }
-#if defined(_WIN32)
-    ::Sleep(static_cast<DWORD>(ms));
-#else
-    struct timespec ts;
-    ts.tv_sec = ms / 1000;
-    ts.tv_nsec = static_cast<long>(ms % 1000) * 1000000L;
-    nanosleep(&ts, nullptr);
-#endif
-}
-
-/// Push with backpressure. Returns false only if the consumer vanished, which
-/// cannot happen here, so the caller may ignore the return value.
+/// Push with backpressure. Returns false only if the consumer side shut down
+/// the ring, which the shutdown order below prevents while a producer runs.
 bool PushBlocking(SpscRing& ring, const cmp::Frame& frame)
 {
     unsigned spins = 0;
     while (!ring.TryPush(frame))
     {
+        if (ring.IsClosed())
+        {
+            return false;
+        }
         if (++spins < 64)
         {
             continue;
@@ -91,30 +84,73 @@ bool PushBlocking(SpscRing& ring, const cmp::Frame& frame)
     return true;
 }
 
+/// Pop with backpressure: returns false only after the ring is shut down and
+/// drained. Shutdown is propagated edge by edge, so no timeout is involved.
+bool PopBlocking(SpscRing& ring, cmp::Frame& frame)
+{
+    for (;;)
+    {
+        if (ring.TryPop(frame))
+        {
+            return true;
+        }
+        if (ring.IsClosed())
+        {
+            return false;
+        }
+        std::this_thread::yield();
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
     const cmp::Options opt = cmp::ParseOptions(argc, argv);
+    if (opt.branches > 0 && opt.payloadBytes > 0)
+    {
+        std::fprintf(stderr, "raw: --branches and --payload cannot be combined (the frame copy would double-own the buffer)\n");
+        return 2;
+    }
     if (opt.cpus > 0)
     {
         cmp::PinToLogicalCpus(opt.cpus);
     }
     cmp::TimerResolutionGuard timerGuard;
+    cmp::ResidentSampler sampler;
 
+    const int stageCount = opt.stages < 1 ? 1 : opt.stages;
+    const int branches = opt.branches < 0 ? 0 : opt.branches;
     const std::size_t capacity = opt.capacity == 0 ? 4096 : opt.capacity;
+
+    // Linear chain: stageCount + 1 rings. Diamond: one entry ring per branch,
+    // one exit ring per branch, then one merged ring into the sink.
     std::vector<std::unique_ptr<SpscRing>> edges;
-    edges.reserve(5);
-    for (int i = 0; i < 5; ++i)
+    std::vector<std::unique_ptr<SpscRing>> branchIn;
+    std::vector<std::unique_ptr<SpscRing>> branchOut;
+    std::unique_ptr<SpscRing> merged;
+    if (branches == 0)
     {
-        edges.emplace_back(new SpscRing(capacity));
+        for (int i = 0; i <= stageCount; ++i)
+        {
+            edges.emplace_back(new SpscRing(capacity));
+        }
+    }
+    else
+    {
+        for (int b = 0; b < branches; ++b)
+        {
+            branchIn.emplace_back(new SpscRing(capacity));
+            branchOut.emplace_back(new SpscRing(capacity));
+        }
+        merged.reset(new SpscRing(capacity));
     }
 
-    std::atomic<bool> stop{false};
     std::atomic<bool> measuring{false};
     std::atomic<std::uint64_t> windowStartNs{0};
     std::atomic<std::uint64_t> windowEndNs{0};
     std::atomic<double> cpuAtWindowStart{0.0};
+    std::atomic<double> cpuAtWindowEnd{0.0};
     std::atomic<std::uint64_t> delivered{0};
     cmp::LatencyHistogram histogram;
 
@@ -122,13 +158,30 @@ int main(int argc, char** argv)
         const std::uint64_t warmupNs = static_cast<std::uint64_t>(opt.warmupMs) * 1000000ull;
         const std::uint64_t targetNs = static_cast<std::uint64_t>(opt.seconds * 1e9);
         std::uint64_t seq = 0;
+        cmp::SourcePacer pacer(opt);
+
+        auto emit = [&]() {
+            pacer.Wait();
+            const cmp::Frame frame = cmp::MakeFrame(seq++, opt.payloadBytes);
+            if (branches == 0)
+            {
+                PushBlocking(*edges[0], frame);
+            }
+            else
+            {
+                for (int b = 0; b < branches; ++b)
+                {
+                    PushBlocking(*branchIn[b], frame);
+                }
+            }
+        };
 
         // Warm-up: the same graph, the same load, nothing counted. Keeps the
         // first-second page faults and thread start-up out of the window.
         const std::uint64_t processStart = cmp::NowNs();
         while (cmp::NowNs() - processStart < warmupNs)
         {
-            PushBlocking(*edges[0], cmp::MakeFrame(seq++));
+            emit();
         }
 
         const std::uint64_t windowStart = cmp::NowNs();
@@ -137,76 +190,121 @@ int main(int argc, char** argv)
         measuring.store(true, std::memory_order_release);
         while (cmp::NowNs() - windowStart < targetNs)
         {
-            PushBlocking(*edges[0], cmp::MakeFrame(seq++));
+            emit();
         }
         // The measured window ends when the producer stops, not when the last
         // stage has drained its ring: draining is shutdown cost, and counting it
         // as throughput would make a 2 s run look 3x slower than it is.
         windowEndNs.store(cmp::NowNs(), std::memory_order_release);
+        cpuAtWindowEnd.store(cmp::CpuSeconds(), std::memory_order_relaxed);
         measuring.store(false, std::memory_order_release);
-        stop.store(true, std::memory_order_release);
+        // Shutdown propagates downstream: each stage closes its output only
+        // after draining its input, so no producer can block on an abandoned ring.
+        if (branches == 0)
+        {
+            edges[0]->Shutdown();
+        }
+        else
+        {
+            for (auto& ring : branchIn)
+            {
+                ring->Shutdown();
+            }
+        }
     });
 
-    std::vector<std::thread> stages;
-    stages.reserve(4);
-    for (int i = 0; i < 4; ++i)
+    auto runStage = [&](int index, SpscRing& in, SpscRing& out) {
+        cmp::Frame frame;
+        while (PopBlocking(in, frame))
+        {
+            frame.payload[0] = cmp::Work(frame.seq, opt.iters);
+            cmp::ApplyStageDelay(opt, index);
+            PushBlocking(out, frame);
+        }
+        out.Shutdown();
+    };
+
+    std::vector<std::thread> stageThreads;
+    if (branches == 0)
     {
-        stages.emplace_back([&, i]() {
-            SpscRing& in = *edges[i];
-            SpscRing& out = *edges[i + 1];
-            std::uint64_t stopSeenNs = 0;
+        stageThreads.reserve(stageCount);
+        for (int i = 0; i < stageCount; ++i)
+        {
+            stageThreads.emplace_back(runStage, i, std::ref(*edges[i]), std::ref(*edges[i + 1]));
+        }
+    }
+    else
+    {
+        // Each branch is one stage of the same width; the join merges one copy
+        // per branch back into a single stream.
+        stageThreads.reserve(branches);
+        for (int b = 0; b < branches; ++b)
+        {
+            stageThreads.emplace_back([&, b]() {
+                cmp::Frame frame;
+                while (PopBlocking(*branchIn[b], frame))
+                {
+                    frame.payload[0] = cmp::Work(frame.seq, opt.iters);
+                    cmp::ApplyStageDelay(opt, b);
+                    PushBlocking(*branchOut[b], frame);
+                }
+                branchOut[b]->Shutdown();
+            });
+        }
+    }
+
+    std::thread joiner;
+    if (branches > 0)
+    {
+        joiner = std::thread([&]() {
             for (;;)
             {
-                cmp::Frame frame;
-                if (!in.TryPop(frame))
+                cmp::Frame keep;
+                if (!PopBlocking(*branchOut[0], keep))
                 {
-                    if (stop.load(std::memory_order_acquire))
+                    // Drain the other branches so none of their workers can
+                    // block on a full ring after the joiner is gone. The
+                    // leftover copies share payloads with frames that were
+                    // already released, so they must not be released again.
+                    for (int b = 1; b < branches; ++b)
                     {
-                        // Upstream may still be draining its own ring; wait for
-                        // it, but do not wait forever if it is already gone.
-                        if (stopSeenNs == 0)
+                        cmp::Frame discard;
+                        while (PopBlocking(*branchOut[b], discard))
                         {
-                            stopSeenNs = cmp::NowNs();
-                        }
-                        else if (cmp::NowNs() - stopSeenNs > 2000000000ull)
-                        {
-                            break;
                         }
                     }
-                    std::this_thread::yield();
-                    continue;
+                    merged->Shutdown();
+                    break;
                 }
-                stopSeenNs = 0;
-                frame.payload[0] = cmp::Work(frame.seq, opt.iters);
-                SleepMs(opt.slowMs);
-                PushBlocking(out, frame);
+                bool complete = true;
+                for (int b = 1; b < branches; ++b)
+                {
+                    cmp::Frame discard;
+                    if (!PopBlocking(*branchOut[b], discard))
+                    {
+                        complete = false;
+                        break;
+                    }
+                }
+                if (!complete)
+                {
+                    // A branch ended before the others (shutdown): do not hand a
+                    // half-filled group to the sink. All branch copies share the
+                    // same payload, so release it once here.
+                    cmp::ReleasePayload(keep);
+                    merged->Shutdown();
+                    break;
+                }
+                PushBlocking(*merged, keep);
             }
         });
     }
 
+    SpscRing& sinkRing = branches == 0 ? *edges[stageCount] : *merged;
     std::thread sink([&]() {
-        SpscRing& in = *edges[4];
-        std::uint64_t stopSeenNs = 0;
-        for (;;)
+        cmp::Frame frame;
+        while (PopBlocking(sinkRing, frame))
         {
-            cmp::Frame frame;
-            if (!in.TryPop(frame))
-            {
-                if (stop.load(std::memory_order_acquire))
-                {
-                    if (stopSeenNs == 0)
-                    {
-                        stopSeenNs = cmp::NowNs();
-                    }
-                    else if (cmp::NowNs() - stopSeenNs > 2000000000ull)
-                    {
-                        break;
-                    }
-                }
-                std::this_thread::yield();
-                continue;
-            }
-            stopSeenNs = 0;
             // Only frames that reach the sink inside the window count; the
             // drain after `stop` is shutdown cost.
             if (measuring.load(std::memory_order_relaxed))
@@ -214,20 +312,35 @@ int main(int argc, char** argv)
                 ++delivered;
                 histogram.Add(cmp::NowNs() - frame.stampNs);
             }
+            cmp::ReleasePayload(frame);
         }
     });
 
     producer.join();
-    for (auto& thread : stages)
+    for (auto& thread : stageThreads)
     {
         thread.join();
+    }
+    if (joiner.joinable())
+    {
+        joiner.join();
     }
     sink.join();
 
     const std::uint64_t windowStart = windowStartNs.load(std::memory_order_relaxed);
     const std::uint64_t windowEnd = windowEndNs.load(std::memory_order_relaxed);
     const double wallSeconds = windowEnd > windowStart ? static_cast<double>(windowEnd - windowStart) / 1e9 : 0.0;
-    const double cpuSeconds = cmp::CpuSeconds() - cpuAtWindowStart.load(std::memory_order_relaxed);
-    cmp::PrintCsv("raw", opt, wallSeconds, delivered.load(), cpuSeconds, histogram);
+    const double cpuSeconds = cpuAtWindowEnd.load(std::memory_order_relaxed) -
+                              cpuAtWindowStart.load(std::memory_order_relaxed);
+    cmp::PrintCsv("raw", opt, wallSeconds, delivered.load(), cpuSeconds, histogram, sampler.PeakMiB());
+#if defined(NEXUSFLOW_CMP_TRACE)
+    const char* traceSlowDelay = std::getenv("CMP_SLOW_DELAY_TRACE");
+    if (traceSlowDelay != nullptr && traceSlowDelay[0] == '1' && traceSlowDelay[1] == '\0')
+    {
+        const unsigned long long hits = cmp::SlowStageDelayHits().load(std::memory_order_relaxed);
+        const unsigned long long mask = cmp::SlowStageDelayMask().load(std::memory_order_relaxed);
+        std::fprintf(stderr, "slow_delay_hits=%llu slow_delay_mask=0x%llx\n", hits, mask);
+    }
+#endif
     return 0;
 }

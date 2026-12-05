@@ -52,6 +52,14 @@ PipelineBuilder& PipelineBuilder::Connect(const std::string& srcModuleName, cons
     return *this;
 }
 
+PipelineBuilder& PipelineBuilder::Connect(const std::shared_ptr<Module>& srcModule,
+                                          const std::shared_ptr<Module>& dstModule) {
+    if (!m_pImpl || !srcModule || !dstModule) {
+        return *this;
+    }
+    return Connect(srcModule->GetModuleName(), dstModule->GetModuleName());
+}
+
 PipelineBuilder& PipelineBuilder::SetModuleConfig(const std::string& moduleName, const Config& config) {
     if (m_pImpl && !moduleName.empty()) {
         m_pImpl->moduleConfigs[moduleName] = config;

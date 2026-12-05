@@ -6,14 +6,35 @@
 
 namespace nexusflow { namespace dispatcher {
 
-Dispatcher::Dispatcher(const ViewPtr<Config>& configView) { m_configView = configView; };
+Dispatcher::Dispatcher(const ViewPtr<Config>& configView)
+    : m_configView(configView), m_singleSubscriber(m_subscriberMap.end()) {}
 
 Dispatcher::~Dispatcher() = default;
 
 void Dispatcher::Broadcast(const Message& message) {
-    if (m_policy == QueueFullPolicy::kDropCurrent && !OutputsHaveRoom()) {
-        RecordPolicyDrop(m_subscriberMap.begin()->first);
+    // Single-subscriber fast path (linear topologies): skip the map iteration.
+    if (m_singleSubscriber != m_subscriberMap.end()) {
+        const auto& pair = *m_singleSubscriber;
+        // No ShuttingDown() guard here: the broadcast path below does not have
+        // one either, and a full edge is a policy drop (kQueueFull) even while
+        // the pipeline drains. Adding the guard let a later failed tryPush on a
+        // closing queue overwrite the notice with kQueueClosed.
+        if (m_policy == QueueFullPolicy::kDropCurrent) {
+            if (const std::string* full = FirstFullOutput()) {
+                RecordPolicyDrop(*full);
+                return;
+            }
+        }
+        if (!PushTo(pair.first, pair.second, message)) {
+            RecordDroppedPush(pair.first);
+        }
         return;
+    }
+    if (m_policy == QueueFullPolicy::kDropCurrent) {
+        if (const std::string* full = FirstFullOutput()) {
+            RecordPolicyDrop(*full);
+            return;
+        }
     }
     for (auto& pair : m_subscriberMap) {
         auto& subscriber = pair.second;
@@ -27,9 +48,27 @@ void Dispatcher::Broadcast(const Message& message) {
 }
 
 void Dispatcher::Broadcast(Message&& message) {
-    if (m_policy == QueueFullPolicy::kDropCurrent && !OutputsHaveRoom()) {
-        RecordPolicyDrop(m_subscriberMap.begin()->first);
+    // Single-subscriber fast path: the sole subscriber takes the moved message.
+    if (m_singleSubscriber != m_subscriberMap.end()) {
+        const auto& pair = *m_singleSubscriber;
+        // Same as the const overload: a full edge stays a kQueueFull policy drop
+        // during the drain, matching the general broadcast path.
+        if (m_policy == QueueFullPolicy::kDropCurrent) {
+            if (const std::string* full = FirstFullOutput()) {
+                RecordPolicyDrop(*full);
+                return;
+            }
+        }
+        if (!PushTo(pair.first, pair.second, std::move(message))) {
+            RecordDroppedPush(pair.first);
+        }
         return;
+    }
+    if (m_policy == QueueFullPolicy::kDropCurrent) {
+        if (const std::string* full = FirstFullOutput()) {
+            RecordPolicyDrop(*full);
+            return;
+        }
     }
     auto first = m_subscriberMap.begin();
     if (first == m_subscriberMap.end()) {
@@ -57,10 +96,11 @@ bool Dispatcher::SendTo(const std::string& outputName, const Message& msg) {
         LOG_WARN("SendTo failed: output queue {} does not exist", outputName);
         return false;
     }
-    // kDropCurrent refuses a full single target instead of blocking, counted as a policy
-    // drop just like Broadcast's whole-message refusal. During a drain the push
-    // below fails fast on the closed queue instead.
-    if (m_policy == QueueFullPolicy::kDropCurrent && !ShuttingDown() && QueueFull(it->second)) {
+    // kDropCurrent refuses a full single target instead of blocking, counted as
+    // a kQueueFull policy drop just like Broadcast. No ShuttingDown() guard: a
+    // full-but-not-yet-closed queue must not be misclassified as kQueueClosed
+    // when the push below refuses it during a drain.
+    if (m_policy == QueueFullPolicy::kDropCurrent && QueueFull(it->second)) {
         RecordPolicyDrop(it->first);
         return false;
     }

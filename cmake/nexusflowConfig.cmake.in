@@ -15,4 +15,10 @@ endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/nexusflowTargets.cmake")
 
+# The version file advertises the numeric base only (2.0.0), so CMake's
+# find_package(2.0.0) compatibility check stays numeric. These variables carry
+# the full release identity and let a consumer detect a pre-release build.
+set(Nexusflow_RELEASE_VERSION "@NEXUSFLOW_RELEASE_VERSION@")
+set(Nexusflow_VERSION_IS_PRERELEASE @NEXUSFLOW_VERSION_IS_PRERELEASE@)
+
 check_required_components(Nexusflow)

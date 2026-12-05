@@ -2,6 +2,43 @@ cmake_minimum_required(VERSION 3.15 FATAL_ERROR)
 
 project(Nexusflow VERSION 2.0.0 LANGUAGES CXX)
 
+# Full release identity of this source tree. CMake's project VERSION accepts only
+# numeric components, so a pre-release suffix lives here (and in the git tag):
+# project VERSION is the numeric base, this variable is the version users see.
+# The default below is the repository source of truth; an explicit -D override
+# exists for packaging and for the preview/rc/final version matrix.
+if(NOT DEFINED NEXUSFLOW_RELEASE_VERSION)
+  set(NEXUSFLOW_RELEASE_VERSION "2.0.0-preview.1")
+endif()
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ReleaseVersion.cmake")
+
+if(NEXUSFLOW_RELEASE_VERSION MATCHES "${NEXUSFLOW_RELEASE_VERSION_REGEX}")
+  set(_nexusflow_release_base "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3}")
+else()
+  message(FATAL_ERROR
+    "NEXUSFLOW_RELEASE_VERSION '${NEXUSFLOW_RELEASE_VERSION}' is not a SemVer "
+    "version like 2.0.0, 2.0.0-rc.1 or 2.0.0-preview.1")
+endif()
+
+if(NOT _nexusflow_release_base STREQUAL PROJECT_VERSION)
+  message(FATAL_ERROR
+    "NEXUSFLOW_RELEASE_VERSION '${NEXUSFLOW_RELEASE_VERSION}' must share its "
+    "numeric base with project VERSION '${PROJECT_VERSION}'")
+endif()
+
+if(NEXUSFLOW_RELEASE_VERSION MATCHES "-")
+  set(NEXUSFLOW_VERSION_IS_PRERELEASE 1)
+else()
+  set(NEXUSFLOW_VERSION_IS_PRERELEASE 0)
+endif()
+
+file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/include/nexusflow")
+configure_file(
+  "${PROJECT_SOURCE_DIR}/cmake/Version.hpp.in"
+  "${PROJECT_BINARY_DIR}/include/nexusflow/Version.hpp"
+  @ONLY)
+
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)

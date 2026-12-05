@@ -1,14 +1,19 @@
 # CPU measurements — reference desktop
 
-The formal record of measurements on the reference desktop (i7-14700KF), in two
+The formal record of measurements on the reference desktop (i7-14700KF), in three
 parts:
 
 - **Part I — cross-framework comparison** (NexusFlow / raw / TBB ×2 / Taskflow /
-  ai-pipe), measured 2026-11-26, plus a 2026-11-29 follow-up that puts NexusFlow in both
+  FastFlow), measured 2026-11-26 (FastFlow row added 2026-11-30, WSL2 only), plus
+  a same-session re-measurement of the whole matrix on 2026-12-04 and a 2026-11-29
+  follow-up that puts NexusFlow in both
   queue-full modes (lossless `block` vs real-time `drop-oldest`) on the same two cases;
-- **Part II — NexusFlow's own parameter sweeps** (depth, capacity, batch, payload,
-  fan-out/join, external injection, thread pool, `--queue-full`, timing
-  attribution), from 2026-11-18 on.
+- **Part II — NexusFlow's own parameter sweeps** (depth, capacity, batch (pre-2.0
+  history), payload, fan-out/join, external injection, thread pool, `--queue-full`,
+  timing attribution, the perf/round2 A/B), from 2026-11-18 on;
+- **Part III — Message timestamp A/B** (2026-12-03): the built-in per-Message
+  timestamp versus no timestamp in `MessageMeta`, measured on the same machine
+  and compiler.
 
 English version; the Chinese companion is
 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md). The narrative and per-cause
@@ -16,6 +21,12 @@ analysis of Part I live in [`COMPARISON.md`](COMPARISON.md); raw per-run rows ar
 in [`comparison/results/`](comparison/results/).
 
 The GPU benchmark plan is separate: [`gpu/README.md`](gpu/README.md).
+
+> **Update 2026-12-01:** a hot-path optimization pass moved the empty-chain
+> number from 3.16 to 4.24 M msg/s (+34%). The re-measured comparison is in
+> [`COMPARISON.md`](COMPARISON.md#update-2026-12-01--the-20-hot-path-optimization);
+> raw rows in
+> [`comparison/results/opt-2026-12-01-wsl.csv`](comparison/results/opt-2026-12-01-wsl.csv).
 
 ## Part I — cross-framework comparison (2026-11-26)
 
@@ -26,7 +37,7 @@ The GPU benchmark plan is separate: [`gpu/README.md`](gpu/README.md).
 | NexusFlow | https://github.com/yangzeelong/Nexusflow | `2f2d021` + passive-source fix `2593711` (local, not committed) |
 | oneTBB | https://github.com/uxlfoundation/oneTBB | tag `v2021.13.0` |
 | Taskflow | https://github.com/taskflow/taskflow | `9d9cea0` (2026-10-14), header-only, C++20 |
-| ai-pipe | https://github.com/yangzeelong/ai-pipe | `c33edf1` (2026-02-12), static library |
+| FastFlow | https://github.com/fastflow/fastflow | master `2026-11-30`, header-only; WSL2 only (the MSVC shim lacks `pthread_cond_timedwait`) |
 
 ### Test machine (reference desktop)
 
@@ -52,8 +63,7 @@ run-to-run spread noted below.
 | NexusFlow (WSL2) | g++-11 11.4.0, CMake `Release` | `-O3 -DNDEBUG` |
 | raw / TBB / Taskflow (Windows) | MSVC 14.40 | `/O2 /DNDEBUG /std:c++20` |
 | raw / TBB / Taskflow (WSL2) | g++-11 11.4.0 | `-O3 -DNDEBUG -std=c++17` (Taskflow `-std=c++20`) |
-| ai-pipe (Windows) | MSVC 14.40, static `ai_pipe.lib` | `/O2 /Ob2 /DNDEBUG /std:c++20`, `/MD` |
-| ai-pipe (WSL2) | g++-11 11.4.0, static `libai_pipe.a` | `-O3 -DNDEBUG -std=c++20` |
+| FastFlow (WSL2) | g++-11 11.4.0, header-only | `-O3 -DNDEBUG -std=c++17` |
 
 Both platforms use the same flags their CMake `Release` build uses for
 NexusFlow. MSVC has no `-O3`; `/O2` is its maximise-speed switch.
@@ -67,25 +77,27 @@ Both cases run the same linear graph; they differ only in the per-stage work.
 | empty | 6 (source + 4 stages + sink) | 5 | none (`--iters 0`) | 30 s × 3 runs |
 | compute | 6 (source + 4 stages + sink) | 5 | 500 iterations of `sin(x)*cos(x)` per frame | 60 s × 3 runs |
 
-Common parameters: queue capacity 64 per edge (`--capacity 64`), 4 workers, 8
-pinned logical CPUs, 1 s warm-up discarded for the comparison programs and one
+Common parameters: queue capacity 64 per edge (`--capacity 64`), four concurrent
+stage workers (each implementation's actual thread count is in the table below),
+8 pinned logical CPUs, 1 s warm-up discarded for the comparison programs and one
 full discarded repetition for NexusFlow, delivered frames counted only inside the
 window, drain excluded, RSS sampled at the end. `cycles/frame` = CPU seconds ×
 3.4176 GHz. NexusFlow's edges also accept an unbounded queue (capacity ≤ 0 falls
 back to `ConcurrentQueue`), but the comparison keeps 64 so that NexusFlow, TBB
-`parallel_pipeline`, ai-pipe and raw's ring all have the same depth; Part II §4
+`parallel_pipeline`, FastFlow's explicitly bounded queues and raw's ring all have
+the same depth; Part II §4
 shows throughput is already flat from capacity 4 upward, so the cap costs
 nothing measurable.
 
 | implementation | threads / workers | specifics |
 | --- | --- | --- |
-| raw | 6 (producer + 4 stages + sink) | bounded SPSC ring per edge (64), `yield` on full/empty |
-| Taskflow | 4 workers, 5 serial pipes | token stays on its line; no queue between stages |
-| TBB `parallel_pipeline` | 4 arena threads | `max_live_tokens` = capacity (64), `global_control` bounds arena |
-| TBB `flow::graph` | 4 (arena) | four `function_node<Frame, Frame, serial>`, unbounded node buffers |
-| NexusFlow (default) | 6 module threads | active source module + 4 stages + sink, one thread per module, capacity 64 per edge, batch 4 |
+| raw | 6 (producer + 4 stages + sink) | bounded SPSC ring per edge (64), `yield` on full/empty; `--workers` is ignored because one thread per stage is the baseline |
+| Taskflow | 4 (`tf::Executor executor(4)`) | `tf::Pipeline` with 4 lines and 6 serial pipes (frame creation + 4 stages + sink); token stays on its line, no queue between stages, so `--capacity` is unused |
+| TBB `parallel_pipeline` | 4 arena slots (`global_control::max_allowed_parallelism(4)`) | six `serial_in_order` filters (source + 4 stages + sink); `max_live_tokens` = capacity (64) |
+| TBB `flow::graph` | 4 arena slots | one `input_node` source + four serial `function_node` stages + one serial sink node; TBB's node buffers are unbounded, the 64-frame bound is an in-flight counter in the source |
+| NexusFlow (default) | 6 module threads | active source module + 4 stages + sink, one thread per module, capacity 64 per edge; `--workers` is not a NexusFlow flag |
 | NexusFlow (pool 4) | 4 pool slots | same graph, `--pool-size 4` (the source is pooled too) |
-| ai-pipe | 4 workers | `EngineConfig::stream(4, 64)`, statistics on, sync coordination off, drop-oldest on full |
+| FastFlow (WSL2) | 6 node threads | one `ff_node_t` per stage (source + 4 stages + sink), `--workers` ignored; queues are unbounded by default, the program calls `setXNode{Input,Output}QueueLength(64, true)` |
 
 ### Results — empty case (framework cost only)
 
@@ -106,8 +118,7 @@ is what was still in flight when the window's `Stop()` ran.
 | NexusFlow (default) | WSL2 | 3.459 | 103.8 | 0.29 | 1.66 | 5.75 | 5,662 | 32/78/161 | 0 | 155 | 4.7 |
 | NexusFlow (pool 4) | Windows | 2.368 | 71.1 | 0.42 | 1.67 | 3.95 | 5,724 | 76/106/131 | 0 | 8 | 5.3 |
 | NexusFlow (pool 4) | WSL2 | 2.962 | 88.9 | 0.34 | 1.35 | 4.00 | 4,616 | 66/80/118 | 0 | 16 | 4.7 |
-| ai-pipe | Windows | 0.055 | 1.6 | 18.27 | 85.52 | 4.69 | 292,285 | 1,639/2,172/2,388 | 6,116,669 | 0 | 7.3 |
-| ai-pipe | WSL2 | 0.342 | 10.2 | 2.93 | 11.65 | 4.00 | 39,803 | 339/483/566 | 1,203,976 | 0 | 4.9 |
+| FastFlow | WSL2 | 7.729 | 231.9 | 0.13 | 0.78 | 6.00 | 2,653 | 1/38/54 | 0 | 0 | 4.7 |
 
 ### Results — compute case (500 iterations per stage)
 
@@ -125,14 +136,117 @@ is what was still in flight when the window's `Stop()` ran.
 | NexusFlow (default) | WSL2 | 0.403 | 24.2 | 2.48 | 14.69 | 5.91 | 50,194 | 470/716/1,020 | 0 | 96 | 5.5 |
 | NexusFlow (pool 4) | Windows | 0.282 | 16.9 | 3.55 | 13.96 | 3.93 | 47,696 | 684/1,020/1,176 | 0 | 0 | 5.8 |
 | NexusFlow (pool 4) | WSL2 | 0.221 | 13.2 | 4.53 | 18.14 | 4.00 | 61,997 | 948/1,096/1,576 | 0 | 0 | 5.4 |
-| ai-pipe | Windows | 0.054 | 3.3 | 18.42 | 88.80 | 4.78 | 303,482 | 1,319/1,761/1,940 | 17,482,136 | 0 | 7.2 |
-| ai-pipe | WSL2 | 0.105 | 6.3 | 9.52 | 45.71 | 4.81 | 156,214 | 720/918/1,050 | 29,675,773 | 0 | 5.0 |
+| FastFlow | WSL2 | 0.382 | 22.9 | 2.62 | 15.73 | 6.00 | 53,744 | 386/901/1,136 | 0 | 0 | 4.8 |
+
+### Results — same-session re-measurement (2026-12-04)
+
+The 2026-11-26 table above is the historical ranking. To place the unreleased 2.0.0 build
+(`b5a87da`) against the others without cross-session drift, the whole matrix was rerun in
+one sitting on 2026-12-04: every implementation, both cases, on WSL2 with 8 and 16 pinned
+CPUs and on Windows with 16 pinned CPUs. The 2026-11-26 build (`2f2d021` plus the
+passive-source fix `2593711`) was rebuilt and rerun in the same session, so the
+"2026-11-26" rows below are that build's numbers today, not copies of the table above.
+
+Protocol is unchanged: 6 modules / 5 edges, capacity 64, one full warm-up discarded, 3 runs,
+medians; empty 30 s, compute 60 s; `--observe full` for NexusFlow. WSL2 is Ubuntu 20.04 with
+g++ 11.4 (the 2026-11-26 table used Kali), Windows is MSVC 19.40. Rows are comparable only
+inside one block below, not against the 2026-11-26 table.
+
+2026-12-05: the comparison harness now samples CPU at the measurement-window
+boundary (it used to include the shutdown drain), so the raw and TBB
+`parallel_pipeline` rows were re-measured; every other row is still from 2026-12-04.
+
+**WSL2, 8 pinned CPUs**
+
+| implementation | case | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| raw | empty | 11.032 [9.817 .. 12.296] | 331.0 | 0.091 | 0.54 | 6.00 | 1,859 | 26/30/40 |
+| Taskflow | empty | 4.576 [4.497 .. 4.579] | 137.3 | 0.219 | 0.87 | 3.99 | 2,975 | 0/1/1 |
+| TBB parallel_pipeline | empty | 3.146 [3.116 .. 3.183] | 94.4 | 0.318 | 1.27 | 4.00 | 4,346 | 0/24/30 |
+| TBB flow::graph | empty | 1.198 [1.140 .. 1.200] | 35.9 | 0.835 | 2.51 | 3.00 | 8,562 | 1/55/63 |
+| NexusFlow 2.0.0 | empty | 5.006 [4.563 .. 5.026] | 150.2 | 0.200 | 1.20 | 6.00 | 4,095 | 6.03/50.25/66.5 |
+| NexusFlow 2026-11-26 | empty | 3.883 [3.854 .. 3.885] | 116.5 | 0.258 | 1.51 | 5.84 | 5,144 | 3.02/46.25/107.5 |
+| raw | compute | 0.454 [0.451 .. 0.454] | 27.2 | 2.203 | 13.22 | 6.00 | 45,169 | 345/536/845 |
+| Taskflow | compute | 0.346 [0.346 .. 0.346] | 20.7 | 2.894 | 11.46 | 3.96 | 39,155 | 11/12/22 |
+| TBB parallel_pipeline | compute | 0.334 [0.334 .. 0.335] | 20.1 | 2.990 | 11.96 | 4.00 | 40,879 | 199/226/272 |
+| TBB flow::graph | compute | 0.220 [0.219 .. 0.220] | 13.2 | 4.555 | 13.67 | 3.00 | 46,715 | 284/334/388 |
+| NexusFlow 2.0.0 | compute | 0.417 [0.415 .. 0.417] | 25.0 | 2.399 | 14.40 | 6.00 | 49,198 | 434/628/956 |
+| NexusFlow 2026-11-26 | compute | 0.431 [0.430 .. 0.431] | 25.9 | 2.320 | 13.80 | 5.95 | 47,160 | 510/620/796 |
+
+**WSL2, 16 pinned CPUs**
+
+| implementation | case | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| raw | empty | 11.503 [11.064 .. 11.806] | 345.1 | 0.087 | 0.52 | 6.00 | 1,783 | 25/29/38 |
+| Taskflow | empty | 4.580 [4.536 .. 4.697] | 137.4 | 0.218 | 0.87 | 3.99 | 2,974 | 0/1/1 |
+| TBB parallel_pipeline | empty | 3.150 [3.034 .. 3.190] | 94.5 | 0.317 | 1.27 | 4.00 | 4,341 | 0/24/29 |
+| TBB flow::graph | empty | 1.155 [1.142 .. 1.182] | 34.7 | 0.866 | 2.60 | 3.00 | 8,877 | 2/59/67 |
+| NexusFlow 2.0.0 | empty | 4.909 [4.879 .. 5.029] | 147.3 | 0.204 | 1.22 | 6.00 | 4,176 | 1.01/44.25/66.5 |
+| NexusFlow 2026-11-26 | empty | 3.872 [3.795 .. 3.883] | 116.2 | 0.258 | 1.51 | 5.84 | 5,144 | 3.02/47.25/109.5 |
+| raw | compute | 0.450 [0.443 .. 0.454] | 27.0 | 2.223 | 13.34 | 6.00 | 45,599 | 345/539/904 |
+| Taskflow | compute | 0.347 [0.346 .. 0.348] | 20.8 | 2.881 | 11.42 | 3.97 | 39,038 | 10/12/21 |
+| TBB parallel_pipeline | compute | 0.335 [0.334 .. 0.337] | 20.1 | 2.981 | 11.93 | 4.00 | 40,757 | 198/226/272 |
+| TBB flow::graph | compute | 0.219 [0.219 .. 0.220] | 13.2 | 4.558 | 13.68 | 3.00 | 46,740 | 283/335/390 |
+| NexusFlow 2.0.0 | compute | 0.392 [0.391 .. 0.393] | 23.5 | 2.550 | 15.30 | 6.00 | 52,296 | 478/604/948 |
+| NexusFlow 2026-11-26 | compute | 0.429 [0.425 .. 0.429] | 25.7 | 2.333 | 13.86 | 5.94 | 47,381 | 510/628/796 |
+
+**Windows, 16 pinned CPUs**
+
+| implementation | case | throughput (M frames/s) | delivered (M frames) | µs/frame | µs CPU/frame | cores | cycles/frame | p50/p95/p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| raw | empty | 11.216 [10.690 .. 11.231] | 336.5 | 0.089 | 0.53 | 5.87 | 1,799 | 19/34/37 |
+| Taskflow | empty | 3.658 [3.540 .. 3.702] | 109.7 | 0.273 | 1.08 | 3.95 | 3,699 | 0/1/1 |
+| TBB parallel_pipeline | empty | 2.293 [2.246 .. 2.307] | 68.8 | 0.436 | 1.73 | 3.97 | 5,906 | 0/32/35 |
+| TBB flow::graph | empty | 1.162 [1.143 .. 1.162] | 34.9 | 0.860 | 2.56 | 2.97 | 8,740 | 1/54/60 |
+| NexusFlow 2.0.0 | empty | 4.278 [4.268 .. 4.442] | 128.3 | 0.234 | 1.39 | 5.97 | 4,758 | 42.25/74.5/87.5 |
+| NexusFlow 2026-11-26 | empty | 3.567 [3.426 .. 3.584] | 107.0 | 0.280 | 1.66 | 5.93 | 5,664 | 4.03/78.5/86.5 |
+| raw | compute | 0.826 [0.823 .. 0.828] | 49.6 | 1.211 | 7.16 | 5.91 | 24,469 | 216/309/335 |
+| Taskflow | compute | 0.581 [0.578 .. 0.582] | 34.8 | 1.722 | 6.81 | 3.95 | 23,278 | 6/9/11 |
+| TBB parallel_pipeline | compute | 0.479 [0.478 .. 0.480] | 28.7 | 2.089 | 8.30 | 3.97 | 28,352 | 135/150/179 |
+| TBB flow::graph | compute | 0.353 [0.349 .. 0.356] | 21.2 | 2.834 | 8.43 | 2.97 | 28,818 | 173/226/301 |
+| NexusFlow 2.0.0 | compute | 0.640 [0.633 .. 0.640] | 38.4 | 1.562 | 9.32 | 5.96 | 31,838 | 350/532/764 |
+| NexusFlow 2026-11-26 | compute | 0.614 [0.607 .. 0.616] | 36.8 | 1.630 | 9.68 | 5.95 | 33,081 | 374/516/668 |
+
+`delivered` for the NexusFlow rows is throughput × window (its benchmark reports a rate);
+for the comparison programs it is the median frame count.
+
+**2026-11-26 build vs 2.0.0 (`b5a87da`), same session**
+
+| platform | case | 2026-11-26 (M frames/s) | 2.0.0 (M frames/s) | delta |
+| --- | --- | ---: | ---: | ---: |
+| WSL2, 8 CPUs | empty | 3.883 | 5.006 | +28.9% |
+| WSL2, 8 CPUs | compute | 0.431 | 0.417 | -3.2% |
+| WSL2, 16 CPUs | empty | 3.872 | 4.909 | +26.8% |
+| WSL2, 16 CPUs | compute | 0.429 | 0.392 | -8.6% |
+| Windows, 16 CPUs | empty | 3.567 | 4.278 | +19.9% |
+| Windows, 16 CPUs | compute | 0.614 | 0.640 | +4.2% |
+
+The empty-chain gain is consistent across platforms (+19.9% to +28.9%) and comes with lower
+CPU per frame (1.66 → 1.39 µs on Windows, 1.51 → 1.20 µs on WSL2). Compute is flat on
+Windows (+4.2%) and 3–9% lower on WSL2; it is the only case where 2.0.0 does not lead.
+
+The Windows `--cpus 8` block was also run but its empty case collapsed (0.45 M frames/s,
+23.6% spread) while the same 2026-11-26 binary under WSL2 at 8 CPUs measured 3.883 M with
+0.78% spread; that block is a Windows platform artifact and is omitted.
+
+**Message-layout control for compute.** To check whether the 2.0 Message layout explains the
+WSL2 compute delta, the same compute case was rerun with three builds: A current 56 B /
+`alignof` 8; B `Message alignas(64)` + aligned new; E 56 B with 64-aligned `SpscQueue` slots
++ aligned new. On WSL2 with 8 pinned CPUs, 10 s, `--repeat 3`: A 0.405, B 0.411 (+1.4%),
+E 0.415 (+2.4%) M frames/s. Layout and alignment therefore do not explain the −3.2% / −8.6%;
+the WSL2 compute regression remains unattributed and needs profiling.
+
+Raw rows: [`comparison/results/part1-20261204-wsl-cpus8.csv`](comparison/results/part1-20261204-wsl-cpus8.csv),
+[`comparison/results/part1-20261204-wsl-cpus16.csv`](comparison/results/part1-20261204-wsl-cpus16.csv) and
+[`comparison/results/part1-20261204-windows-cpus16.csv`](comparison/results/part1-20261204-windows-cpus16.csv).
+`COMPARISON.md` is unchanged because its matrix was not rerun.
 
 ### Results — NexusFlow's two queue-full modes (2026-11-29)
 
 The NexusFlow rows above are the default `block` policy: nothing is ever dropped. The same
 framework also offers `drop-oldest`, so both cases were re-measured at the current HEAD with
-both policies — same 6-module / 5-edge graph, capacity 64, batch 4, 8 pinned CPUs, one full
+both policies — same 6-module / 5-edge graph, capacity 64, batch 4 (the pre-2.0
+message contract), 8 pinned CPUs, one full
 warm-up discarded plus 3 runs (medians), empty 30 s, compute 60 s. The other implementations did
 not change and keep their 2026-11-26 rows.
 
@@ -190,18 +304,17 @@ Raw rows: `comparison/results/part1-nf-2026-11-29-windows.csv` and `...-wsl.csv`
   NexusFlow spins then parks, TBB blocks. Under load it is real work.
 * NexusFlow's `dropped (running)` is zero in all 24 runs (the `cov` rows report
   `midDropped = 0`); `droppedAtStop` is what was still in flight — in queues or
-  in a module — when the window's `Stop()` ran, never steady-state loss. The four
-  blocking programs report 0 by construction. The `drop-oldest` rows of the mode table are a
+  in a module — when the window's `Stop()` ran, never steady-state loss. The
+  comparison programs report 0 by construction. The `drop-oldest` rows of the mode table are a
   different policy: their losses are edge evictions (`discardedTotal`), not module drops, which
   is why that table reports `discarded %` instead of `dropped (running)`.
-* ai-pipe drops by design (drop-oldest): 4% of pushes on WSL2, 54% on Windows
-  in the empty case, about 60% under load on either platform.
-  Throughput still counts only frames that reached the sink.
-* ai-pipe is 6.2× slower on Windows than on WSL2; the vendor probe
-  (`ai_pipe_match.exe`) reproduces this on the same machine, so it is the
-  library on this platform, not the probe.
-* Run-to-run spread: the raw binary alone measured 11.09–12.00 M fps across its
-  three Windows runs and 9.72–11.81 M across its three WSL2 runs. Compare rows
+* FastFlow is measured WSL2-only: its MSVC port lacks `pthread_cond_timedwait`,
+  so `build_win.bat` skips it. Its queues are unbounded by default
+  (`ff/config.hpp` sets `FF_FIXED_SIZE` only under `FF_BOUNDED_BUFFER`); with the
+  default this program reached a 1.8 GB working set and 100 ms p50 in a 2 s
+  window, so the row is the explicitly bounded form (64 per direction).
+* Run-to-run spread: the raw binary alone measured 10.69–11.23 M fps across its
+  three Windows runs and 9.82–12.30 M across its three WSL2 runs with 8 CPUs. Compare rows
   inside one session.
 * The Windows compute table is partly a codegen artifact: MSVC inlines
   Taskflow's lambda (7.97 µs CPU/frame) but not NexusFlow's `RunCompute`
@@ -215,8 +328,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 16
 
 # comparison programs
-benchmarks/comparison/build_win.bat          # Windows: cmp_raw, cmp_tbb, cmp_tbbpipe, cmp_tf, cmp_ai
-benchmarks/comparison/build_wsl.sh           # WSL2:  /root/cmp_*
+benchmarks/comparison/build_win.bat          # Windows: cmp_raw, cmp_tbb, cmp_tbbpipe, cmp_tf
+benchmarks/comparison/build_wsl.sh           # WSL2:  /root/cmp_* (adds cmp_ff)
 
 # one cell each
 build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 \
@@ -227,7 +340,7 @@ benchmarks/comparison/cmp_raw.exe --workers 4 --capacity 64 --cpus 8 \
 
 Per-run CSV rows: `comparison/results/windows.csv`, `comparison/results/wsl.csv`
 (header lines document the session; `cmp,`/`csv,` rows are measurements, `rss,`
-is the working set, `drop,` exists only for ai-pipe).
+is the working set; every program in this part blocks instead of dropping).
 
 ## Part II — NexusFlow's own parameter sweeps (same reference machine)
 
@@ -263,6 +376,41 @@ compared at `--batch 1`):
 | `raw-alloc` | `make_shared` a payload wrapper per message | subtracts the "allocation" item |
 | `raw-message` | the framework's `nexusflow::Message` directly | subtracts the "Message itself" item |
 
+#### 0.0 2.0 single-message baseline (2026-11-30, commit `8b0e115`, PR #47)
+
+2.0 removed framework batching, and the `--batch` flag is now gone from the harness (the runs
+below used `--batch 1` while it still existed). The table re-runs the §1
+protocol (linear, cap 8, empty payload, 5 s × 3, `--observe full`, no affinity) to pin the
+baseline after that removal:
+
+| modules | throughput (M msg/s) | CPU/message (µs) | extra per step (µs) | spread |
+| --- | --- | --- | --- | --- |
+| 2 | 2.766 | 0.719 | — | 3.3% |
+| 3 | 2.808 | 1.054 | +0.335 | 8.7% |
+| 4 | 2.606 | 1.511 | +0.457 | 6.9% |
+| 5 | 2.627 | 1.879 | +0.368 | 2.4% |
+| 6 | 2.585 | 2.256 | +0.377 | 3.1% |
+| 8 | 2.409 | 3.265 | +0.505/module | 1.8% |
+| 10 | 2.280 | 4.184 | +0.459/module | 3.0% |
+| 12 | 2.215 | 5.272 | +0.544/module | 4.8% |
+| 16 | 2.197 | 5.923 | +0.163/module | 1.7% |
+
+Against §1's 1.0 batch1 numbers on the same protocol: 3 modules 2.05 → 2.81 M msg/s (+37%),
+16 modules 1.76 → 2.20 M (+25%), and 16-module CPU/message 8.755 → 5.923 µs (−32%). The knee
+is still around 16 (2.20 M at 16 modules, not yet at 18), matching §1's conclusion.
+
+External injection (`--topology inject`, cap 8, 5 s × 3):
+
+| configuration | throughput (M msg/s) | CPU/message (µs) | spread |
+| --- | --- | --- | --- |
+| inject 3, block | 2.984 | 0.993 | 2.3% |
+| inject 3, try | 2.934 | 1.003 | 2.0% |
+| inject 6, block | 2.465 | 2.343 | 5.6% |
+| inject 6, try | 2.540 | 2.321 | 5.1% |
+
+Every `cov,` row is `ok=1`; nothing was dropped or failed while running. The historical
+batch4 columns belong to 1.0 only and must not be mixed with this section.
+
 #### 0.1 Terms (read this before the tables)
 
 | term | meaning |
@@ -273,7 +421,7 @@ compared at `--batch 1`):
 | **allocation** | the one heap allocation made per produced message. Computed as `raw-alloc − raw`, per **message**, independent of module count. |
 | **Message** | the cost of copying a message once (shared_ptr + metadata). Computed as `raw-message − raw-alloc`, per **extra module**. |
 | **dispatch** | the framework's extra cost for moving a message from upstream to downstream. Computed as `framework − raw-message`, per **extra module**. |
-| **batch** | how many messages a worker takes per turn (`maxBatchSize`, default 4). `batch1` = one at a time, the same protocol as the raw baselines. |
+| **batch** | historical: 1.0 let a worker take several messages per turn (`maxBatchSize`, default 4). Since 2.0 one `Process()` handles exactly one message, so only `batch1` exists; the `batch4` columns below are pre-2.0 records. |
 | **high-resolution timer** | the delay workload uses `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` on Windows instead of `sleep_for`; the latter is coalesced into the 15.6 ms tick on long runs (end of §8). |
 
 ### 1. Linear depth ladder (CPU, µs/message, median)
@@ -444,6 +592,10 @@ Two conclusions:
 
 ### 5. Batch size (linear 3 modules, capacity 8)
 
+> This dimension no longer exists in 2.0: one `Process()` handles exactly one message, and the
+> `--batch` flag has been removed from the harness. The table is a 1.0 record and must not be
+> mixed with §0.0.
+
 | batch | throughput (msg/s) | CPU/message (µs) | extra per step (µs) | p50 (µs) | p99 (µs) | stable |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 2,571,834 | 1.153 | — | 3.016 | 7.031 | ok |
@@ -608,8 +760,15 @@ one copy per slot. The 15.6 ms shutdown of 16 modules is clearly above a shallow
 
 ### 12. Reproduce
 
+The command blocks are split by version. The first block is the original 1.x
+command set: it contains `--batch`, which 2.0 removed, so those lines fail on a
+current build and are kept only to reproduce the historical tables above. The
+second block is the current 2.0+ equivalent.
+
+**1.x historical commands (`--batch` no longer exists):**
+
 ```powershell
-# depth (framework batch1, same protocol as the raw baselines; use --repeat 5 for 18/20/24)
+# depth (1.x framework batch1, same protocol as the raw baselines)
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 16 --capacity 8 --duration 5 --repeat 3 --batch 1
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 18 --capacity 8 --duration 5 --repeat 5 --batch 1
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 40 --capacity 8 --duration 5 --repeat 3 --batch 1
@@ -633,9 +792,39 @@ one copy per slot. The 15.6 ms shutdown of 16 modules is clearly above a shallow
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --batch 1 --workload compute --compute-iters 2000
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --batch 1 --workload delay --delay-us 2000
 .\build\benchmarks\Release\pipeline_benchmark.exe --topology inject --modules 3 --capacity 8 --duration 5 --repeat 3 --push-mode block
-
-# reading: grep "^stat," for the ladder; grep "^cov," for coverage; grep "^csv," for single samples
 ```
+
+**2.0+ current commands (framework batching removed):**
+
+```powershell
+# depth
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 16 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 18 --capacity 8 --duration 5 --repeat 5
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 40 --capacity 8 --duration 5 --repeat 3
+
+# the three raw baselines
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw-alloc
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 8 --capacity 8 --duration 5 --repeat 3 --baseline raw-message
+
+# capacity / payload / observation
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 16 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --payload 1080p-rgb --payload-fresh --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 8 --duration 5 --repeat 3 --observe none
+
+# fan-out / join
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology diamond --branches 8 --capacity 8 --duration 5 --repeat 3
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology diamond --branches 4 --capacity 8 --duration 5 --repeat 3 --sync-inputs
+
+# workloads / injection
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --workload compute --compute-iters 2000
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology linear --modules 3 --capacity 4 --duration 5 --repeat 3 --workload delay --delay-us 2000
+.\build\benchmarks\Release\pipeline_benchmark.exe --topology inject --modules 3 --capacity 8 --duration 5 --repeat 3 --push-mode block
+```
+
+Reading: `grep "^stat,"` for the ladder; `grep "^cov,"` for coverage; `grep "^csv,"` for single samples.
 
 ### 13. Workspace
 
@@ -965,15 +1154,15 @@ Raw logs: `accept_win.log`, `accept_wsl.log` (local temp directory, not in the r
 
 #### 15.1 What it does
 
-`--queue-full drop` enables `QueueFullPolicy::kDrop`: before broadcasting, a module checks all
+`--queue-full drop` enables `QueueFullPolicy::kDropCurrent`: before broadcasting, a module checks all
 output queues and **drops the whole message if any one of them is full**, counting it in
 `ModuleSnapshot::droppedTotal`, instead of blocking in `queue->push()`. The default `block`
 keeps the historical behaviour: block, and a slow downstream exerts backpressure on upstream.
 
 The drop point is not inside the queue but on the module's send path: `Dispatcher::Broadcast`
 first reads `queue->capacity()/getSize()` and `return`s when full, so the message **never
-enters the queue**. Messages already queued are not evicted (this is the essential difference
-from ai-pipe's DropHead/DropTail: that evicts inside the queue, this refuses before enqueue).
+enters the queue**. Messages already queued are not evicted (a drop-head policy would evict
+inside the queue; this refuses before enqueue).
 `drop-oldest` (§15.4) is the opposite variant: it keeps the send path non-blocking and evicts
 the queue head instead.
 
@@ -1024,7 +1213,7 @@ refused at the dispatch point. The producer is never blocked: `OutputRoom()` imp
 under this policy, so the send path is "push and, if full, overwrite the oldest".
 
 A balanced chain at capacity 64 never fills an edge, so the policy is measured on an
-**overload** shape: `linear`, 6 modules / 5 edges, capacity 64, batch 1, 8 pinned CPUs, stage 1
+**overload** shape: `linear`, 6 modules / 5 edges, capacity 64, 8 pinned CPUs, stage 1
 delayed by 2 ms per frame, source unthrottled, 30 s × 3 runs (medians). Throughput is then
 pinned by the bottleneck for every policy; the informative columns are latency and the
 discarded share.
@@ -1067,14 +1256,14 @@ silently throws away half the input.
 ```bash
 # Windows
 build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
-    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full block \
+    --cpus 8 --duration 30 --repeat 3 --queue-full block \
     --slow-stage 1 --slow-us 2000 --label overload-block
 build/benchmarks/Release/pipeline_benchmark.exe --topology linear --modules 6 --capacity 64 \
-    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
+    --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
     --slow-stage 1 --slow-us 2000 --label overload-drop-oldest
 # WSL2 (g++-11 build; same source)
 /tmp/nf-wsl-build-g11/benchmarks/pipeline_benchmark --topology linear --modules 6 --capacity 64 \
-    --batch 1 --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
+    --cpus 8 --duration 30 --repeat 3 --queue-full drop-oldest \
     --slow-stage 1 --slow-us 2000 --label overload-drop-oldest
 ```
 
@@ -1227,3 +1416,110 @@ that to zero would mean making latency measurement itself optional (`--no-latenc
 measurement cost, not a framework cost.
 
 Both changes were reverted; what remains is the one fix in 16.4 (no timing, no clock read).
+
+### 17. perf/round2 optimizations and A/B results (2026-12-02)
+
+Commit: the perf commit on `perf/round2` (based on `8470137`). Only hot-path implementation
+changed; the public API is untouched and `m_tail` / `m_head` plus the wake flags stay
+`seq_cst`. The A/B script is a local, untracked helper.
+
+#### 17.1 Changes
+
+| # | file | change | intended effect |
+| --- | --- | --- | --- |
+| 1 | `common/SpscQueue.hpp` | for a power-of-two capacity, `SlotIndex()` uses `& (N-1)` instead of `% N` | removes the runtime divide (30–40 cycles) from the hot path; non-power-of-two still uses modulo |
+| 2 | `common/SpscQueue.hpp` | split/coarsen spin polling: progress every 16 ticks, clock + shutdown every 128; a retry re-reads the cached head only every 4 ticks | fewer clock reads and less cross-core cache-line traffic while spinning |
+| 3 | `Message.hpp` | `GenerateMessageId()` leases 64 ids per thread and increments locally | one `lock xadd` per 64 messages instead of per message; ids stay unique, cross-thread order is not promised |
+| 4 | `core/Worker.cpp` | a single input edge calls `tryPop(0)` directly, skipping `(cursor+i) % n` | saves a modulo, a branch and a cursor bump per message on linear chains |
+| 5 | `core/Worker.hpp` | `PublishCounters()` goes from a seq_cst fence to a release fence | drops the writer-side full barrier once per loop iteration |
+| 6 | `dispatcher/Dispatcher.*` | cache the sole subscriber and give both `Broadcast` overloads a fast path | skips the `unordered_map` walk |
+
+#### 17.2 Protocol
+
+m6, capacity 64, `--cpus 8`; each round is `--duration 10 --repeat 1`, reporting the per-round
+median of column 17 of the `csv,` line (`delivered/wall`). A = build of `8470137`,
+B = build of that commit (the two trees differ by exactly this change set); only docs changed
+afterwards, so the source is unchanged. Same WSL2 g++-11 machine, A runs before B in every round.
+
+Each row is one comparison: `N × 10 s` means N rounds of 10 s each; A/B are the medians over
+those rounds; `change` is (B−A)/A; `rounds B>A` counts how many rounds had B faster. Read the
+direction from whether `rounds B>A` is unanimous, and the magnitude from the median difference —
+when the per-round spread (about 2%–7%) exceeds that difference, quote a range, not a point.
+
+#### 17.3 Results
+
+| case | A | B | change | rounds B>A |
+| --- | ---: | ---: | ---: | ---: |
+| empty, 3 × 10 s (final commit) | 3.899 M | 4.087 M | +4.8% | 3/3 |
+| empty, 7 × 10 s (06:45) | 4.439 M | 4.551 M | +2.5% | 7/7 |
+| empty, 5 × 10 s, B first (reverse check) | 4.440 M | 4.636 M | +4.4% | 5/5 |
+| compute, 3 × 10 s (final commit) | 0.223 M | 0.226 M | +1.3% | 2/3 |
+| compute, 7 × 10 s (06:45) | 0.379 M | 0.387 M | +2.1% | 5/7 |
+
+#### 17.4 How to read it
+
+- The empty direction is reliable (12/12 rounds in the same-session runs, plus 3/3 on the final
+  commit); the magnitude is **+2.5% ~ +4.8%**. An intermediate 20 s run reached +5.4%.
+- compute flips sign between −0.8% and +3.2%: **noise, no claimed gain**.
+- Cross-session absolute values drift by ~7% (the same HEAD's empty median ranged 4.20–4.49 M),
+  so absolute comparisons across sessions are not valid.
+- There is no per-change single-variable control this round, only the combined A/B; the
+  "intended effect" column in 17.1 is a mechanism argument, not a measured per-change gain.
+- On the same commit `nexusflow_tests` passes 236/236 (four new regression tests included).
+
+#### 17.5 Reproduce
+
+Empty case; add `--workload compute --compute-iters 500` for compute:
+
+```bash
+./pipeline_benchmark --topology linear --modules 6 --capacity 64 \
+    --duration 10 --repeat 1 --cpus 8 --label A
+./pipeline_benchmark --topology linear --modules 6 --capacity 64 \
+    --duration 10 --repeat 1 --cpus 8 --label B
+```
+
+## Part III — Message timestamp A/B (2026-12-03)
+
+A/B of the built-in per-Message wall-clock read (A) versus no timestamp in
+`MessageMeta` (B):
+
+| Item | Value |
+| --- | --- |
+| A | `f268d57`, built-in timestamp read during construction |
+| B | `b926d6c`, built-in timestamp removed |
+| Machine | Intel i7-14700KF, Windows 11 |
+| Compiler | MSVC 19.40, Release |
+| Affinity | `--cpus 8` (first 8 logical CPUs) |
+| Command | `pipeline_benchmark --topology linear --modules 6 --capacity 64 --duration 10 --repeat 3 --cpus 8` |
+| Workloads | empty `--workload none`; compute `--workload compute --compute-iters 500` |
+| Observation | throughput under `--observe none`; latency in a separate `--observe full` run |
+| Raw data | [`comparison/results/message-timestamp-ab-windows-20261203.csv`](comparison/results/message-timestamp-ab-windows-20261203.csv) |
+
+Two sessions per implementation/workload, alternating order; each session is
+10 s × 3 measured repetitions plus one warm-up.
+
+| Case | A session medians (msg/s) | B session medians (msg/s) | B/A |
+| --- | ---: | ---: | ---: |
+| empty, observe none | 3,639,192 / 3,583,247 | 3,691,560 / 3,752,987 | +3.1% (both sessions) |
+| compute (500 iters), observe none | 426,572 / 423,649 | 421,441 / 426,744 | −0.2% (noise) |
+| empty, observe full | 3,543,303 / 3,648,565 | 3,483,273 / 3,616,669 | −1.3% (within session spread) |
+
+Latency (`observe full`, p50 / p95 / p99 in µs for the two sessions):
+
+| Implementation | session 1 | session 2 |
+| --- | --- | --- |
+| A | 34.25 / 78.5 / 82.5 | 35.25 / 79.5 / 84.5 |
+| B | 19.125 / 75.5 / 81.5 | 29.125 / 72.5 / 77.5 |
+
+Conclusion:
+
+- On the empty chain B is above A in both sessions, median about **+3.1%**; within-session spread is 1.9%–3.8%, so this is measurable but small.
+- The compute case differs by −0.2% and is masked by the workload; it does not support a throughput claim.
+- The `observe full` latency p50/p95/p99 values are lower for B in both sessions.
+  The p50 difference is clear (34.25/35.25 µs for A versus 19.125/29.125 µs for
+  B); p95/p99 are only a few µs lower. With two sessions this is directional
+  evidence, not a stable latency claim.
+- In that same `observe full` mode B's throughput is about 1.3% lower, within the
+  session spread; the observer cost is identical on both sides, so this
+  comparison only answers whether the message construction path got cheaper.
+- These numbers are valid only for this same-machine, same-compiler A/B. `COMPARISON.md` was not rerun and its cross-framework tables are unchanged.
