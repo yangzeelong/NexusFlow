@@ -90,7 +90,7 @@ jobs:
         # but not executed here.
         # CMake 4 (once the image moves there) rejects dependencies that declare
         # cmake_minimum_required below 3.5; yaml-cpp 0.8.0 still declares 3.4.
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DWITH_BENCHMARK=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWITH_BENCHMARK=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 
       - name: Build
         run: cmake --build build --parallel 16
