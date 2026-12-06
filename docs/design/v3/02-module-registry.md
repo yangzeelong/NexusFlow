@@ -25,3 +25,14 @@ Registry 汇总已注册 Module 的 Descriptor，并提供查询接口。Validat
 - Registry 的静态注册、显式注册及扩展注册顺序。
 - Module 版本兼容与能力发现。
 - 参数元数据是否需要支持条件显隐、动态选项和复杂嵌套结构。
+
+
+## Python Module Registry
+
+Python Module 的描述信息也必须进入统一 Module Registry，避免 Python SDK、Validator 和 Web Editor 分别维护一套元数据。
+
+- Python 扩展在服务端 / Embedded Runtime 初始化时注册 Module Descriptor。
+- Descriptor 至少描述稳定的 Module 标识、版本、输入输出 Port、参数 Schema 和扩展来源。
+- Pipeline Schema 只引用 Registry 中可用的 Module 标识和配置，不序列化 Python 类对象。
+- Remote Runtime 只允许 Pipeline 引用服务端已安装并注册的 Python Module；客户端本地定义的类不会自动出现在服务端 Registry。
+- Registry 应区分原生 C++ Module 与 Python Module 的实现来源，但对 Validator 和 Pipeline Model 提供统一查询契约。
