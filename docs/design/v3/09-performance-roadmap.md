@@ -156,7 +156,7 @@ NexusFlow 的定位需要兼顾实时处理和不丢数据，不能只追求“�
 
 - Embedded SDK：与直接 C++ 调用对照，测量 binding 调用和数据转换成本。
 - Remote SDK：测量本地到服务端的控制请求往返延迟，不用它推断 Core 消息处理吞吐。
-- Python Module（如纳入本版本）：单独测量 GIL、对象转换、跨语言调度和多 Worker 行为。
+- Python Module：单独测量 GIL、对象转换、跨语言调度和多 Worker 行为；第一版进程内执行，不测量 IPC 成本。
 - Web Editor：用不同规模 Pipeline 测量加载、编辑、校验反馈和保存耗时。
 
 每增加一个跨语言或进程边界，都要明确它位于控制路径还是数据路径，并给出对应的对照测试。
@@ -215,7 +215,7 @@ NexusFlow 的定位需要兼顾实时处理和不丢数据，不能只追求“�
 
 - [ ] 建立 Embedded C++ 对照测试。
 - [ ] 建立 Remote API 往返延迟测试。
-- [ ] 对 Python Module（若纳入本版本）单独测量跨语言成本。
+- [ ] 对 Python Module 单独测量跨语言成本。
 - [ ] 建立大规模 Pipeline 的 Web Editor 响应测试。
 
 **发布前**
@@ -227,3 +227,18 @@ NexusFlow 的定位需要兼顾实时处理和不丢数据，不能只追求“�
 ## GitHub 对应文档
 
 本页为 Notion「09 - 性能基线与优化计划」的 GitHub 文档版本。
+
+
+## Python Module 性能与边界成本
+
+第一版 Python Module 采用进程内执行，不引入 IPC。性能测试必须将 C++ / Python 边界成本与 Core 本身成本分开：
+
+- Python 回调单次调用开销：测量 Adapter 调用、GIL 获取 / 释放和参数封装成本。
+- Message 转换成本：分别测量小对象、普通 Payload 和较大数据对象的转换、复制与释放成本。
+- GIL 竞争：比较单 Worker、多 Worker 和多个 Python Module 实例下的吞吐与 P95/P99 延迟。
+- 混合 Pipeline：比较 C++ -> C++、C++ -> Python -> C++、Python -> Python 拓扑。
+- 生命周期成本：测量 Python Module 创建、初始化、停止和销毁耗时。
+- 内存成本：测量每个 Python Module 实例和逻辑 Worker Host 的额外 RSS。
+- 故障与异常路径：测量 Python Exception 转换成本，但不将进程内异常捕获等同于原生崩溃隔离。
+
+未来进程隔离启用后，再单独增加 IPC 往返、序列化、共享内存、Buffer 生命周期、Host 数量和子进程资源开销基准。不得将未来 IPC 成本计入第一版进程内执行的基准。
