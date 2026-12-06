@@ -40,3 +40,12 @@ NexusFlow 3.0 定位为面向实时数据流处理的可视化、可编程 Pipel
 - Runtime Service 的部署形态、配置文件与进程管理。
 - 认证、授权、租户与远程访问边界。
 - 3.0 首个可交付版本的功能范围。
+
+
+## Python Module 架构决策
+
+Python Module 是 NexusFlow 3.0 的正式能力。第一版采用进程内执行，由 C++ Runtime 通过 Python Module Adapter 调用用户实现的 Python `process()`；不启动独立 Python 子进程，不引入 IPC。
+
+架构上保留 Python Worker Host / Host Manager 抽象。第一版 Host 是 Runtime 进程内的逻辑对象，一个 Host 管理一组 Python Module。未来如引入进程隔离，已选择一个 Worker Host 承载一组 Python Module 作为隔离粒度，而不是每个 Module 一个进程。
+
+进程内执行的代价是 Python Module 与 Runtime 共享故障域。Python Exception 可映射为 ModuleError，但原生扩展崩溃或内存破坏仍可能终止 Runtime。进程隔离和安全沙箱均不属于第一版交付范围。
