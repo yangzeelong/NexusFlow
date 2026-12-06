@@ -28,6 +28,7 @@
 | [`releases/README.md`](releases/README.md) | Release Notes 结构、写作规则与自动生成流程 |
 | [`design/telemetry.md`](design/telemetry.md) | 运行期指标速查（边/模块/自定义指标） |
 | [`design/telemetry-design.md`](design/telemetry-design.md) | 指标系统的设计讨论 |
+| [`design/gpu-backend/README.md`](design/gpu-backend/README.md) | GPU Backend：Buffer 契约、设备生命周期、CUDA 扩展、测试策略与分阶段路线 |
 | [`blog/cache-line.md`](blog/cache-line.md) | 长文：cache line 原理（MESI、真/伪共享、字段行号、对齐、实战技巧） |
 | [`blog/nexusflow-perf-six-optimizations.md`](blog/nexusflow-perf-six-optimizations.md) | 长文：NexusFlow 六个微优化实录（空链吞吐 +32.6%） |
 | [`../benchmarks/README.md` 的「测量协议」节](../benchmarks/README.md#测量协议) | 测量协议与口径 |
