@@ -113,3 +113,15 @@ class MyModule(Module):
 - 未经验证的跨进程大 Payload / Tensor 零拷贝协议。
 
 这些内容保留为后续演进方向，不应混入第一版验收范围。
+
+### Python Module 执行线程模型（已确认）
+
+第一阶段，Python Module 仅支持独立线程执行模式，不支持 ThreadPool 模式。
+
+- C++ Module：继续支持现有的独立线程模式和 ThreadPool 模式。
+- Python Module：仅支持独立线程模式；每个 Python Module 使用 Runtime 当前独立线程执行模型。
+- Python Module 配置为 ThreadPool 模式时，必须在配置或启动阶段明确报错，不得静默退化为独立线程模式。
+- 该限制仅适用于 Python Module，不改变 C++ Module 的调度能力，也不要求修改 Runtime 的整体 ThreadPool 架构。
+- 多个 Python Module 仍可分别运行在不同线程中，并共用宿主 CPython Interpreter；进入 Python 回调时仍需遵循 GIL 管理规则。
+
+该决策用于降低第一阶段 Python Module 与共享线程池调度、生命周期及并发交互的复杂度。ThreadPool 支持可作为后续独立议题评估。
