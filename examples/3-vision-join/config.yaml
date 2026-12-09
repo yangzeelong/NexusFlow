@@ -1,0 +1,64 @@
+graph:
+  # Maximum in-flight messages per edge. Required: queue depth belongs to this pipeline.
+  messageQueueCapacity: 8
+  name: VideoAnalyticsPipeline
+
+  modules:
+    - name: StreamPuller
+      class: StreamPullerModule
+
+    - name: VideoDecoder
+      class: FrameDecoderModule
+      config:
+        skipInterval: 25
+
+    - name: PersonDetector
+      class: PersonDetectorModule
+      config:
+        modelPath: your/path/to/model1
+
+    - name: HeadDetector
+      class: HeadDetectorModule
+      config:
+        modelPath: your/path/to/model1
+        # Skip every 3rd output. PersonDetector still sends its half, so the
+        # join group below times out and HeadPersonFusion's OnDropped fires.
+        dropEvery: 3
+
+    - name: HeadPersonFusion
+      class: HeadPersonFusionModule
+      config:
+        syncInputs: true # Read by the worker: pair inputs by MessageMeta.messageId
+        joinTimeoutMs: 200 # Abandon a partial group after this long
+
+    - name: BehaviorAnalyzer
+      class: BehaviorAnalyzerModule
+      config:
+        modelPath: your/path/to/model1
+
+    - name: AlarmPusher
+      class: AlarmPusherModule
+      config:
+        savePath: result.txt
+
+  connections:
+    - from: StreamPuller
+      to: VideoDecoder
+
+    - from: VideoDecoder
+      to: HeadDetector
+
+    - from: VideoDecoder
+      to: PersonDetector
+
+    - from: HeadDetector
+      to: HeadPersonFusion
+
+    - from: PersonDetector
+      to: HeadPersonFusion
+
+    - from: HeadPersonFusion
+      to: BehaviorAnalyzer
+
+    - from: BehaviorAnalyzer
+      to: AlarmPusher

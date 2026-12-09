@@ -58,7 +58,7 @@ std::shared_ptr<Module> ModuleFactory::CreateModule(const std::string& className
 //  *
 //  * IMPORTANT: This macro must be called in the .cpp file of the module, NOT the .hpp file, to avoid multiple definition errors.
 //  *
-//  * @param moduleClassName The class name of the module to register (e.g., MockInputModule).
+//  * @param moduleClassName The class name of the module to register (e.g., InputModule).
 //  */
 // #define REGISTER_MODULE(moduleClassName)                                                                              \
 //     static bool registrar_##moduleClassName = []() {                                                                  \
@@ -70,7 +70,7 @@ std::shared_ptr<Module> ModuleFactory::CreateModule(const std::string& className
 // /**
 //  * @brief Unregisters a module with the ModuleFactory.
 //  * This macro calls the unregisterModule method on the factory singleton.
-//  * @param moduleClassName The class name of the module to register (e.g., MockInputModule).
+//  * @param moduleClassName The class name of the module to register (e.g., InputModule).
 //  */
 // #define UNREGISTER_MODULE(moduleClassName)                                          \
 //     static bool unregistrar_##moduleClassName = []() {                              \

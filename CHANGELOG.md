@@ -33,6 +33,21 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - copy-only Payload（显式删除移动构造、保留拷贝构造）同样可以被持有、普通复制、访问，
   并且默认可克隆：默认策略从 lvalue 拷贝构造返回对象，不需要移动构造。它与其他
   copy-constructible 类型走同一条默认路径。
+- 新增示例 `8-resource-payload` 与 `9-device-memory-payload`：前者用 move-only 的
+  `FrameBuffer` Payload 演示「复制共享 Holder、`CloneAble<T>` 显式克隆出独立 buffer」与资源只释放
+  一次；后者演示 Payload 通过 `shared_ptr` 指向设备内存时，「复制 Payload 只复制指针、设备内存仍
+  共享」，并由 `CloneAble<T>` 特化执行真正的设备拷贝。
+- 新增示例 `10-payload-lifetime` 与 `11-restart-semantics`：前者让 move-only Payload 跨真实
+  pipeline 边传递，演示 fan-out 共享 Holder、分支 `Clone()` 独立写入、以及每个 buffer 只释放
+  一次；后者在同一 pipeline 上执行 `Start -> Stop -> Start`，演示停止报告按 run 重置、
+  `*Total` 跨重启不回退、`ResetMetrics()` 只清 water mark。
+- 新增示例 `12-strict-lifecycle`、`13-stop-token`、`14-try-push`、`15-observability`、
+  `16-error-paths`：分别演示严格生命周期认证与拒绝、`StopRequested`/`InputStopRequested`/
+  `CancelRequested` 的协作停机、`TryPush` 非阻塞注入与 `Push` 背压、per-pipeline 日志
+  sink 与 `Profiler()` 的 p95/p99、以及 `Init` 回滚/`Start` 拒绝/缺失与环路 YAML。
+- 扩展示例 `3-vision-join` 与 `4-lifecycle-hooks`：前者用 `dropEvery` + `joinTimeoutMs`
+  演示 `kJoinTimeout` / `joinExpiredTotal` / `OnDropped`；后者新增
+  `--queue-full block|drop|drop-oldest`，分别演示阻塞、丢弃当前消息与驱逐最旧消息。
 - 微基准新增 `BM_MessageCopy` / `BM_MessageBorrow` / `BM_MessageMut` / `BM_MessageClone` /
   `BM_MessageCloneCustom`（64 B / 1 KB / 1 MB），并用载荷拷贝计数器断言 Copy 与 Mut 不复制
   Payload。
@@ -41,8 +56,14 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 
 - `README`、`AGENTS.md`、`benchmarks/README.md` 与性能博客不再把 `Message` 描述为 COW 容器。
   `MessageMeta::moduleTimingMs` 的 map-level COW 保持不变，与本变更无关。
-- 示例 1（`1-how-to-use`）与示例 3（`3-joined-vision-pipeline`）的分叉分支改为先取独立载荷
-  再写入；此前它们依赖 `Mut` 的隐式 detach，去掉 COW 后共享 Payload 会互相污染。
+- 示例 1（`1-basic-graph`，原 `1-how-to-use`）与示例 3（`3-vision-join`，原
+  `3-joined-vision-pipeline`）的分叉分支改为先取独立载荷再写入；此前它们依赖 `Mut` 的隐式 detach，
+  去掉 COW 后共享 Payload 会互相污染。
+- 示例目录与命名统一：`1-basic-graph` / `2-vision-linear` / `3-vision-join`，可执行目标改为
+  `nexusflow_basic_graph` / `nexusflow_vision_linear` / `nexusflow_vision_join`；模块类去掉
+  `My`/`Mock` 前缀（`InputModule`、`ProcessModule`、`FrameDecoderModule`、`PersonDetectorModule`
+  等），YAML `class:`、README 同步。示例 1 的 `PipelineMessage` 删除了无用的 mutex 与手写拷贝操作，
+  Payload 改为按值持有。
 
 ## [2.0.0-preview.1] - 2026-12-04
 

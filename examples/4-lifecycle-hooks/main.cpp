@@ -4,8 +4,13 @@
 //   OnError             - Process() threw; the worker keeps running
 //   OnDropped           - a message never reached its consumer (queue full here)
 //
-// Run:   nexusflow_lifecycle_hooks            (Stop,  OnStop(kNormal))
-//        nexusflow_lifecycle_hooks --cancel   (Cancel, OnStop(kCancelled))
+// Run:   nexusflow_lifecycle_hooks [--cancel] [--queue-full block|drop|drop-oldest]
+//
+// --queue-full selects what a stage does when its output queue is full:
+//   block        wait for room (the default; no message is lost)
+//   drop         discard the message being sent -> OnDropped(reason=queue-full)
+//   drop-oldest  evict the oldest queued message -> OnDropped(reason=evicted),
+//                counted in EdgeSnapshot::discardedTotal rather than droppedTotal
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Nexusflow.hpp>
@@ -122,12 +127,65 @@ private:
     int m_count = 0;
 };
 
+const char* PolicyName(QueueFullPolicy policy) {
+    switch (policy) {
+    case QueueFullPolicy::kBlock:
+        return "block";
+    case QueueFullPolicy::kDropCurrent:
+        return "drop";
+    case QueueFullPolicy::kDropOldest:
+        return "drop-oldest";
+    }
+    return "unknown";
+}
+
+bool ParsePolicy(const std::string& value, QueueFullPolicy& policy) {
+    if (value == "block") {
+        policy = QueueFullPolicy::kBlock;
+        return true;
+    }
+    if (value == "drop") {
+        policy = QueueFullPolicy::kDropCurrent;
+        return true;
+    }
+    if (value == "drop-oldest") {
+        policy = QueueFullPolicy::kDropOldest;
+        return true;
+    }
+    return false;
+}
+
+void PrintUsage(const char* program) {
+    LOG_ERROR("Usage: {} [--cancel] [--queue-full block|drop|drop-oldest]", program);
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
     example::InitLogging();
 
-    const bool cancel = (argc > 1 && std::string(argv[1]) == "--cancel");
+    bool cancel = false;
+    // Match the historical default: dropping is what makes OnDropped observable.
+    QueueFullPolicy policy = QueueFullPolicy::kDropCurrent;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--cancel") {
+            cancel = true;
+        } else if (arg == "--queue-full") {
+            if (i + 1 >= argc || !ParsePolicy(argv[++i], policy)) {
+                PrintUsage(argv[0]);
+                return -1;
+            }
+        } else if (arg.rfind("--queue-full=", 0) == 0) {
+            if (!ParsePolicy(arg.substr(std::string("--queue-full=").size()), policy)) {
+                PrintUsage(argv[0]);
+                return -1;
+            }
+        } else {
+            PrintUsage(argv[0]);
+            return -1;
+        }
+    }
 
     try {
         auto pipeline = PipelineBuilder()
@@ -144,9 +202,14 @@ int main(int argc, char* argv[]) {
 
         example::InitOrThrow(*pipeline);
 
-        // kDropCurrent: a full output queue drops the message instead of blocking,
-        // which is what makes OnDropped fire on the middle stage.
-        pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
+        // A full output queue drops the message instead of blocking, which is
+        // what makes OnDropped fire on the middle stage. kDropOldest keeps the
+        // newest frame instead: OnDropped still fires with reason=evicted, but
+        // the count is charged to the edge (EdgeSnapshot::discardedTotal), not
+        // to droppedTotal -- the producer already counted the message as
+        // processed and pushed.
+        pipeline->GetContext()->WithQueueFullPolicy(policy);
+        LOG_INFO("Queue-full policy: {}", PolicyName(policy));
 
         example::StartOrThrow(*pipeline);
         example::RunFor(cancel ? 1 : 3);
