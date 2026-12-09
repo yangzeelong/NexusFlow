@@ -127,24 +127,98 @@ private:
     }
 };
 
+namespace detail {
+// C++14 stand-in for std::void_t (C++17), used by the CloneAble detector below.
+template <typename...>
+struct MakeVoid {
+    using type = void;
+};
+
+template <typename... Ts>
+using VoidT = typename MakeVoid<Ts...>::type;
+} // namespace detail
+
+/**
+ * @brief Extension point that decides how a payload type is explicitly cloned.
+ *
+ * `Message` never copies a payload on its own; a new payload object is only
+ * produced when the caller asks for it with `Message::Clone()`. How that copy is
+ * made belongs to the payload, and this is where a payload says so.
+ *
+ * Default policy, no declaration needed by the user:
+ *  - copy-constructible payloads are cloneable, and Clone() is a copy construction;
+ *  - payloads that are not copy-constructible are not cloneable.
+ *
+ * A payload with special resource semantics specialises the template explicitly:
+ *
+ * @code
+ * template <>
+ * struct CloneAble<GpuBuffer> {
+ *     static GpuBuffer Clone(const GpuBuffer& src) { return src.CloneStorage(); }
+ * };
+ * @endcode
+ *
+ * The only accepted shape is `static T Clone(const T&)`, returning `T` by value;
+ * see `IsCloneAble<T>`. A payload that happens to have its own `Clone()` member
+ * is not treated as cloneable because of that. The specialisation must be visible
+ * before the payload is first used through `Message`.
+ */
+template <typename T, typename Enable = void>
+struct CloneAble {};
+
+// Copy-constructible payloads are cloneable by default. Clone returns the source
+// as an lvalue, so the return object is copy-initialised by the copy constructor:
+// a payload whose move constructor is deleted therefore stays cloneable, and a
+// copy-only payload can be cloned without ever being moved.
+template <typename T>
+struct CloneAble<T, typename std::enable_if<std::is_copy_constructible<T>::value>::type> {
+    static T Clone(const T& src) { return src; }
+};
+
+/**
+ * @brief Compile-time check that `CloneAble<T>` honours the clone protocol.
+ *
+ * True only when `CloneAble<T>::Clone` can be taken as exactly `T (*)(const T&)`:
+ * a static function, taking `const T&`, returning `T` by value. A wrong return
+ * type (`bool`, `T&`), a different parameter type, a non-static member, or only
+ * overloads that do not match are all rejected. If several overloads exist, the
+ * matching one is enough.
+ *
+ * This validates the interface shape only, never what a specialisation actually
+ * copies.
+ *
+ * The check is a cast of the overload set to that exact function pointer type, so
+ * when several overloads exist, the cast picks the one matching it; if none does,
+ * substitution fails and the payload counts as not cloneable.
+ */
+template <typename T, typename = void>
+struct IsCloneAble : std::false_type {};
+
+template <typename T>
+struct IsCloneAble<T, detail::VoidT<decltype(static_cast<T (*)(const T&)>(CloneAble<T>::Clone))>>
+    : std::true_type {};
+
 /**
  * @class Message
- * @brief A type-erased, shared message container with Copy-On-Write (COW) semantics.
+ * @brief A type-erased container for a payload, plus per-message metadata.
  *
- * This class holds an object of any type. Copying a Message is a cheap operation,
- * as it only duplicates a shared_ptr. The underlying data is shared among all copies.
+ * The payload lives in a `std::shared_ptr`-held holder. Copying a Message copies
+ * that pointer only: the payload is shared, never duplicated. `Borrow<T>()` /
+ * `BorrowPtr<T>()` read it, `Mut<T>()` / `MutPtr<T>()` write it, and mutating
+ * through one Message is visible through every Message that shares the holder.
+ * That is a deliberate consequence of sharing, not a hidden copy.
  *
- * When a mutable reference to the data is requested via `Mut<T>()`, the container
- * checks if the data is shared. If it is, a deep copy of the data is created
- * transparently, ensuring that modifications do not affect other Message instances
- * sharing the original data. This "Copy-On-Write" behavior makes it cheap to
- * broadcast into multi-threaded pipelines while keeping the copies independent.
+ * A separate payload object is produced only by `Message::Clone()`, which goes
+ * through `CloneAble<T>`; payloads that are not cloneable throw
+ * `std::logic_error`. Whether the clone copies internal resources is the
+ * payload's business, so Clone is not an unconditional deep copy.
  *
- * Thread-safety: once copied, distinct Message objects are independent, and the
- * shared_ptr control block keeps the payload alive across threads. The Message
- * wrapper itself is not synchronized: calling Mut<T>() or copying the same
- * Message object concurrently from several threads requires external locking,
- * because detach_if_shared() performs a non-atomic use_count() check.
+ * Thread-safety: the shared_ptr control block keeps the payload alive across
+ * threads, and distinct Message objects may be read concurrently. Message adds no
+ * lock and makes no promise about concurrent access to one Message object or
+ * about concurrent writes to a shared payload; that needs external
+ * synchronisation. Reference counting being thread-safe does not make the
+ * payload thread-safe.
  */
 class Message {
 public:
@@ -152,7 +226,7 @@ public:
 
     /**
      * @brief Constructs a Message with the given data.
-     * @tparam T The type of the data. Must be copyable or movable, and not a reference or pointer.
+     * @tparam T The type of the data. Must be movable or copyable, and not a reference or pointer.
      * @param data The data to store in the Message, moved or copied.
      * @param sourceName The name of the source of the message.
      */
@@ -161,7 +235,6 @@ public:
                                           (std::is_copy_constructible<DT>::value || std::is_move_constructible<DT>::value) &&
                                           (!std::is_reference<DT>::value && !std::is_pointer<DT>::value)>>
     explicit Message(T&& data, std::string sourceName = "") {
-        static_assert(std::is_copy_constructible<DT>::value, "Type must be copy-constructible for COW semantics.");
         static_assert(!std::is_reference<DT>::value && !std::is_pointer<DT>::value, "Type must not be a reference or pointer");
 
         // Create a shared_ptr to a Model<DT> containing the data
@@ -172,7 +245,7 @@ public:
     }
 
     // --- Copy, Move, and Default Operations ---
-    // Default operations are perfect for COW: copying is a cheap shared_ptr copy.
+    // Copying only copies the holder pointer: the payload stays shared.
     Message(const Message& other) = default;
     Message& operator=(const Message& other) = default;
     Message(Message&& other) noexcept = default;
@@ -180,16 +253,28 @@ public:
     ~Message() = default;
 
     /**
-     * @brief Creates an explicit deep copy of the message.
-     * @return A new Message instance with its own unique copy of the data and metadata.
+     * @brief Reports whether the payload can be cloned by Clone().
+     *
+     * False for an empty Message and for a payload whose type is not cloneable
+     * (see CloneAble<T>).
+     */
+    bool IsCloneable() const { return HasData() && m_content->IsCloneable(); }
+
+    /**
+     * @brief Clones the message into a new holder, using CloneAble<T> for the payload.
+     * @return A new Message owning a separately obtained payload, with the metadata
+     *         copied as usual. An empty Message yields an empty Message.
+     * @throws std::logic_error if the payload type is not cloneable.
+     *
+     * The payload is produced by CloneAble<T>::Clone; whether internal resources
+     * are copied or shared is decided there, so this is not an unconditional deep
+     * copy.
      */
     Message Clone() const {
         if (!HasData()) return {};
 
         Message clone;
-        // Perform a deep copy of the content
         clone.m_content = m_content->Clone();
-        // Copy metadata
         clone.m_metaData = m_metaData;
         return clone;
     }
@@ -206,7 +291,7 @@ public:
 
     inline MessageMeta& MetaData() { return m_metaData; }
 
-    // --- Rust-style COW Accessors: Reference and Pointer Based ---
+    // --- Accessors: reference and pointer based ---
 
     // --- Reference-based (throwing) accessors ---
 
@@ -219,13 +304,19 @@ public:
         return static_cast<const Model<T>*>(m_content.get())->m_data;
     }
 
+    /**
+     * @brief Gets a mutable reference to the payload.
+     *
+     * Writes the payload held by this Message. No detach happens: if other
+     * Messages share the holder, they see this change too.
+     * @throws std::runtime_error if the Message is empty or holds another type.
+     */
     template <typename T>
     T& Mut() {
         if (!HasType<T>()) {
             throw std::runtime_error("Message type mismatch or empty. Requested: " + std::string(typeid(T).name()) +
                                      ", Actual: " + (m_content ? m_content->getTypeIndex().name() : "[null]"));
         }
-        detach_if_shared();
         return static_cast<Model<T>*>(m_content.get())->m_data;
     }
 
@@ -233,7 +324,7 @@ public:
 
     /**
      * @brief Borrows an immutable pointer to the contained data.
-     * This is a read-only operation and will NOT trigger a copy.
+     * This is a read-only operation and never produces a copy.
      * @tparam T The expected type of the data.
      * @return A const pointer to the data, or `nullptr` if the message is empty or the type does not match.
      */
@@ -247,7 +338,9 @@ public:
 
     /**
      * @brief Gets a mutable pointer to the contained data.
-     * This is a write operation. If the data is shared, it will trigger a deep copy (COW).
+     *
+     * Writes the shared payload; no detach or copy happens. Use Message::Clone()
+     * first if an independent payload is wanted.
      * @tparam T The expected type of the data.
      * @return A mutable pointer to the data, or `nullptr` if the message is empty or the type does not match.
      */
@@ -256,8 +349,6 @@ public:
         if (!HasType<T>()) {
             return nullptr;
         }
-        // The core COW logic: detach (clone) the data if it's shared.
-        detach_if_shared();
         return &static_cast<Model<T>*>(m_content.get())->m_data;
     }
 
@@ -279,36 +370,48 @@ private:
     struct Concept {
         virtual ~Concept() = default;
         virtual std::type_index getTypeIndex() const noexcept = 0;
-        virtual std::shared_ptr<Concept> Clone() const = 0; // For deep copying
+        virtual bool IsCloneable() const noexcept = 0;
+        virtual std::shared_ptr<Concept> Clone() const = 0;
     };
 
     template <typename T>
     struct Model final : Concept {
-        // T must be copy-constructible to support the Clone operation for COW.
-        static_assert(std::is_copy_constructible<T>::value, "Type T must be copy-constructible for Message's COW feature.");
+        // A payload only has to arrive somehow: copy-only types (move ctor
+        // explicitly deleted) can be held, copied and accessed just like move-only
+        // ones. The two constructors below are selected per availability rather
+        // than taking T by value, which would force a move for every payload.
+        static_assert(std::is_copy_constructible<T>::value || std::is_move_constructible<T>::value,
+                      "Type T must be copy- or move-constructible to be held by a Message.");
 
-        explicit Model(T data) : m_data(std::move(data)) {}
+        explicit Model(const T& data) : m_data(data) {}
+
+        template <typename U = T, typename = std::enable_if_t<std::is_move_constructible<U>::value>>
+        explicit Model(T&& data) : m_data(std::move(data)) {}
 
         std::type_index getTypeIndex() const noexcept override { return std::type_index(typeid(T)); }
 
-        // Clone creates a new shared_ptr holding a new Model with a copy of m_data.
+        bool IsCloneable() const noexcept override { return IsCloneAble<T>::value; }
+
+        // Dispatch on IsCloneAble<T> so that a payload which cannot be cloned never
+        // requires CloneAble<T>::Clone to exist: holding, copying and accessing such
+        // a payload must not fail to compile. Only CloneImpl(true_type) names it.
         std::shared_ptr<Concept> Clone() const override {
-            return std::make_shared<Model<T>>(m_data); // Deep copy of m_data
+            return CloneImpl(std::integral_constant<bool, IsCloneAble<T>::value>());
         }
 
         T m_data; // The actual data is stored here.
-    };
 
-    // --- COW Helper ---
-    /**
-     * @brief If the content is shared (use_count > 1), replaces it with a deep copy.
-     * This is the "Copy-On-Write" part of the implementation.
-     */
-    void detach_if_shared() {
-        if (m_content && m_content.use_count() > 1) {
-            m_content = m_content->Clone();
+    private:
+        std::shared_ptr<Concept> CloneImpl(std::true_type) const {
+            return std::make_shared<Model<T>>(CloneAble<T>::Clone(m_data));
         }
-    }
+
+        std::shared_ptr<Concept> CloneImpl(std::false_type) const {
+            throw std::logic_error("Message::Clone(): payload type is not cloneable (no CloneAble<T> "
+                                   "specialisation with 'static T Clone(const T&)'): " +
+                                   std::string(typeid(T).name()));
+        }
+    };
 
     // --- Static Helpers ---
     static uint64_t GenerateMessageId() {

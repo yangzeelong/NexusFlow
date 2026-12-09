@@ -126,3 +126,135 @@ static void BM_TypeErasure_Process(benchmark::State& state) {
     benchmark::DoNotOptimize(processed_sum);
 }
 BENCHMARK(BM_TypeErasure_Process);
+
+// ========================================================================
+// Benchmark 4: Copy / Borrow / Mut / Clone across payload sizes
+//
+// Pins the v2.0 Message contract: a plain copy and a mutable access share the
+// payload holder, so neither touches the payload; only Clone() produces a new
+// payload, and only Clone() cost should grow with payload size in both cases.
+// The byte counters below catch a regression that silently copies on copy or
+// mut, which timing alone could hide.
+// ========================================================================
+
+namespace {
+
+// Payload with a byte-sized body, plus a copy counter so the benchmark can prove
+// that copy / mut do not copy it.
+struct SizedPayload {
+    std::vector<unsigned char> bytes;
+    long copies = 0;
+
+    explicit SizedPayload(std::size_t size) : bytes(size, 0x5A) {}
+
+    SizedPayload(const SizedPayload& other) : bytes(other.bytes), copies(other.copies + 1) {}
+    // Declared so building a Message from a temporary moves instead of copying;
+    // otherwise the holder would have to copy the payload and count a copy.
+    SizedPayload(SizedPayload&& other) noexcept : bytes(std::move(other.bytes)), copies(other.copies) {}
+    SizedPayload& operator=(const SizedPayload& other) {
+        bytes = other.bytes;
+        copies = other.copies + 1;
+        return *this;
+    }
+};
+
+} // namespace
+
+static void BM_MessageCopy(benchmark::State& state) {
+    const std::size_t payloadSize = static_cast<std::size_t>(state.range(0));
+    const type_erasure::Message original = nexusflow::MakeMessage(SizedPayload(payloadSize));
+    type_erasure::Message copy;
+
+    for (auto _ : state) {
+        copy = original;
+        benchmark::DoNotOptimize(copy);
+    }
+
+    const auto* payload = original.BorrowPtr<SizedPayload>();
+    if (payload == nullptr || payload->copies != 0) {
+        state.SkipWithError("Message copy must not copy the payload");
+    }
+    state.SetItemsProcessed(state.iterations());
+}
+BENCHMARK(BM_MessageCopy)->Arg(64)->Arg(1024)->Arg(1024 * 1024);
+
+static void BM_MessageBorrow(benchmark::State& state) {
+    const std::size_t payloadSize = static_cast<std::size_t>(state.range(0));
+    const type_erasure::Message msg = nexusflow::MakeMessage(SizedPayload(payloadSize));
+
+    for (auto _ : state) {
+        const auto* payload = msg.BorrowPtr<SizedPayload>();
+        benchmark::DoNotOptimize(payload);
+    }
+}
+BENCHMARK(BM_MessageBorrow)->Arg(64)->Arg(1024)->Arg(1024 * 1024);
+
+static void BM_MessageMut(benchmark::State& state) {
+    const std::size_t payloadSize = static_cast<std::size_t>(state.range(0));
+    type_erasure::Message msg = nexusflow::MakeMessage(SizedPayload(payloadSize));
+    // A second alias makes the holder shared: the old COW implementation would
+    // clone the payload here on every Mut, this one must not.
+    const type_erasure::Message alias = msg;
+
+    for (auto _ : state) {
+        auto* payload = msg.MutPtr<SizedPayload>();
+        benchmark::DoNotOptimize(payload);
+    }
+
+    // Inspect the payload msg actually holds *after* the loop. Under the old COW,
+    // MutPtr replaced msg's holder with a fresh clone, so this object is the one
+    // whose counter proves a copy happened; checking the alias instead would still
+    // read the untouched original and the assertion would never fire.
+    const auto* payload = msg.BorrowPtr<SizedPayload>();
+    if (payload == nullptr || payload->copies != 0) {
+        state.SkipWithError("Mut must not copy a shared payload");
+    }
+}
+BENCHMARK(BM_MessageMut)->Arg(64)->Arg(1024)->Arg(1024 * 1024);
+
+static void BM_MessageClone(benchmark::State& state) {
+    const std::size_t payloadSize = static_cast<std::size_t>(state.range(0));
+    const type_erasure::Message original = nexusflow::MakeMessage(SizedPayload(payloadSize));
+
+    for (auto _ : state) {
+        const type_erasure::Message clone = original.Clone();
+        benchmark::DoNotOptimize(clone);
+    }
+    state.SetBytesProcessed(static_cast<long>(state.iterations() * state.range(0)));
+}
+BENCHMARK(BM_MessageClone)->Arg(64)->Arg(1024)->Arg(1024 * 1024);
+
+// Clone through a CloneAble<T> specialisation, to compare the custom route with
+// the default copy-construction route above.
+namespace {
+
+struct CustomClonedPayload {
+    std::vector<unsigned char> bytes;
+
+    explicit CustomClonedPayload(std::size_t size) : bytes(size, 0x5A) {}
+};
+
+} // namespace
+
+namespace nexusflow {
+template <>
+struct CloneAble<CustomClonedPayload> {
+    static CustomClonedPayload Clone(const CustomClonedPayload& src) {
+        CustomClonedPayload out(0);
+        out.bytes.assign(src.bytes.begin(), src.bytes.end());
+        return out;
+    }
+};
+} // namespace nexusflow
+
+static void BM_MessageCloneCustom(benchmark::State& state) {
+    const std::size_t payloadSize = static_cast<std::size_t>(state.range(0));
+    const type_erasure::Message original = nexusflow::MakeMessage(CustomClonedPayload(payloadSize));
+
+    for (auto _ : state) {
+        const type_erasure::Message clone = original.Clone();
+        benchmark::DoNotOptimize(clone);
+    }
+    state.SetBytesProcessed(static_cast<long>(state.iterations() * state.range(0)));
+}
+BENCHMARK(BM_MessageCloneCustom)->Arg(64)->Arg(1024)->Arg(1024 * 1024);

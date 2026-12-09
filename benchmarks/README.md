@@ -11,7 +11,7 @@ CPU 横评的正式结果（测试机配置、编译选项、用例细节、各�
 
 | 文件 | 目标 | 说明 |
 | --- | --- | --- |
-| `BenchmarkMessage.cpp` + `benchmark_main.cpp` | `nexusflow_benchmarks` | Google Benchmark 微基准：消息创建/广播（拷贝）/数据访问两种实现对比 |
+| `BenchmarkMessage.cpp` + `benchmark_main.cpp` | `nexusflow_benchmarks` | Google Benchmark 微基准：消息创建/广播（拷贝）/数据访问两种实现对比；以及 `BM_MessageCopy` / `BM_MessageBorrow` / `BM_MessageMut` / `BM_MessageClone` / `BM_MessageCloneCustom` 在 64 B / 1 KB / 1 MB 载荷上的开销（Copy 与 Mut 断言不复制载荷） |
 | `pipeline_benchmark.cpp` | `pipeline_benchmark` | 端到端吞吐与延迟扫描：`--topology diamond|linear|inject`、`--baseline`、`--observe`、`--modules`、`--branches`、`--capacity`、`--payload`、`--payload-fresh`、`--sync-inputs`、`--workload`、`--cpus`、`--push-mode`、`--straggler-us`、`--pool-size`、`--queue-full`、`--timings`、`--fps` / `--burst --period-ms`（源端定速/突发，diamond|linear）、`--duration`、`--repeat`；自己带 `main()`。框架自身的参数扫描与跨框架横评见 [`PERFORMANCE.md`](PERFORMANCE.md)（中文 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md)） |
 | `LatencyHistogram.hpp` / `ProcessCpuTime.hpp` / `ProcessMemory.hpp` | — | 对数桶直方图（P50/P99）、CPU 时间与常驻内存采集 |
 | `BenchmarkNodes.hpp` / `BenchmarkTopology.hpp` | — | 基准用的模块与拓扑构造器（线性 / 扇出扇入 / 外部注入）；`WorkloadModule` 提供 delay / compute / memory 三种负载 |
@@ -55,7 +55,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 - `raw-alloc`：每条消息 `make_shared` 一个 payload 包装（同框架 `MakeMessage()` 的分配量）；
 - `raw-message`：消息直接用框架的 `nexusflow::Message`（`MakeMessage` 建、`BorrowPtr` 读时间戳），**队列与消息层和框架完全同构**。
 
-于是：`raw→raw-alloc` = 每消息分配成本；`raw-alloc→raw-message` = Message 自身（元数据/类型擦除/COW）；`raw-message→框架` = Module/Worker/Dispatcher 调度成本。
+于是：`raw→raw-alloc` = 每消息分配成本；`raw-alloc→raw-message` = Message 自身（元数据/类型擦除/共享 Holder）；`raw-message→框架` = Module/Worker/Dispatcher 调度成本。
 三者都不分批，所以和它们对比时框架侧也是每条消息一次调用。
 
 2.0 起框架不再攒批，`--batch` 参数已从 harness 删除：一次 `Process()` 只处理一条消息。

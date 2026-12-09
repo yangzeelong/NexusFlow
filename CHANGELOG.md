@@ -5,6 +5,45 @@
 [Semantic Versioning](https://semver.org/)。v1.0.0 起，公开头文件
 (`include/nexusflow/`) 中的 API 按 semver 承诺。
 
+## [Unreleased]
+
+Message 不再承担 Copy-on-Write（ADR-005）：复制共享 Payload Holder，可变访问直接写共享
+Payload，独立副本只能通过显式 `Clone()` 取得。
+
+### Removed
+
+- **breaking**：移除 `Message` 的隐式 Copy-on-Write。`Mut<T>()` / `MutPtr<T>()` 不再在 Holder
+  被共享时 detach 或复制 Payload，它们直接修改当前共享 Payload；所有共享同一 Holder 的
+  Message 别名都能观察到修改。需要独立数据时先调用 `Message::Clone()`。
+- 删除仅为 Payload COW 服务的 `detach_if_shared()` 与 `Model<T>` 的 copy-constructible
+  `static_assert`。依赖「`Mut` 自动隔离」的代码必须改为显式 `Clone()`。
+
+### Added
+
+- 新增公开扩展点 `nexusflow::CloneAble<T>`：copy-constructible 类型默认以拷贝构造实现
+  `Clone`，不可复制类型默认不支持；特殊资源类型通过显式特化提供
+  `static T Clone(const T&)`。
+- 新增编译期检测器 `nexusflow::IsCloneAble<T>`：仅接受精确签名 `T (*)(const T&)`
+  （C++14 SFINAE，经 `static_cast<T (*)(const T&)>`）。返回 `bool` / `T&`、参数不是
+  `const T&`、非静态成员函数均不通过；存在重载时只有匹配的重载有效。
+- 新增 `Message::IsCloneable()`：空 Message 返回 `false`。`Message::Clone()` 改为显式克隆，
+  经 `CloneAble<T>` 产生新 Payload Holder 并复制 `MessageMeta`；不可克隆类型抛
+  `std::logic_error`。空 Message 的 `Clone()` 返回空 Message。
+- move-only Payload 现在可以被 Message 持有、普通复制和访问；只有 `Clone()` 不可用。
+- copy-only Payload（显式删除移动构造、保留拷贝构造）同样可以被持有、普通复制、访问，
+  并且默认可克隆：默认策略从 lvalue 拷贝构造返回对象，不需要移动构造。它与其他
+  copy-constructible 类型走同一条默认路径。
+- 微基准新增 `BM_MessageCopy` / `BM_MessageBorrow` / `BM_MessageMut` / `BM_MessageClone` /
+  `BM_MessageCloneCustom`（64 B / 1 KB / 1 MB），并用载荷拷贝计数器断言 Copy 与 Mut 不复制
+  Payload。
+
+### Changed
+
+- `README`、`AGENTS.md`、`benchmarks/README.md` 与性能博客不再把 `Message` 描述为 COW 容器。
+  `MessageMeta::moduleTimingMs` 的 map-level COW 保持不变，与本变更无关。
+- 示例 1（`1-how-to-use`）与示例 3（`3-joined-vision-pipeline`）的分叉分支改为先取独立载荷
+  再写入；此前它们依赖 `Mut` 的隐式 detach，去掉 COW 后共享 Payload 会互相污染。
+
 ## [2.0.0-preview.1] - 2026-12-04
 
 2.0.0 收敛执行契约与停机语义：一条消息一次 `Process`，模块获得可冲刷、可清理的停止钩子。
