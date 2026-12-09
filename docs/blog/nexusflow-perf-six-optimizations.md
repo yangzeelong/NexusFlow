@@ -27,7 +27,7 @@ NexusFlow 是一个 C++14 的数据流/DAG 流水线框架：
 
 - 每个模块一个工作线程；
 - 每条边是一个 SPSC（单生产者单消费者）环形队列；
-- 队列里存的是 `nexusflow::Message`（COW，`shared_ptr` 载荷 + 元数据）。
+- 队列里存的是 `nexusflow::Message`（`shared_ptr` 载荷 Holder + 元数据，复制只共享 Holder）。
 
 基准是一条 6 模块线性链：`source → 4 个 stage → sink`，一条消息要经过 5 条边，也就是同一个 `Message` 被移动 5 次，每次都在两个不同核心之间交接。
 
@@ -61,7 +61,7 @@ NexusFlow 是一个 C++14 的数据流/DAG 流水线框架：
 
 ```
 Message (80 B)
-├── std::shared_ptr<Concept> m_content   16 B   // 载荷（COW）
+├── std::shared_ptr<Concept> m_content   16 B   // 载荷 Holder（复制共享）
 └── MessageMeta m_metaData               64 B
     ├── uint64_t messageId                 8 B
     ├── uint64_t timestamp                 8 B

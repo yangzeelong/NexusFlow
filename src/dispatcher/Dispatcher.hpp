@@ -40,7 +40,7 @@ public:
     /**
      * @brief Broadcasts a message to all configured output queues.
      * @details Each subscriber receives its own copy of the message; Message
-     * copies are cheap because the payload is shared copy-on-write. Pushes are
+     * copies are cheap because they share one payload holder. Pushes are
      * blocking, so a slow subscriber applies backpressure to the producer.
      * @param msg The message to broadcast.
      */

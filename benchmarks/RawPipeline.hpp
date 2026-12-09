@@ -113,7 +113,7 @@ struct RawBoxedFactory {
  * the queue and the message layer identical and leaves only Module / Worker /
  * Dispatcher as the difference. Comparing against it is what splits the
  * framework's cost into "the Message itself" (allocation, metadata, type
- * erasure, COW) and "the dispatch around it".
+ * erasure, shared holder) and "the dispatch around it".
  */
 struct RawMessageFactory {
     using Message = nexusflow::Message;

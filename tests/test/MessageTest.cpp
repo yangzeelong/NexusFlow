@@ -3,20 +3,81 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // Use the nexusflow namespace for convenience.
 using namespace nexusflow;
 
+namespace {
+
+// Counts payload copy constructions so a test can prove that ordinary Message
+// copies, Mut and MutPtr never copy the payload.
+std::atomic<int> g_payloadCopies{0};
+std::atomic<int> g_cloneCalls{0};
+
+struct TrackedPayload {
+    int value = 0;
+
+    TrackedPayload() = default;
+    explicit TrackedPayload(int v) : value(v) {}
+    TrackedPayload(const TrackedPayload& other) : value(other.value) { g_payloadCopies.fetch_add(1); }
+    TrackedPayload(TrackedPayload&& other) noexcept : value(other.value) {}
+    TrackedPayload& operator=(const TrackedPayload& other) {
+        value = other.value;
+        g_payloadCopies.fetch_add(1);
+        return *this;
+    }
+    TrackedPayload& operator=(TrackedPayload&& other) noexcept {
+        value = other.value;
+        return *this;
+    }
+};
+
+// A move-only payload whose clone semantics are supplied by an explicit
+// CloneAble specialisation; Clone counts how often it is entered.
+struct MoveOnlyClonePayload {
+    int value = 0;
+
+    MoveOnlyClonePayload() = default;
+    explicit MoveOnlyClonePayload(int v) : value(v) {}
+    MoveOnlyClonePayload(const MoveOnlyClonePayload&) = delete;
+    MoveOnlyClonePayload& operator=(const MoveOnlyClonePayload&) = delete;
+    MoveOnlyClonePayload(MoveOnlyClonePayload&& other) noexcept : value(other.value) {}
+    MoveOnlyClonePayload& operator=(MoveOnlyClonePayload&& other) noexcept {
+        value = other.value;
+        return *this;
+    }
+};
+
+} // namespace
+
+namespace nexusflow {
+template <>
+struct CloneAble<MoveOnlyClonePayload> {
+    static MoveOnlyClonePayload Clone(const MoveOnlyClonePayload& src) {
+        g_cloneCalls.fetch_add(1);
+        MoveOnlyClonePayload out;
+        out.value = src.value;
+        return out;
+    }
+};
+} // namespace nexusflow
+
 // --- Test Fixture ---
 // A test fixture can be used to share setup and teardown code between tests.
 class MessageTest : public ::testing::Test {
 protected:
-    void SetUp() override {}
+    void SetUp() override {
+        g_payloadCopies.store(0);
+        g_cloneCalls.store(0);
+    }
 
     void TearDown() override {}
 };
@@ -82,58 +143,245 @@ TEST_F(MessageTest, DataAccess) {
     EXPECT_EQ(mut_double_ptr, nullptr);
 }
 
-// --- Core Copy-On-Write (COW) Test ---
-TEST_F(MessageTest, CopyOnWrite) {
-    // 1. Create an original message and a copy.
-    auto original_msg = MakeMessage(std::vector<int>{1, 2, 3});
-    auto shared_copy = original_msg; // Cheap copy, data is shared.
+// --- Empty Message Behavior ---
+TEST_F(MessageTest, EmptyMessageAccessFollowsExistingContract) {
+    Message empty_msg;
 
-    // Verify that data is identical initially.
-    EXPECT_EQ(original_msg.Borrow<std::vector<int>>()[1], 2);
-    EXPECT_EQ(shared_copy.Borrow<std::vector<int>>()[1], 2);
-
-    // 2. Perform a mutable operation on the copy, which should trigger COW.
-    shared_copy.Mut<std::vector<int>>()[1] = 99;
-
-    // 3. Verify that the copy's data has been modified.
-    EXPECT_EQ(shared_copy.Borrow<std::vector<int>>()[1], 99);
-
-    // 4. Verify that the original message's data has *not* been modified.
-    EXPECT_EQ(original_msg.Borrow<std::vector<int>>()[1], 2);
+    EXPECT_THROW(empty_msg.Borrow<int>(), std::runtime_error);
+    EXPECT_THROW(empty_msg.Mut<int>(), std::runtime_error);
+    EXPECT_EQ(empty_msg.BorrowPtr<int>(), nullptr);
+    EXPECT_EQ(empty_msg.MutPtr<int>(), nullptr);
 }
 
-TEST_F(MessageTest, CopyOnWriteWithPtr) {
-    // Test COW semantics using the pointer-based MutPtr.
-    auto original_msg = MakeMessage(std::string("original"));
-    auto shared_copy = original_msg;
+// --- §7.1 Plain copies share the holder ---
+TEST_F(MessageTest, CopiesShareThePayloadHolder) {
+    auto original = MakeMessage(std::vector<int>{1, 2, 3});
+    auto copy = original; // Cheap copy: the payload stays shared.
 
-    auto* str_ptr = shared_copy.MutPtr<std::string>();
+    EXPECT_EQ(original.Borrow<std::vector<int>>()[1], 2);
+    EXPECT_EQ(copy.Borrow<std::vector<int>>()[1], 2);
+
+    // Mut writes through the shared holder, so the other alias sees it.
+    copy.Mut<std::vector<int>>()[1] = 99;
+
+    EXPECT_EQ(copy.Borrow<std::vector<int>>()[1], 99);
+    EXPECT_EQ(original.Borrow<std::vector<int>>()[1], 99);
+}
+
+TEST_F(MessageTest, MutPtrWritesThroughTheSharedHolder) {
+    auto original = MakeMessage(std::string("original"));
+    auto copy = original;
+
+    auto* str_ptr = copy.MutPtr<std::string>();
     ASSERT_NE(str_ptr, nullptr);
     *str_ptr += " (modified)";
 
-    EXPECT_EQ(shared_copy.Borrow<std::string>(), "original (modified)");
-    EXPECT_EQ(original_msg.Borrow<std::string>(), "original");
+    EXPECT_EQ(copy.Borrow<std::string>(), "original (modified)");
+    EXPECT_EQ(original.Borrow<std::string>(), "original (modified)");
 }
 
-// --- Clone Test ---
-TEST_F(MessageTest, Clone) {
-    auto original_msg = MakeMessage(42, "SourceA");
-    auto cloned_msg = original_msg.Clone();
+TEST_F(MessageTest, CopyAndMutNeverCopyThePayload) {
+    Message msg = MakeMessage(TrackedPayload(7));
+    ASSERT_EQ(g_payloadCopies.load(), 0);
 
-    // 1. Verify that the cloned message is not empty and has the correct type.
-    ASSERT_TRUE(cloned_msg.HasData());
-    ASSERT_TRUE(cloned_msg.HasType<int>());
+    Message copy = msg;
+    EXPECT_EQ(g_payloadCopies.load(), 0) << "copying a Message must not copy the payload";
 
-    // 2. Modify the cloned message.
-    cloned_msg.Mut<int>() = 99;
+    copy.Mut<TrackedPayload>().value = 8;
+    EXPECT_EQ(g_payloadCopies.load(), 0) << "Mut must not detach or copy the payload";
+    EXPECT_EQ(msg.Borrow<TrackedPayload>().value, 8) << "the shared payload sees the write";
 
-    // 3. Verify the cloned message is modified, but the original is unaffected.
-    EXPECT_EQ(cloned_msg.Borrow<int>(), 99);
-    EXPECT_EQ(original_msg.Borrow<int>(), 42);
+    auto* ptr = copy.MutPtr<TrackedPayload>();
+    ASSERT_NE(ptr, nullptr);
+    ptr->value = 9;
+    EXPECT_EQ(g_payloadCopies.load(), 0) << "MutPtr must not detach or copy the payload";
+    EXPECT_EQ(msg.Borrow<TrackedPayload>().value, 9);
 
-    // 4. Verify that the metadata was also copied.
-    EXPECT_EQ(original_msg.GetMetaData().sourceName, cloned_msg.GetMetaData().sourceName);
-    EXPECT_EQ(original_msg.GetMetaData().messageId, cloned_msg.GetMetaData().messageId);
+    EXPECT_EQ(g_cloneCalls.load(), 0) << "ordinary access must not enter CloneAble";
+}
+
+TEST_F(MessageTest, EmptyMessageCopiesAreHarmless) {
+    Message empty_msg;
+    Message copy = empty_msg;
+    Message assigned;
+    assigned = copy;
+
+    EXPECT_FALSE(copy.HasData());
+    EXPECT_FALSE(assigned.HasData());
+    EXPECT_EQ(copy.BorrowPtr<int>(), nullptr);
+}
+
+// --- §7.2 Explicit Clone ---
+TEST_F(MessageTest, CloneCreatesAnIndependentHolder) {
+    auto original = MakeMessage(42, "SourceA");
+    auto cloned = original.Clone();
+
+    ASSERT_TRUE(cloned.HasData());
+    ASSERT_TRUE(cloned.HasType<int>());
+
+    cloned.Mut<int>() = 99;
+
+    EXPECT_EQ(cloned.Borrow<int>(), 99);
+    EXPECT_EQ(original.Borrow<int>(), 42);
+}
+
+TEST_F(MessageTest, CloneCopiesMetadata) {
+    auto original = MakeMessage(42, "SourceA");
+    original.MetaData().SetModuleTimingMs("stage", 1.25);
+
+    auto cloned = original.Clone();
+
+    EXPECT_EQ(cloned.GetMetaData().sourceName, original.GetMetaData().sourceName);
+    EXPECT_EQ(cloned.GetMetaData().messageId, original.GetMetaData().messageId);
+    ASSERT_EQ(cloned.GetMetaData().GetModuleTimings().count("stage"), 1u);
+    EXPECT_DOUBLE_EQ(cloned.GetMetaData().GetModuleTimings().at("stage"), 1.25);
+}
+
+TEST_F(MessageTest, CloneOfCopyConstructiblePayloadUsesCopyConstruction) {
+    Message original = MakeMessage(TrackedPayload(5));
+    ASSERT_EQ(g_payloadCopies.load(), 0);
+
+    Message cloned = original.Clone();
+
+    EXPECT_EQ(g_payloadCopies.load(), 1) << "default CloneAble copies the payload exactly once";
+    EXPECT_EQ(cloned.Borrow<TrackedPayload>().value, 5);
+
+    cloned.Mut<TrackedPayload>().value = 6;
+    EXPECT_EQ(original.Borrow<TrackedPayload>().value, 5) << "the clone owns its own payload";
+}
+
+TEST_F(MessageTest, CloneUsesTheCloneAbleSpecialisation) {
+    Message original = MakeMessage(MoveOnlyClonePayload(3));
+    ASSERT_TRUE(original.IsCloneable());
+
+    Message cloned = original.Clone();
+
+    EXPECT_EQ(g_cloneCalls.load(), 1) << "CloneAble<T>::Clone must be entered exactly once";
+    ASSERT_TRUE(cloned.HasData());
+    EXPECT_EQ(cloned.Borrow<MoveOnlyClonePayload>().value, 3);
+
+    cloned.Mut<MoveOnlyClonePayload>().value = 4;
+    EXPECT_EQ(original.Borrow<MoveOnlyClonePayload>().value, 3);
+}
+
+TEST_F(MessageTest, IsCloneableReflectsThePayloadPolicy) {
+    EXPECT_TRUE(MakeMessage(1).IsCloneable());
+    EXPECT_TRUE(MakeMessage(std::vector<int>{}).IsCloneable());
+    EXPECT_TRUE(MakeMessage(MoveOnlyClonePayload(1)).IsCloneable());
+
+    EXPECT_FALSE(Message().IsCloneable()) << "an empty Message is not cloneable";
+}
+
+TEST_F(MessageTest, CloneOfEmptyMessageYieldsAnEmptyMessage) {
+    Message empty_msg;
+
+    EXPECT_FALSE(empty_msg.IsCloneable());
+    Message cloned = empty_msg.Clone();
+    EXPECT_FALSE(cloned.HasData());
+}
+
+TEST_F(MessageTest, CloneOfNonCloneablePayloadThrowsLogicError) {
+    Message msg = MakeMessage(std::unique_ptr<int>(new int(7)));
+
+    EXPECT_FALSE(msg.IsCloneable());
+    EXPECT_THROW(msg.Clone(), std::logic_error);
+}
+
+// --- §7.4 move-only payloads ---
+TEST_F(MessageTest, MoveOnlyPayloadCanBeHeldCopiedAndAccessed) {
+    Message msg = MakeMessage(std::unique_ptr<int>(new int(11)));
+    ASSERT_TRUE(msg.HasData());
+
+    // Ordinary copy shares the holder and must not need a payload copy.
+    Message copy = msg;
+    EXPECT_EQ(copy.BorrowPtr<std::unique_ptr<int>>(), msg.BorrowPtr<std::unique_ptr<int>>());
+
+    ASSERT_NE(copy.BorrowPtr<std::unique_ptr<int>>(), nullptr);
+    EXPECT_EQ(**copy.BorrowPtr<std::unique_ptr<int>>(), 11);
+
+    copy.Mut<std::unique_ptr<int>>().reset(new int(12));
+    ASSERT_NE(msg.BorrowPtr<std::unique_ptr<int>>(), nullptr);
+    EXPECT_EQ(**msg.BorrowPtr<std::unique_ptr<int>>(), 12) << "the shared payload sees the write";
+
+    EXPECT_FALSE(msg.IsCloneable());
+    EXPECT_THROW(msg.Clone(), std::logic_error);
+}
+
+TEST_F(MessageTest, MoveOnlyPayloadWithSpecialisationIsCloneable) {
+    Message original = MakeMessage(MoveOnlyClonePayload(21));
+
+    Message clone = original.Clone();
+    EXPECT_EQ(g_cloneCalls.load(), 1);
+    EXPECT_EQ(clone.Borrow<MoveOnlyClonePayload>().value, 21);
+}
+
+// --- §7.5 MessageMeta timing map keeps its own copy-on-write ---
+TEST_F(MessageTest, MessageMetaTimingMapIsStillCopyOnWriteAcrossMessageCopies) {
+    Message original = MakeMessage(std::string("payload"));
+    Message copy = original;
+
+    copy.MetaData().SetModuleTimingMs("copy_stage", 3.0);
+
+    EXPECT_TRUE(original.MetaData().GetModuleTimings().empty())
+        << "adding a timing on one alias must not touch the other";
+    ASSERT_EQ(copy.MetaData().GetModuleTimings().count("copy_stage"), 1u);
+    EXPECT_DOUBLE_EQ(copy.MetaData().GetModuleTimings().at("copy_stage"), 3.0);
+}
+
+// --- §7.6 Concurrency: read-only sharing and externally synchronised writes ---
+TEST_F(MessageTest, CopiesCanBeReadConcurrently) {
+    auto original = MakeMessage(std::vector<int>{7});
+    const int num_readers = 8;
+
+    std::atomic<int> read_sum{0};
+    std::vector<std::thread> threads;
+    threads.reserve(num_readers);
+    for (int i = 0; i < num_readers; ++i) {
+        // Each thread gets its own Message object; only the payload is shared.
+        Message reader_copy = original;
+        threads.emplace_back([reader_copy, &read_sum]() {
+            for (int j = 0; j < 1000; ++j) {
+                const auto* vec = reader_copy.BorrowPtr<std::vector<int>>();
+                if (vec != nullptr && !vec->empty()) {
+                    read_sum.fetch_add((*vec)[0]);
+                }
+            }
+        });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+
+    EXPECT_EQ(read_sum.load(), num_readers * 1000 * 7);
+    EXPECT_EQ(original.Borrow<std::vector<int>>()[0], 7) << "readers must not modify the payload";
+}
+
+TEST_F(MessageTest, WritesToASharedPayloadNeedExternalSynchronisation) {
+    // Message provides no lock: this test only documents the supported usage,
+    // where the caller serialises access to the shared payload itself.
+    auto shared_msg = MakeMessage(std::vector<int>{0});
+    auto other_view = shared_msg;
+
+    std::mutex guard;
+    std::vector<std::thread> threads;
+    for (int writer = 0; writer < 4; ++writer) {
+        threads.emplace_back([&shared_msg, &guard, writer]() {
+            for (int i = 0; i < 250; ++i) {
+                std::lock_guard<std::mutex> lock(guard);
+                auto* vec = shared_msg.MutPtr<std::vector<int>>();
+                if (vec != nullptr && !vec->empty()) {
+                    (*vec)[0] += writer + 1;
+                }
+            }
+        });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+
+    // 250 iterations per writer; writers contribute 1+2+3+4 = 10 per round.
+    const int expected = 250 * 10;
+    EXPECT_EQ(other_view.Borrow<std::vector<int>>()[0], expected);
 }
 
 // --- Ownership and Lifecycle Test ---
@@ -159,63 +407,6 @@ TEST_F(MessageTest, OwnershipAndLifecycle) {
 
     // All Message objects are gone, so the data should be released.
     EXPECT_TRUE(tracker.expired());
-}
-
-// --- Multithreading Test ---
-TEST_F(MessageTest, Multithreading) {
-    auto shared_msg = MakeMessage(std::vector<int>{0});
-    std::atomic<int> read_sum{0};
-    const int num_readers = 10;
-
-    std::vector<std::thread> threads;
-
-    // Create multiple reader threads.
-    for (int i = 0; i < num_readers; ++i) {
-        threads.emplace_back([&shared_msg, &read_sum]() {
-            // Readers continuously read the data for a short period.
-            for (int j = 0; j < 100; ++j) {
-                // Use BorrowPtr for safe, read-only access.
-                if (const auto* vec = shared_msg.BorrowPtr<std::vector<int>>()) {
-                    if (!vec->empty()) {
-                        read_sum += (*vec)[0];
-                    }
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-        });
-    }
-
-    // Create one writer thread.
-    threads.emplace_back([&shared_msg]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20)); // Wait for readers to start.
-        // The writer modifies the data, which should trigger COW.
-        auto* vec = shared_msg.MutPtr<std::vector<int>>();
-        if (vec) {
-            (*vec)[0] = 1;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        // Modify it again.
-        vec = shared_msg.MutPtr<std::vector<int>>();
-        if (vec) {
-            (*vec)[0] = 2;
-        }
-    });
-
-    for (auto& t : threads) {
-        t.join();
-    }
-
-    // Verification:
-    // The main purpose of this test is to ensure that concurrent access
-    // does not lead to data races or crashes (is memory-safe).
-    // The exact value of `read_sum` is non-deterministic because readers
-    // might access the value before, during, or after modifications.
-    // However, the final state of `shared_msg` should be consistent.
-
-    EXPECT_EQ(shared_msg.Borrow<std::vector<int>>()[0], 2);
-
-    // If the test completes without crashing, it's a good indication of thread safety.
-    SUCCEED();
 }
 
 // --- Message ID Allocation Tests ---

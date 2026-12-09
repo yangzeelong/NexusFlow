@@ -11,7 +11,7 @@
 ## 1. 这是什么项目
 
 **NexusFlow**：C++14 的数据流/DAG 流水线框架——`include/nexusflow/` + `src/`。
-核心概念：`Message`（Copy-On-Write）、`Module`（每个模块一个工作线程）、
+核心概念：`Message`（共享 Payload Holder，显式 `Clone()` + `CloneAble<T>`）、`Module`（每个模块一个工作线程）、
 `Pipeline`（YAML 声明式建图 / `PipelineBuilder` 编程式建图）、`Dispatcher`
 （每个订阅者各拿一份 Message 拷贝；Message 拷贝只是 shared_ptr 引用计数）、
 `MetricsCollector`（命名空间 `nexusflow::profiling`，单轴计时 + p95 滑窗）。
@@ -36,7 +36,7 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 
 | 想改的东西 | 文件 |
 | --- | --- |
-| 消息容器 / COW | `include/nexusflow/Message.hpp` |
+| 消息容器 / 共享 Holder / 显式 Clone | `include/nexusflow/Message.hpp` |
 | 版本宏 / 运行时版本 | `include/nexusflow/Version.hpp`（构建时由 `cmake/Version.hpp.in` 生成） |
 | 模块基类（`Process` 单消息单输出 / 广播发送；`OnStop`/`OnError`/`OnDropped` 生命周期钩子；逐跳计时链默认关闭，用 `PipelineContext::EnableModuleTimings()` 打开） | `include/nexusflow/Module.hpp`、`include/nexusflow/ModuleTypes.hpp` |
 | 流水线对外 API | `include/nexusflow/Pipeline.hpp`、`include/nexusflow/PipelineBuilder.hpp` |
