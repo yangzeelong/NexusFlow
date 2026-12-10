@@ -45,6 +45,10 @@ set(CMAKE_CXX_EXTENSIONS ON)
 
 set(PROJECT_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
 set(INSTALL_ROOT ${PROJECT_ROOT}/install)
+# Repository root, inherited by every subdirectory and by the cmake/3rdparty
+# helpers. Subdirectories use this instead of PROJECT_SOURCE_DIR, which points
+# at whichever project() they declared.
+set(NEXUSFLOW_ROOT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
 ### Define options
 option(WITH_TESTING "Enable testing" ON)
