@@ -11,7 +11,6 @@ network access nor `-DFETCHCONTENT_SOURCE_DIR_*` paths.
 | `spdlog/` | [gabime/spdlog](https://github.com/gabime/spdlog) | 1.10.0 | `76fb40d95455f249bd70824ecfcae7a8f0930fa3` | MIT | `nexusflow` logging |
 | `yaml-cpp/` | [jbeder/yaml-cpp](https://github.com/jbeder/yaml-cpp) | 0.8.0 | `f7320141120f720aecc4c32be25586e7da9eb978` | MIT | `nexusflow` YAML graphs |
 | `jsoncpp/` | [open-source-parsers/jsoncpp](https://github.com/open-source-parsers/jsoncpp) | 1.9.5 | `5defb4ed1a4293b8e2bf641e16b156fb9de498cc` | MIT | extensions (opt-in) |
-| `json/` | [nlohmann/json](https://github.com/nlohmann/json) | 3.11.2 | `0ca0fe433eb70cea0d5761079c0c5b47b736565b` | MIT | extensions (opt-in) |
 
 Each directory keeps the upstream `LICENSE` and a `README.vendor.md` that records
 the exact source, what was kept, and any local modification.

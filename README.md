@@ -697,8 +697,8 @@ cmake --build build --parallel 16
 | `NEXUSFLOW_EXTENSIONS` | empty | Semicolon-separated extensions to build from `extensions/<name>` (see [Extensions](#extensions)). |
 
 Third-party dependencies (GoogleTest, Google Benchmark, the Containers CLI
-parser, spdlog, yaml-cpp, jsoncpp and nlohmann/json) are all vendored under
-`vendor/` (versions and licenses in [`vendor/README.md`](vendor/README.md)), so
+parser, spdlog, yaml-cpp and jsoncpp) are all vendored under `vendor/`
+(versions and licenses in [`vendor/README.md`](vendor/README.md)), so
 configuring and building need no network access.
 
 There is no custom output directory: the tree is CMake's default layout, so the
