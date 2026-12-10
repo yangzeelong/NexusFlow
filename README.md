@@ -148,16 +148,16 @@ graph:
   # 1. Define all module instances
   modules:
     - name: "InputNode"          # A unique instance name for the module
-      class: "MockInputModule"   # The class name registered in the ModuleFactory
+      class: "InputModule"   # The class name registered in the ModuleFactory
 
     - name: "ProcessNode1"
-      class: "MockProcessModule"
+      class: "ProcessModule"
 
     - name: "ProcessNode2"
-      class: "MockProcessModule"
+      class: "ProcessModule"
 
     - name: "OutputNode"
-      class: "MockOutputModule"
+      class: "OutputModule"
 
   # 2. Define the connections (the dataflow topology)
   connections:
@@ -176,9 +176,9 @@ graph:
 ```cpp
 #include "nexusflow/Pipeline.hpp"
 #include "nexusflow/ModuleFactory.hpp"
-#include "my_module/MockInputModule.hpp"    // Include your custom module headers
-#include "my_module/MockProcessModule.hpp"
-#include "my_module/MockOutputModule.hpp"
+#include "modules/InputModule.hpp"    // Include your custom module headers
+#include "modules/ProcessModule.hpp"
+#include "modules/OutputModule.hpp"
 #include "nexusflow/Logging.hpp"               // Your logging utility
 
 #include <iostream>
@@ -245,10 +245,10 @@ This approach is suitable for simple applications, unit tests, or scenarios wher
 // ... other necessary headers ...
 
 void runWithBuilder() {
-    auto inputModule    = std::make_shared<MockInputModule>("InputNode");
-    auto process1Module = std::make_shared<MockProcessModule>("ProcessNode1");
-    auto process2Module = std::make_shared<MockProcessModule>("ProcessNode2");
-    auto outputModule   = std::make_shared<MockOutputModule>("OutputNode");
+    auto inputModule    = std::make_shared<InputModule>("InputNode");
+    auto process1Module = std::make_shared<ProcessModule>("ProcessNode1");
+    auto process2Module = std::make_shared<ProcessModule>("ProcessNode2");
+    auto outputModule   = std::make_shared<OutputModule>("OutputNode");
 
     auto pipeline = PipelineBuilder()
                         .AddModules(inputModule, process1Module, process2Module, outputModule)
@@ -706,12 +706,12 @@ generators (Visual Studio) add a per-configuration directory such as
 
 ```bash
 ./build/tests/nexusflow_tests                                      # unit tests
-./build/examples/1-how-to-use/nexusflow_how_to_use examples/1-how-to-use/config.yaml
+./build/examples/1-basic-graph/nexusflow_basic_graph examples/1-basic-graph/config.yaml
 ```
 
 Examples cover the framework from a first pipeline to lifecycle hooks,
-`Pipeline::Push()`, metrics, the thread pool and a business timestamp carried in
-a custom payload. See
+`Pipeline::Push()`, metrics, the thread pool, a business timestamp carried in a
+custom payload, and payloads that own a resource or refer to device memory. See
 [`examples/README.md`](examples/README.md) for the index and every run command.
 
 ### Installing and Exporting the Package

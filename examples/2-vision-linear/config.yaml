@@ -1,0 +1,41 @@
+graph:
+  # Maximum in-flight messages per edge. Required: queue depth belongs to this pipeline.
+  messageQueueCapacity: 8
+  name: VideoAnalyticsPipeline
+
+  modules:
+    - name: StreamPuller
+      class: StreamPullerModule
+
+    - name: VideoDecoder
+      class: FrameDecoderModule
+      config:
+        skipInterval: 25
+
+    - name: PersonDetector
+      class: PersonDetectorModule
+      config:
+        modelPath: your/path/to/model1
+
+    - name: BehaviorAnalyzer
+      class: BehaviorAnalyzerModule
+      config:
+        modelPath: your/path/to/model1
+
+    - name: AlarmPusher
+      class: AlarmPusherModule
+      config:
+        savePath: result.txt
+
+  connections:
+    - from: StreamPuller
+      to: VideoDecoder
+
+    - from: VideoDecoder
+      to: PersonDetector
+
+    - from: PersonDetector
+      to: BehaviorAnalyzer
+
+    - from: BehaviorAnalyzer
+      to: AlarmPusher
