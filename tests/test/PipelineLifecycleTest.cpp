@@ -1,4 +1,5 @@
 #include <nexusflow/ErrorCode.hpp>
+#include <nexusflow/Logging.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Module.hpp>
 #include <nexusflow/Pipeline.hpp>
@@ -11,8 +12,10 @@
 #include <chrono>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -78,6 +81,66 @@ TEST(PipelineLifecycleTest, DestructorJoinsRunningWorkers) {
         // otherwise ~std::thread calls std::terminate and the test aborts.
     }
     EXPECT_GT(source->processCalls.load(std::memory_order_relaxed), 0);
+}
+
+namespace {
+
+// Captures the process-wide log so a test can assert on a specific record.
+class RecordSink final : public log::LogSink {
+public:
+    void Write(const log::LogRecord& record) override {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_records.push_back(record);
+    }
+
+    bool Contains(const std::string& needle) const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto& record : m_records) {
+            if (record.message.find(needle) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    mutable std::mutex m_mutex;
+    std::vector<log::LogRecord> m_records;
+};
+
+class ScopedGlobalSink {
+public:
+    explicit ScopedGlobalSink(std::shared_ptr<log::LogSink> sink) : m_previous(log::GetSink()) {
+        log::SetSink(std::move(sink));
+    }
+    ~ScopedGlobalSink() { log::SetSink(m_previous); }
+
+    ScopedGlobalSink(const ScopedGlobalSink&) = delete;
+    ScopedGlobalSink& operator=(const ScopedGlobalSink&) = delete;
+
+private:
+    std::shared_ptr<log::LogSink> m_previous;
+};
+
+} // namespace
+
+// A pipeline that was Initialized but never Started has workers whose loops
+// never ran. Destroying it must not report them as "still running": that warning
+// is for a worker the destructor actually has to stop.
+TEST(PipelineLifecycleTest, DestroyingAnInitializedButUnstartedPipelineDoesNotWarn) {
+    auto records = std::make_shared<RecordSink>();
+    ScopedGlobalSink guard(records);
+
+    auto source = std::make_shared<LifecycleSourceModule>("idle-source");
+    auto sink = std::make_shared<LifecycleSinkModule>("idle-sink");
+    {
+        auto pipeline = BuildLifecyclePipeline(source, sink);
+        ASSERT_NE(pipeline, nullptr);
+        ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+        // Deliberately no Start(): the worker loops never execute.
+    }
+
+    EXPECT_FALSE(records->Contains("still running when destroyed"));
 }
 
 TEST(PipelineLifecycleTest, StartWithoutInitIsRejected) {
