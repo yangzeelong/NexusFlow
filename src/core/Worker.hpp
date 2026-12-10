@@ -435,8 +435,8 @@ private:
     // Guards m_loopExited: IsRunning() reads it from another thread while the
     // loop thread writes it at the end of a run.
     mutable std::mutex m_loopMutex;
-    /// False only while a worker loop of the current run is executing: it starts
-    /// out false and ModuleActor sets it via PrepareForStart() before it spawns
+    /// True when no worker loop of the current run is executing: it starts out
+    /// true, and ModuleActor clears it via PrepareForStart() before it spawns
     /// the loop.
     bool m_loopExited = true;
 

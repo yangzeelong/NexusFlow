@@ -78,7 +78,7 @@ Worker::~Worker() {
     // Signal the worker to stop. Joining the thread is ModuleActor's job; this
     // only guarantees the loop is asked to exit before the Worker is freed.
     LOG_TRACE("Destroying worker for module: {}", m_modulePtr->GetModuleName());
-    if (!m_stopFlag.load()) {
+    if (IsRunning()) {
         LOG_WARN("Worker for module '{}' is still running when destroyed, requesting stop.", m_modulePtr->GetModuleName());
         Stop();
     }

@@ -89,14 +89,17 @@ public:
      * queue depth is a property of the pipeline being built, so the builder
      * will not guess one. Must be positive.
      * @return A unique_ptr to the constructed Pipeline, or nullptr on failure.
-     * @note Overload resolution makes Build() with no argument a compile error,
-     * so a caller cannot silently inherit a depth someone else picked.
+     * @note The no-argument overload below is kept only to fail loudly at run
+     * time (it logs and returns nullptr); new code must pass the capacity.
      */
     std::unique_ptr<Pipeline> Build(int edgeQueueCapacity);
 
     /**
-     * @brief Deprecated: this overload only exists so an old call site fails
-     * loudly at run time instead of silently using an arbitrary capacity.
+     * @brief Rejected overload for callers written before the capacity became
+     * required.
+     * @details Kept so an old call site fails loudly at run time instead of
+     * silently using an arbitrary capacity. New code must call
+     * Build(edgeQueueCapacity).
      * @return nullptr, after logging which capacity to pass to Build().
      */
     std::unique_ptr<Pipeline> Build();

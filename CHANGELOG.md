@@ -65,6 +65,13 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   等），YAML `class:`、README 同步。示例 1 的 `PipelineMessage` 删除了无用的 mutex 与手写拷贝操作，
   Payload 改为按值持有。
 
+### Fixed
+
+- Quick Start 的 YAML 示例补上必填的 `graph.messageQueueCapacity`，`PipelineBuilder`
+  示例改用 `Build(64)`；`PipelineBuilder::Build(int)` 的注释不再声称无参重载是编译错误。
+- 仅初始化、未启动的 pipeline 在析构时不再误报 `Worker ... is still running` WARN；
+  YAML 标量解析不再把裸 `+`/`-` 当作整数。
+
 ## [2.0.0-preview.1] - 2026-12-04
 
 2.0.0 收敛执行契约与停机语义：一条消息一次 `Process`，模块获得可冲刷、可清理的停止钩子。

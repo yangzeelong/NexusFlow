@@ -7,6 +7,7 @@
 #include "yaml-cpp/node/node.h"
 #include "yaml-cpp/yaml.h"
 
+#include <cctype>
 #include <memory>
 #include <regex>
 #include <string>
@@ -21,8 +22,9 @@ namespace detail {
 inline bool isInteger(const std::string& str) {
     if (str.empty()) return false;
     size_t i = (str[0] == '-' || str[0] == '+') ? 1 : 0;
+    if (i >= str.size()) return false; // a bare sign is not an integer
     for (; i < str.size(); ++i) {
-        if (!std::isdigit(str[i])) return false;
+        if (!std::isdigit(static_cast<unsigned char>(str[i]))) return false;
     }
     return true;
 }

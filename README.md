@@ -145,6 +145,9 @@ This is the most powerful and recommended way to use NexusFlow. It allows you to
 graph:
   name: "VideoAnalyticsPipeline"
 
+  # Maximum in-flight messages per edge. Required: the builder never guesses one.
+  messageQueueCapacity: 64
+
   # 1. Define all module instances
   modules:
     - name: "InputNode"          # A unique instance name for the module
@@ -256,7 +259,7 @@ void runWithBuilder() {
                         .Connect(inputModule, process2Module)
                         .Connect(process1Module, outputModule)
                         .Connect(process2Module, outputModule)
-                        .Build();
+                        .Build(64);   // required: the builder will not guess an edge capacity
     if (!pipeline) {
         throw std::runtime_error("Failed to build pipeline.");
     }
