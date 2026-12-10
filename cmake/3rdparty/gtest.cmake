@@ -10,7 +10,7 @@ set(INSTALL_GTEST OFF)
 set(BUILD_GMOCK OFF)
 
 add_subdirectory(
-    "${PROJECT_SOURCE_DIR}/vendor/googletest"
+    "${NEXUSFLOW_ROOT_DIR}/vendor/googletest"
     "${PROJECT_BINARY_DIR}/vendor/googletest"
     EXCLUDE_FROM_ALL
 )

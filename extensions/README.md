@@ -29,7 +29,7 @@ cmake --build build --parallel 16
    ```
 
 2. 自己声明额外的第三方依赖，例如
-   `include(${PROJECT_SOURCE_DIR}/cmake/3rdparty/jsoncpp.cmake)`。
+   `include(${NEXUSFLOW_ROOT_DIR}/cmake/3rdparty/jsoncpp.cmake)`。
    核心只保证 `spdlog::spdlog` 与 `yaml-cpp::yaml-cpp` 通过 `nexusflow`
    目标公开传递（`src/CMakeLists.txt`），其余依赖由扩展负责。
 3. 目标命名建议 `Nexusflow::<name>`（alias 到实际目标），install 规则自己声明；

@@ -9,7 +9,7 @@ set(BENCHMARK_ENABLE_GTEST_TESTS OFF)
 set(BENCHMARK_ENABLE_INSTALL OFF)
 
 add_subdirectory(
-    "${PROJECT_SOURCE_DIR}/vendor/benchmark"
+    "${NEXUSFLOW_ROOT_DIR}/vendor/benchmark"
     "${PROJECT_BINARY_DIR}/vendor/benchmark"
     EXCLUDE_FROM_ALL
 )

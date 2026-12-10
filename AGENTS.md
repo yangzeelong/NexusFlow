@@ -28,7 +28,7 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | `tests/test/` | gtest 用例源码（目标 `nexusflow_tests`）；用例如何被发现与构建见 `tests/CMakeLists.txt` |
 | `examples/` | 纯框架示例；清单与用途见 [`examples/README.md`](examples/README.md)，构建目标见 [`examples/CMakeLists.txt`](examples/CMakeLists.txt) |
 | `benchmarks/` | 基准程序；测量协议与结果见 [`benchmarks/README.md`](benchmarks/README.md) 与 `benchmarks/PERFORMANCE*.md` |
-| `cmake/` | `include.cmake`（第三方依赖 include）、`Summary.cmake`、`3rdparty/*.cmake`（第三方依赖集成：FetchContent 与 vendor） |
+| `cmake/` | `include.cmake`（第三方依赖 include）、`Summary.cmake`、`3rdparty/*.cmake`（第三方依赖集成：全部指向 `vendor/`） |
 | `extensions/` | 可选扩展；机制与新增扩展见 [`extensions/README.md`](extensions/README.md) |
 | `tools/` | 仓库级脚本（文档/发布一致性检查等） |
 
@@ -80,24 +80,17 @@ cmake --build build --parallel 16
 `include/nexusflow/**`（含 `include/nexusflow/common/`）与
 `lib/cmake/Nexusflow/NexusflowConfig.cmake`（导出 `Nexusflow::nexusflow`、
 `Nexusflow::nexusflow_common`，下游 `find_package(Nexusflow CONFIG)`）。
-同一次 install 也会把 `spdlog`、`yaml-cpp` 装进同一 prefix（嵌套 FetchContent 默认
-不装），因此导出的 target 能自解析依赖。
+同一次 install 也会把 `spdlog`、`yaml-cpp` 装进同一 prefix（嵌套
+`add_subdirectory` 默认不装），因此导出的 target 能自解析依赖。
 
 ### 离线构建（无外网）
 
-运行时依赖走 `FetchContent`（`cmake/3rdparty/`：spdlog、yaml-cpp、jsoncpp）；
-googletest、google benchmark 与 Containers 的 CLI 解析头已经 vendor 到 `vendor/`
-（版本与来源见 `vendor/README.md`），不再下载。离线时只需指向 spdlog / yaml-cpp：
+所有第三方依赖都已 vendor 到 `vendor/`（版本与来源见 `vendor/README.md`），
+`cmake/3rdparty/*.cmake` 只做 `add_subdirectory`，配置与构建都不访问网络：
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-      -DFETCHCONTENT_SOURCE_DIR_SPDLOG=$PWD/build/_deps/spdlog-src \
-      -DFETCHCONTENT_SOURCE_DIR_YAML=$PWD/build/_deps/yaml-src \
-      -DFETCHCONTENT_SOURCE_DIR_JSONCPP=$PWD/build/_deps/jsoncpp-src
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 ```
-
-`-DFETCHCONTENT_FULLY_DISCONNECTED=ON` **不行**：它会让 `spdlog::spdlog` /
-`yaml-cpp` 这些别名目标不生成。
 
 改名/搬迁构建目录时注意 cache 里的绝对输出目录（`CMAKE_*_OUTPUT_DIRECTORY`）
 与生成物里的旧路径（如 `build/CMakeFiles/VerifyGlobs.cmake`）：换目录后先重新
@@ -106,9 +99,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 ### Windows（MSVC，已实测）
 
 ```bash
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release \
-      -DFETCHCONTENT_SOURCE_DIR_SPDLOG=C:/Code/3rdparty/spdlog-1.15.3 \
-      -DFETCHCONTENT_SOURCE_DIR_YAML=C:/Code/3rdparty/yaml-cpp-0.8.0
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel 16
 ./build/tests/Release/nexusflow_tests.exe
 ```
