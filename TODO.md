@@ -52,33 +52,27 @@
 
 ## P0 — 当前遗留（先做，都是小改动）
 
-### 1. `build/perf-probe` 的 `perf_probe` 目标编译失败
+### 1. ~~`build/perf-probe` 的 `perf_probe` 目标编译失败~~ ✅ 已关闭
 
-```
-error LNK2019: 无法解析的外部符号 "nexusflow::profiling::TimerRegistry::Intern(...)"
-```
-
-该探针源码（`build/perf-probe/`，不入库）仍在用已删除的 `TimerRegistry`。
-**仓库内已有 `pipeline_benchmark` 目标，不需要那个探针副本**：
+`build/perf-probe/` 是本地临时目录（不入库），随构建目录重新配置即消失，仓库里没有
+这个目标。仓库内的 `pipeline_benchmark` 已覆盖同一用途：
 
 ```powershell
 cmake --build build --config Release --target pipeline_benchmark --parallel 16
 .\build\benchmarks\Release\pipeline_benchmark.exe --capacity 8 --benchmark_min_time=3s
 ```
 
-- [ ] 决定：删掉 `perf_probe` 目标，或把它改到 `MetricsCollector`
+### 2. ~~未合并的远程分支需要处置~~ ✅ 已关闭
 
-### 2. 未合并的远程分支需要处置
+上一版列出的 `codex/architecture-roadmap-milestones`、`dev`、`fix/core-hardening`、
+`refactor/docs-and-format` 均已删除。剩下的 `origin/archive/aifootball` 是归档分支，
+保留给后续 GPU 集成，不再处置。
 
-`archive/aifootball`（已归档，保留给后续 GPU 集成）、`codex/architecture-roadmap-milestones`、`dev`、`fix/core-hardening`、`refactor/docs-and-format`
+### 3. ~~`docs/telemetry.md` 补 p99/窗口说明~~ ✅ 已关闭
 
-- [ ] 确认各自是否还有用；无用的删除，有用的合并或重建
-
-### 3. `docs/telemetry.md` 补 p99/窗口说明
-
-代码和 `README.md` 已有 p95/p99 + `windowItems`/`windowSpanMs`，`docs/telemetry.md` §3 还没跟上。
-
-- [ ] 更新 §3（**该目录约定不入库**：`git ls-files docs` 必须为 0）
+`docs/telemetry.md` 不存在（`docs/` 下现有 `README.md`、`adr/`、`design/`、`releases/` 四类）。
+p95/p99 与 `windowItems`/`windowSpanMs` 的说明在 `README.md` 与
+`include/nexusflow/MetricsCollector.hpp` 里。
 
 ---
 
@@ -127,17 +121,15 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 ## P2 — 质量与工程化
 
-### 7. CI
+### 7. ~~CI~~ ✅ 已完成
 
-仓库目前没有 CI（PR 显示无 checks）。
+`.github/workflows/ci.yml` 覆盖 Windows/MSVC 与 Linux/GCC 的 Release 构建与
+`nexusflow_tests`，另有文档一致性与 Release 一致性两个检查 job。
 
-- [ ] 加 Linux + Windows 的 build + `nexusflow_tests`
+### 8. ~~用例数自动校验~~ ✅ 已完成
 
-### 8. 用例数自动校验
-
-`AGENTS.md` §3 写着"用例数随手改：`--gtest_list_tests` 数一遍，别照抄本节"——这已经是已知痛点。
-
-- [ ] 加脚本在 CI 里校验 `AGENTS.md` 里的 134 与实际数量一致
+CI 用 `EXPECTED_TEST_COUNT` / `EXPECTED_SUITE_COUNT` 校验测试二进制里的实际数量，
+漂移即失败；`AGENTS.md` §3 不再写死数字，改为指向 `--gtest_list_tests` 与 CI 基线。
 
 ### 9. 测试稳定性
 
@@ -145,6 +137,18 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 （依赖生产者在 `push` 里被 block）。已用 50 µs 的 sink 修过，但这类"时序靠 sleep 保证"的测试值得统一处理。
 
 - [ ] 改成显式同步点（信号量/条件变量），而不是靠 sleep 窗口
+
+### 10. `Abort()` 与 Join 缓存组转发决策的严格串行化（2.0.0 之后）
+
+2.0.0 把这条写成**能力边界**而不是缺陷：`Abort()` 保证不再从边拉取新消息、并等待正在执行的
+`Process()` 返回，但一个已经进入转发决策的不完整 Join 组仍可能被 `Process()` 一次。窗口是
+`Worker::RunJoin()` 里「检查停止模式」到「调用 `Process()`」之间的几条指令。契约见
+[`docs/design/api-contract.md`](docs/design/api-contract.md) §7。
+
+- [ ] 若要严格保证「abort 发布后不再开始新的 `Process()`」，需要让 worker 持锁跨过 `Process()`，
+      并把 `Abort()` 的 phase 2 改成「先 shutdown 队列、再在锁内发布 `kAbort`」——否则
+      `Process()` 阻塞在满队列上时，`Abort()` 等锁会与它互相等待
+- [ ] 需要测试钩子才能确定性复现该窗口，先设计钩子再改实现
 
 ---
 

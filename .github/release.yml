@@ -6,11 +6,12 @@
 #
 # label 说明：
 #   breaking-change  不兼容变更（必须先创建该 label 才会生效）
-#   feature          新功能（可选；enhancement 是 GitHub 默认 label）
+#   enhancement      新功能（GitHub 默认 label；不额外创建 feature）
 #   performance      性能优化
 #   bug              缺陷修复（默认 label）
 #   documentation    文档（默认 label）
-#   maintenance      维护性改动（依赖、CI、重构等）
+#   maintenance      维护性改动（CI、重构等）
+#   dependencies     第三方依赖升级或调整
 #   skip-changelog   明确不进入 Release Notes 的 PR
 #
 # 未命中任何 label 的 PR 落入 Other Changes，便于人工查漏。
@@ -30,7 +31,6 @@ changelog:
 
     - title: Features
       labels:
-        - feature
         - enhancement
 
     - title: Performance

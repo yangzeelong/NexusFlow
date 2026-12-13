@@ -98,14 +98,16 @@ GitHub 的自动生成结果只是**草稿**，不能直接发布：
 | 分类 | Label | 状态 |
 |---|---|---|
 | Breaking Changes | `breaking-change` | 待创建 |
-| New Features | `enhancement` / `feature` | `enhancement` 已存在；`feature` 待创建 |
+| New Features | `enhancement` | 已存在；沿用它，不再创建 `feature` |
 | Performance | `performance` | 待创建 |
 | Bug Fixes | `bug` | 已存在 |
 | Documentation | `documentation` | 已存在 |
-| Maintenance | `maintenance` / `dependencies` | 待创建 |
+| Maintenance | `maintenance` | 待创建 |
+| Dependencies | `dependencies` | 待创建 |
 | 排除 | `skip-changelog` | 待创建 |
 
-不改动现有 label 的语义；新增 label 只用于发布分类。
+不改动现有 label 的语义；新增 label 只用于发布分类。一个 PR 可以同时带多个有意义的
+分类标签；破坏性 API / 行为变更必须带 `breaking-change`。
 
 ## 5. 一致性检查
 
