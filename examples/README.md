@@ -18,8 +18,8 @@ with `-DWITH_EXAMPLES=ON` (the default) and land under
 | 9 | [`9-device-memory-payload`](9-device-memory-payload/) | A payload whose `shared_ptr` points at device memory: payload copies share it, `CloneAble<T>` performs the device copy |
 | 10 | [`10-payload-lifetime`](10-payload-lifetime/) | A payload crossing real pipeline edges: fan-out sharing, branch `Clone()`, and one release |
 | 11 | [`11-restart-semantics`](11-restart-semantics/) | `Start -> Stop -> Start`: per-run stop report, cumulative totals, `ResetMetrics()` water marks |
-| 12 | [`12-strict-lifecycle`](12-strict-lifecycle/) | Strict mode certifies a linear `kBlock` run and refuses fan-out / dropping policies |
-| 13 | [`13-stop-token`](13-stop-token/) | `StopRequested` / `InputStopRequested` / `CancelRequested` in a long-running module |
+| 12 | [`12-lifecycle-modes`](12-lifecycle-modes/) | Unified lifecycle: `Stop()` drains every topology, `Abort()` discards, and `Stop -> Abort` escalates |
+| 13 | [`13-stop-token`](13-stop-token/) | `GetStopMode()` (`kNone` / `kGraceful` / `kAbort`) in a long-running module |
 | 14 | [`14-try-push`](14-try-push/) | `TryPush` returns `kQueueFull`; `Push` blocks, and the boundary diagnostics |
 | 15 | [`15-observability`](15-observability/) | Per-pipeline `SetSink` and `Profiler()` with p95/p99 |
 | 16 | [`16-error-paths`](16-error-paths/) | `Init()` rollback, `Start()` refusal, missing/cyclic YAML |
@@ -45,7 +45,7 @@ cmake --build build --parallel 16
 ./build/examples/2-vision-linear/nexusflow_vision_linear examples/2-vision-linear/config.yaml
 ./build/examples/3-vision-join/nexusflow_vision_join examples/3-vision-join/config.yaml
 
-# 4: Stop (OnStop(kNormal)), Cancel (OnStop(kCancelled)), or a queue-full policy
+# 4: Stop (OnStop(kGraceful)), Abort (OnStop(kAbort)), or a queue-full policy
 ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks
 ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks --cancel
 ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks --queue-full block
@@ -60,7 +60,7 @@ cmake --build build --parallel 16
 ./build/examples/9-device-memory-payload/nexusflow_device_memory_payload
 ./build/examples/10-payload-lifetime/nexusflow_payload_lifetime
 ./build/examples/11-restart-semantics/nexusflow_restart_semantics
-./build/examples/12-strict-lifecycle/nexusflow_strict_lifecycle
+./build/examples/12-lifecycle-modes/nexusflow_lifecycle_modes
 ./build/examples/13-stop-token/nexusflow_stop_token
 ./build/examples/14-try-push/nexusflow_try_push
 ./build/examples/15-observability/nexusflow_observability

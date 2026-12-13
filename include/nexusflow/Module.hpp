@@ -183,19 +183,19 @@ protected:
     // --- Lifecycle hooks -----------------------------------------------------
 
     /**
-     * @brief Final callback of a run: flush (kNormal) or discard (kCancelled).
+     * @brief Final callback of a run: flush (kGraceful) or discard (kAbort).
      * @details Called at most once per run on this module's worker thread, after
      * the loop stopped and before the outputs close, and only when
      * HasStopWork() returns true.
      *
-     * Under kNormal every upstream write end is closed, this module's inputs are
-     * drained and the current Process() has returned; outputs are still open, so
-     * one tail message may be sent under the same single-output contract as
-     * Process(). Under kCancelled the queues are already closed: sending is a
+     * Under kGraceful every upstream write end is closed, this module's inputs
+     * are drained and the current Process() has returned; outputs are still open,
+     * so one tail message may be sent under the same single-output contract as
+     * Process(). Under kAbort the queues are already closed: sending is a
      * contract violation and throws. A module that buffers business work should
-     * flush on kNormal and release it on kCancelled.
+     * flush on kGraceful and release it on kAbort.
      */
-    virtual void OnStop(ModuleStopKind kind) { (void)kind; }
+    virtual void OnStop(StopMode mode) { (void)mode; }
 
     /**
      * @brief Called immediately after Process()/OnStop() throws.
@@ -251,10 +251,10 @@ private:
      */
     bool ProcessTimed(Message& inputMessage);
 
-    /// Runs OnStop(kind) under the same single-output machinery. kNormal may
-    /// stage one tail output (committed when this returns); kCancelled forbids
+    /// Runs OnStop(mode) under the same single-output machinery. kGraceful may
+    /// stage one tail output (committed when this returns); kAbort forbids
     /// sending and discards anything staged. Throws only if the hook throws.
-    void RunOnStop(ModuleStopKind kind);
+    void RunOnStop(StopMode mode);
 
     /// Invokes OnError(), swallowing an exception thrown by the hook itself.
     void NotifyError(ErrorCode code, const std::string& message);
@@ -311,7 +311,7 @@ private:
     /// Set when a second Broadcast/SendTo happens in one invocation. Even if the
     /// module catches the contract error, ProcessTimed refuses to commit.
     bool m_invocationInvalid = false;
-    /// True inside OnStop(kCancelled)/OnError/OnDropped: sending is a contract violation.
+    /// True inside OnStop(kAbort)/OnError/OnDropped: sending is a contract violation.
     bool m_callbackForbidsSend = false;
     /// Cached HasDropEvents(): the drop path must not pay a virtual call per
     /// message when the module never asked for drop notices. Set by the Worker.

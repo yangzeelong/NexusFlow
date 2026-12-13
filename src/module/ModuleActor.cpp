@@ -61,7 +61,7 @@ ErrorCode ModuleActor::ValidateStart(bool pooled) const {
         LOG_ERROR("Module '{}' declares stop work, but the pipeline hosts it on a shared thread pool; "
                   "OnStop needs one thread per module.",
                   GetModuleName());
-        return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
+        return ErrorCode::FAILED_UNSUPPORTED_CONFIGURATION;
     }
     return m_worker->ValidateStart();
 }

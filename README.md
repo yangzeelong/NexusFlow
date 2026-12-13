@@ -333,17 +333,23 @@ pipeline reusable, so a later `Start()` runs it again:
 | Call | Messages still in an edge |
 | --- | --- |
 | `Stop()` | **drained**: sources are joined first, then each stage takes the rest of its input before it leaves, so every edge is empty when `Stop()` returns. |
-| `Cancel()` | **discarded**: every stage is told to stop at once and every edge is closed first (which releases any thread parked in a push or a pull), then whatever was still buffered is destroyed. |
+| `Abort()` | **discarded**: every stage is told to stop at once and every edge is closed first (which releases any thread parked in a push or a pull), then whatever was still buffered is destroyed. |
 
 ```cpp
 pipeline->Stop();     // graceful: delivers the backlog
 pipeline->Start();    // ...and runs again
 
-pipeline->Cancel();   // immediate: drops the backlog
+pipeline->Abort();    // immediate: drops the backlog
 ```
 
+`Abort()` may also be called while a `Stop()` is still draining: it publishes the
+upgrade (the stop mode only moves forward, `kGraceful -> kAbort`), wakes the
+workers and queues, and waits for the same stop flow to finish. The run then
+reports `reason == kAborted` and `drainComplete == false`. Neither call kills a
+thread or interrupts a running `Process()`/`OnStop()`; it waits for them to return.
+
 Discarding is accounted for on the edge, not on a module: `EdgeSnapshot::discardedTotal`
-counts the messages `Cancel()` destroyed, so
+counts the messages `Abort()` destroyed, so
 
 ```
 pushedTotal == poppedTotal + size + discardedTotal
@@ -359,9 +365,9 @@ state each stage reaches by itself, so the only thing that can still block a sto
 deadline should paper over.
 
 Where the stop went is in the next snapshot. `PipelineSnapshot::stopPipelineMs` is the wall
-time of the last `Stop()`/`Cancel()`, and each `ModuleSnapshot` carries the part that
+time of the last `Stop()`/`Abort()`, and each `ModuleSnapshot` carries the part that
 stage owned: `drainInputsMs` is how long the stop waited for its input edges to empty
-(zero for a source, and zero after `Cancel()`, which never drains) and `exitLoopMs` is how
+(zero for a source, and zero after `Abort()`, which never drains) and `exitLoopMs` is how
 long it then waited for the module to leave its loop. Both are cleared by `Start()`, so
 a snapshot taken mid-run never reports the previous run's numbers.
 
@@ -417,7 +423,7 @@ non-blocking producer loop wants.
 | `kNotSource` | the named module has inputs, so it is not a boundary source |
 | `kNotPassiveSource` | the source produces on its own; use a passive source instead |
 | `kQueueFull` | `TryPush()` only: an output edge is full right now |
-| `kClosed` | an output edge was shut down, i.e. `Stop()`/`Cancel()` is in progress |
+| `kClosed` | an output edge was shut down, i.e. `Stop()`/`Abort()` is in progress |
 
 Rules of the road:
 
@@ -428,7 +434,7 @@ Rules of the road:
   return code says so, and the caller should treat that frame as partially delivered. A
   stopping pipeline reporting `kClosed` is the common case.
 - `Stop()` drains what was pushed, exactly like a self-feeding source: after `Stop()` returns,
-  every accepted message has been processed. `Cancel()` discards it.
+  every accepted message has been processed. `Abort()` discards it.
 - The framework does not attach a timestamp to messages. If an application needs event time,
   it carries it in its own payload; the caller decides what the sink's latency histogram measures.
 
@@ -449,7 +455,7 @@ context->SetSink(customSink);          // logs from this pipeline's module threa
 auto frames = context->Intern("detect.frames");  // resolve the name once
 context->Record(frames, 1.0);          // module-defined metric samples
 const auto metrics = context->GetReportedMetrics();
-const bool stopping = context->StopRequested();
+const bool stopping = context->GetStopMode() != nexusflow::StopMode::kNone;
 ```
 
 - `SetSink` routes records produced on this pipeline's module threads to the given
@@ -465,8 +471,9 @@ const bool stopping = context->StopRequested();
 - Metric names are prefixed with the module name (`"detect.frames"`), because the
   context is shared by the whole pipeline and a bare `"latency"` from two modules
   would be indistinguishable.
-- `RequestStop` is called by `Pipeline::Stop()` / `Pipeline::Cancel()` before the queues
-  are shut down, so long-running modules can leave their loop cooperatively.
+- `RequestStop(StopMode)` is called by `Pipeline::Stop()` (`kGraceful`) / `Pipeline::Abort()`
+  (`kAbort`) before the queues are shut down, so long-running modules can leave their loop
+  cooperatively. `GetStopMode()` reads the current mode; it only moves forward.
 - `Profiler()` returns a per-pipeline `nexusflow::profiling::MetricsCollector`, so two
   pipelines that use identical module names no longer merge their timing samples.
 

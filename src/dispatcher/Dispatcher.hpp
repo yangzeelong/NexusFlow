@@ -217,7 +217,7 @@ private:
 
     bool PushTo(const std::string& outputName, ViewPtr<MessageQueue> queue, const Message& msg) {
         // Normal drain keeps backpressure: the downstream is still running, so a
-        // blocking push completes instead of refusing the message. Cancel() shuts the
+        // blocking push completes instead of refusing the message. Abort() shuts the
         // queues down first, which makes every push path below fail fast on its own.
         if (m_policy == QueueFullPolicy::kDropOldest) {
             // Evict the oldest buffered message instead of blocking; the edge's

@@ -259,7 +259,7 @@ TEST(SpscQueueTest, WaitForRoomWakesWhenConsumerFreesSpace) {
     EXPECT_LT(waited.count(), 4000) << "waitForRoom() was not woken by the consumer freeing space";
 }
 
-// clear() is the queue-side half of Pipeline::Cancel(): the buffered messages stop
+// clear() is the queue-side half of Pipeline::Abort(): the buffered messages stop
 // existing without a module having counted them, so they are charged to
 // discardedTotal and to neither index. That is what keeps the cumulative identity
 // pushed == popped + size + discarded true.
@@ -289,7 +289,7 @@ TEST(SpscQueueTest, ClearDiscardsBufferedMessagesAndKeepsTheIdentity) {
     EXPECT_EQ(LifetimeTracked::live.load(), 0);
 }
 
-// clear() must not reopen the queue: Cancel() closes every edge first and only then
+// clear() must not reopen the queue: Abort() closes every edge first and only then
 // destroys what is left, and reopening is restart()'s job.
 TEST(SpscQueueTest, ClearKeepsTheQueueClosed) {
     SpscQueue<int> queue(4);
@@ -306,7 +306,34 @@ TEST(SpscQueueTest, ClearKeepsTheQueueClosed) {
     EXPECT_TRUE(queue.push(3));
 }
 
-// Cancel() may run many times over one pipeline's life, and the identity has to
+// waitUntilEmptyOrShutdown() is the interruptible drain wait: an empty queue
+// returns true at once, and a shutdown with a backlog returns false so the drain
+// can give up instead of waiting for a consumer that will never take it.
+TEST(SpscQueueTest, WaitUntilEmptyOrShutdownReturnsTrueWhenEmpty) {
+    SpscQueue<int> queue(4);
+    EXPECT_TRUE(queue.waitUntilEmptyOrShutdown());
+}
+
+TEST(SpscQueueTest, WaitUntilEmptyOrShutdownReturnsFalseOnShutdownWithBacklog) {
+    SpscQueue<int> queue(4);
+    ASSERT_TRUE(queue.push(1));
+    ASSERT_TRUE(queue.push(2));
+    queue.shutdown();
+    EXPECT_FALSE(queue.waitUntilEmptyOrShutdown()) << "a shutdown queue with a backlog must report the interruption";
+}
+
+TEST(SpscQueueTest, WaitUntilEmptyOrShutdownIsWokenByShutdown) {
+    SpscQueue<int> queue(4);
+    ASSERT_TRUE(queue.push(1));
+    std::atomic<bool> result{true};
+    std::thread waiter([&] { result.store(queue.waitUntilEmptyOrShutdown(), std::memory_order_relaxed); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    queue.shutdown();
+    waiter.join();
+    EXPECT_FALSE(result.load(std::memory_order_relaxed)) << "shutdown must wake the drain wait";
+}
+
+// Abort() may run many times over one pipeline's life, and the identity has to
 // survive every one of them.
 TEST(SpscQueueTest, RepeatedClearsAccumulateInsteadOfRewindingTotals) {
     SpscQueue<int> queue(4);

@@ -1,6 +1,6 @@
 // Demonstrates the module lifecycle hooks:
-//   OnStop(kNormal)     - Stop() drained the inputs; one tail message may be sent
-//   OnStop(kCancelled)  - Cancel() discarded the backlog; sending throws
+//   OnStop(kGraceful)     - Stop() drained the inputs; one tail message may be sent
+//   OnStop(kAbort)  - Abort() discarded the backlog; sending throws
 //   OnError             - Process() threw; the worker keeps running
 //   OnDropped           - a message never reached its consumer (queue full here)
 //
@@ -46,13 +46,13 @@ protected:
         Broadcast(MakeMessage(m_next++));
     }
 
-    void OnStop(ModuleStopKind kind) override {
-        if (kind == ModuleStopKind::kNormal) {
-            // Outputs are still open under kNormal, so one tail message is allowed.
-            LOG_INFO("[{}] OnStop(kNormal): flushing one tail message", GetModuleName());
+    void OnStop(StopMode kind) override {
+        if (kind == StopMode::kGraceful) {
+            // Outputs are still open under kGraceful, so one tail message is allowed.
+            LOG_INFO("[{}] OnStop(kGraceful): flushing one tail message", GetModuleName());
             Broadcast(MakeMessage(-1));
         } else {
-            LOG_INFO("[{}] OnStop(kCancelled): discarding buffered work", GetModuleName());
+            LOG_INFO("[{}] OnStop(kAbort): discarding buffered work", GetModuleName());
         }
     }
 
@@ -92,8 +92,8 @@ protected:
                  info.ReasonName(), info.count);
     }
 
-    void OnStop(ModuleStopKind kind) override {
-        LOG_INFO("[{}] OnStop({})", GetModuleName(), kind == ModuleStopKind::kNormal ? "kNormal" : "kCancelled");
+    void OnStop(StopMode kind) override {
+        LOG_INFO("[{}] OnStop({})", GetModuleName(), kind == StopMode::kGraceful ? "kGraceful" : "kAbort");
     }
 
 private:
@@ -118,9 +118,9 @@ protected:
         LOG_EVERY_N(INFO, 10, "[{}] consumed {} messages", GetModuleName(), m_count);
     }
 
-    void OnStop(ModuleStopKind kind) override {
+    void OnStop(StopMode kind) override {
         LOG_INFO("[{}] OnStop({}): consumed {} messages", GetModuleName(),
-                 kind == ModuleStopKind::kNormal ? "kNormal" : "kCancelled", m_count);
+                 kind == StopMode::kGraceful ? "kGraceful" : "kAbort", m_count);
     }
 
 private:
@@ -215,10 +215,10 @@ int main(int argc, char* argv[]) {
         example::RunFor(cancel ? 1 : 3);
 
         if (cancel) {
-            LOG_INFO("Cancelling the pipeline (OnStop(kCancelled))...");
-            pipeline->Cancel();
+            LOG_INFO("Abortling the pipeline (OnStop(kAbort))...");
+            pipeline->Abort();
         } else {
-            LOG_INFO("Stopping the pipeline (OnStop(kNormal))...");
+            LOG_INFO("Stopping the pipeline (OnStop(kGraceful))...");
             pipeline->Stop();
         }
 

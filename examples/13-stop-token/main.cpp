@@ -1,12 +1,11 @@
-// A long-running module cooperating with the two stop tokens:
-//   StopRequested()      set by both Stop() and Cancel(); "stop working"
-//   InputStopRequested() set only by a normal Stop(); "stop producing, finish
-//                        what the framework already delivered"
-//   CancelRequested()    set only by Cancel(); "abort now"
+// A long-running module cooperating with the unified stop mode:
+//   GetStopMode() == kNone      - keep working
+//   GetStopMode() == kGraceful  - Stop(): stop producing, finish what was delivered
+//   GetStopMode() == kAbort     - Abort(): abort now
 //
-// Run 1 calls Stop(): the source sees InputStopRequested and sends one tail
-// message that the sink still drains. Run 2 calls Cancel(): the source sees
-// CancelRequested and returns without producing.
+// Run 1 calls Stop(): the source sees kGraceful and sends one tail message that
+// the sink still drains. Run 2 calls Abort(): the source sees kAbort and returns
+// without producing.
 //
 // Run:   nexusflow_stop_token
 
@@ -24,9 +23,21 @@ using namespace nexusflow;
 
 namespace {
 
-// One Process() call is a long job split into 5 ms chunks. It polls the stop
-// tokens between chunks, which is how a module notices a stop from inside a
-// call the framework is waiting on.
+const char* ModeName(StopMode mode) {
+    switch (mode) {
+    case StopMode::kNone:
+        return "kNone";
+    case StopMode::kGraceful:
+        return "kGraceful";
+    case StopMode::kAbort:
+        return "kAbort";
+    }
+    return "unknown";
+}
+
+// One Process() call is a long job split into 5 ms chunks. It polls the stop mode
+// between chunks, which is how a module notices a stop from inside a call the
+// framework is waiting on.
 class CooperativeSourceModule : public Module {
 public:
     explicit CooperativeSourceModule(const std::string& name) : Module(name) {}
@@ -47,17 +58,14 @@ protected:
         }
 
         for (int chunk = 0; chunk < 200; ++chunk) {
-            if (m_context->CancelRequested()) {
-                LOG_WARN("[{}] abort: stop={} inputStop={} cancel={}", GetModuleName(),
-                         m_context->StopRequested(), m_context->InputStopRequested(),
-                         m_context->CancelRequested());
+            const StopMode mode = m_context->GetStopMode();
+            if (mode == StopMode::kAbort) {
+                LOG_WARN("[{}] abort: stopMode={}", GetModuleName(), ModeName(mode));
                 m_finished = true;
                 return;
             }
-            if (m_context->InputStopRequested()) {
-                LOG_INFO("[{}] drain: stop={} inputStop={} cancel={}; sending one tail message", GetModuleName(),
-                         m_context->StopRequested(), m_context->InputStopRequested(),
-                         m_context->CancelRequested());
+            if (mode == StopMode::kGraceful) {
+                LOG_INFO("[{}] drain: stopMode={}; sending one tail message", GetModuleName(), ModeName(mode));
                 m_finished = true;
                 Broadcast(MakeMessage(m_sequence++));
                 return;
@@ -80,7 +88,7 @@ public:
 
     bool HasStopWork() const override { return true; }
 
-    /// Read after Stop()/Cancel() returns, when the worker threads are joined.
+    /// Read after Stop()/Abort() returns, when the worker threads are joined.
     int Count() const { return m_count; }
 
 protected:
@@ -92,16 +100,15 @@ protected:
         LOG_INFO("[{}] consumed {} (total {})", GetModuleName(), inputMessage.Borrow<int>(), m_count);
     }
 
-    void OnStop(ModuleStopKind kind) override {
-        LOG_INFO("[{}] OnStop({}): consumed {} message(s)", GetModuleName(),
-                 kind == ModuleStopKind::kNormal ? "kNormal" : "kCancelled", m_count);
+    void OnStop(StopMode mode) override {
+        LOG_INFO("[{}] OnStop({}): consumed {} message(s)", GetModuleName(), ModeName(mode), m_count);
     }
 
 private:
     int m_count = 0;
 };
 
-bool RunOnce(bool cancel) {
+bool RunOnce(bool abort) {
     auto sink = std::make_shared<CountingSinkModule>("Sink");
     auto pipeline = PipelineBuilder()
                         .AddModule(std::make_shared<CooperativeSourceModule>("Source"))
@@ -119,11 +126,11 @@ bool RunOnce(bool cancel) {
     // Let the source enter its long Process() call before stopping it.
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
-    if (cancel) {
-        LOG_INFO("--- Cancel(): expect CancelRequested=true, InputStopRequested=false ---");
-        pipeline->Cancel();
+    if (abort) {
+        LOG_INFO("--- Abort(): expect GetStopMode()==kAbort ---");
+        pipeline->Abort();
     } else {
-        LOG_INFO("--- Stop(): expect InputStopRequested=true ---");
+        LOG_INFO("--- Stop(): expect GetStopMode()==kGraceful ---");
         pipeline->Stop();
     }
 
@@ -131,9 +138,9 @@ bool RunOnce(bool cancel) {
     LOG_INFO("Snapshot: {}", snapshot.ToString());
 
     // Deterministic result of the run: a normal Stop delivers the one tail
-    // message, Cancel delivers nothing.
-    const int expectedTail = cancel ? 0 : 1;
-    const StopReason expectedReason = cancel ? StopReason::kCancelled : StopReason::kNormal;
+    // message, Abort delivers nothing.
+    const int expectedTail = abort ? 0 : 1;
+    const StopReason expectedReason = abort ? StopReason::kAborted : StopReason::kNormal;
     const bool tailOk = sink->Count() == expectedTail;
     const bool reasonOk = snapshot.reason == expectedReason;
     LOG_INFO("assertion: tail messages={} (expected {}), reason match={}", sink->Count(), expectedTail,
@@ -165,7 +172,7 @@ int main() {
     }
 
     if (exitCode == 0) {
-        LOG_INFO("Stop delivered the tail message; Cancel did not.");
+        LOG_INFO("Stop delivered the tail message; Abort did not.");
     }
     return exitCode;
 }

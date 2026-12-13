@@ -91,7 +91,7 @@
 | `SpscQueue::Stats` / `ConcurrentQueue::Stats` | `SpscQueue.hpp:80`、`ConcurrentQueue.hpp:36` | `EdgeSnapshot` 的填充 | 泛称 `Stats`，与 §3.2 的 `QueueCounters` 对应；`capacity/size/highWaterMark/pushed/popped` 混装 counter 与 gauge |
 | `Worker::ProcessedCount()` | `Worker.hpp:82` | `ModuleActor::ProcessedCount()` → `GetMetrics()` | 名字准 |
 | `core::Worker::m_processedTotal` | `Worker.hpp:124` | 同上 | 私有，不必改名 |
-| `Pipeline::Stop()` / `PipelineContext::StopRequested()` | `Pipeline.cpp:183`、`PipelineContext.hpp:75` | 模块 | 准；与"排空"语义配套时需要一个 `Drain` 名（TODO 里那一项） |
+| `Pipeline::Stop()` / `PipelineContext::GetStopMode()` | `Pipeline.cpp:183`、`PipelineContext.hpp:75` | 模块 | 准；与"排空"语义配套时需要一个 `Drain` 名（TODO 里那一项） |
 
 > 结论：**16 个标识符里有 8 个带 `Metrics` 或 `Stats` 字样的处所不同、语义不同**。改名不是洁癖，是因为 `Metrics` 这个词同时被用在"写入端（TimerRegistry）""快照（PipelineMetrics）""队列计数（QueueMetrics）""模块自定义指标（PipelineContext::Metric）"四个地方。
 
