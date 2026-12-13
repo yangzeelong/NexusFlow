@@ -1,22 +1,23 @@
-# 下个版本开工单
+# 下一版开工单（性能与资源占用）
 
-> **2026-11-29 更新**：本版目标调整为 **2.0.0 单消息执行契约**（见
-> [implementation-plan.md](tmp/plans/nexusflow/implementation-plan.md) §0）。下文“让批处理真的是
-> 批处理”“恢复框架攒批”的旧方向**已被取代**：框架不再攒批，一次 `Process()` 处理一条消息、
-> 至多一个逻辑输出，业务批处理通过 Message payload 表达。旧条目保留作历史记录，不再作为实施依据。
+> **2026-12-14 更新**：v2.0.0 进入发布收尾，本文件随之改写——只保留**尚未落地**的
+> 性能与资源占用工作项。原 2.0.0 的「单消息执行契约」已由
+> [`ADR-0004`](docs/adr/0004-single-output-per-process.md) 完成：一次 `Process()` 处理一条
+> 消息、至多一个逻辑输出，业务批处理通过 Message payload 表达。依赖 `ProcessBatch`
+> 与框架自动攒批的旧条目已删除。
+>
+> 文中出现的 `batch` 口径（`batch 1` / `batch 4` 等）都是 1.x 的历史测量记录：2.0 起
+> 该维度不存在，harness 的 `--batch` 参数也已删除。
 >
 > **定位**：下一版"这一刀怎么落地"。
 > 长期路线图见 [`TODO.md`](TODO.md)；基准数字、测量协议与环境见 [`benchmarks/README.md`](benchmarks/README.md)；
 > 硬规则、构建命令、用例基线见 [`AGENTS.md`](AGENTS.md)。本文件不重复它们。
 >
-> **起点**：**v1.0.0 已于 2026-11-19 发布**（tag [`v1.0.0`](https://github.com/yangzeelong/Nexusflow/releases/tag/v1.0.0)；
-> 含每消息日志 TRACE、默认 INFO、逐跳计时按需开启、CI、双平台 167 用例与两台机器的性能报告）。
-> 下面的工作项都从 v1.0.0 之后起算；v1.0.0 的完整变更见 [`CHANGELOG.md`](CHANGELOG.md)。
+> **起点**：v1.0.0 于 2026-11-19 发布；Message 的显式 `Clone()` + `CloneAble<T>` 重构与
+> 单消息契约已在主干。下面的性能数字按台式机 i7-14700KF 的口径给出。
 >
-> **有效期**：只到本版发布为止。发版后**重写本文件**（清空重填），不要在旧内容上叠加——
-> "做完了什么"进 `TODO.md` 的已完成历史，基准数字进 `benchmarks/README.md`。
-> 上一版就是这么废掉的：它开头那三条 P0 全是失效条目（`build/perf-probe` 目标不存在、
-> 五个远程分支早已合并删除、`docs/telemetry.md` 那台机器上根本没有这个目录）。
+> **有效期**：只到下一版发布为止。发版后**重写本文件**（清空重填），不要在旧内容上叠加——
+> "做完了什么"进 `TODO.md` 的已完成历史，基准数字进 `benchmarks/`。
 
 ---
 
@@ -28,9 +29,8 @@
 | --- | --- | --- |
 | 1 | 线程数不再等于模块数 | 每模块一个 worker 线程：3 个模块 = 3 个线程，100 个模块 = 100 个线程 |
 | 2 | 降低每跳固定开销 | 约 **366 ns/跳**（3 段线性流水线、模块内无计算） |
-| 3 | 让"批处理"真的是批处理 | 融合 `ProcessBatch` 收到的 batch **恒为 1** |
-| 4 | 跨过 P 核线程数后不再断崖 | 台式机 16→18 模块 batch1 吞吐 −41%（8.755→12.622 µs/消息），18–28 段不可稳定测量（§3.4） |
-| 5 | 低速率/空闲路径不被 OS 定时器放大 | 框架自身 idle 等待仍是 `sleep_for(1ms)`/条件变量超时；只有 delay 负载改用高精度定时器绕过，16 模块 `stopMs` 15.6 ms（§3.4） |
+| 3 | 跨过 P 核线程数后不再断崖 | 台式机 16→18 模块吞吐 −41%（8.755→12.622 µs/消息），18–28 段不可稳定测量（§3.4） |
+| 4 | 低速率/空闲路径不被 OS 定时器放大 | 框架自身 idle 等待仍是 `sleep_for(1ms)`/条件变量超时；只有 delay 负载改用高精度定时器绕过，16 模块 `stopMs` 15.6 ms（§3.4） |
 
 ---
 
@@ -68,18 +68,22 @@
 
 验收：同等吞吐下线程数下降；`WorkerBehaviorTest` / `PipelineLifecycleTest` 全绿；`AGENTS.md` §5 同步更新。
 
-### 3.2 融合批处理 —— [`src/core/Worker.cpp:316`](src/core/Worker.cpp#L316) `Worker::RunJoin()`
+### 3.2 融合（Join）的缓存结构 —— [`src/core/Worker.cpp`](src/core/Worker.cpp) `Worker::RunJoin()`
 
-现状（已读代码确认）：`messageCache` 是 `unordered_map<uint64_t, unordered_map<std::string, Message>>`，凑齐一组**立刻**处理且一组只装一条 —— `joinedMessageVec.clear(); push_back(MakeMessage(...)); ProcessBatch(...)`。**两处**要改：正常路径 [`377-380`](src/core/Worker.cpp#L377-L380) 与排水路径 [`415-420`](src/core/Worker.cpp#L415-L420)。函数开头第 317 行就是这条 TODO。
+2.0 已删除 `ProcessBatch` 与框架自动攒批（ADR-0004）：一组 Join 只包装成一条 Message，
+调用一次 `Process()`。因此"把多个组攒进一个 batch 再调 `ProcessBatch`"这个方向已经不存在，
+本节剩下的是**缓存结构与内存占用**：
+
+- `messageCache` 是 `std::unordered_map<uint64_t, std::unordered_map<std::string, Message>>`，
+  每帧至少两次哈希；`messageCache[messageId][sourceModuleName] = message` 还会无条件构造表项。
 
 要做：
 
-- 一次迭代把所有凑齐的组攒进同一个 `joinedMessageVec`，最后只调一次 `ProcessBatch`；
-- 内层 `unordered_map<std::string, Message>` 换成小 `vector`（输入数已知 = `expectedInputCount`），输入边 → 下标在启动时预建，省掉每消息的哈希与字符串比较；
-- **错误语义要钉死**：现在每组各自 try/catch、按组计 `AddProcessed/AddFailed`；改成批调用后一个组抛异常会中断整批 → 取"整批一个 try/catch，异常时剩余条数计 `AddFailed(n)`"，并用用例写清；
+- 内层 `unordered_map<std::string, Message>` 换成小 `vector`（输入数已知 = `expectedInputCount`），
+  输入边 → 下标在启动时预建，省掉每消息的哈希与字符串比较；
 - **必须测内存**：半凑齐状态下 `messageCache` 的峰值（`GetSnapshot()` 看不到，用进程 RSS 或临时统计，不要入库）。
 
-验收：用例断言融合模块收到的 `ProcessBatch` 大小 > 1；吞吐不低于基线。
+验收：`DrainDeliversEverySequenceExactlyOnce` 与 Join 相关用例全绿；同机吞吐不低于改动前基线，半凑齐峰值内存下降。
 
 ### 3.3 每多一个模块的框架开销（原「每跳固定开销」）
 
@@ -130,13 +134,13 @@
 
 - 8 分支：4.950 M msg/s = 618 K 帧/s，每帧 14.877 µs；1 分支 1.14 µs/帧。
 - 8 分支融合：361 K 帧/s、26.749 µs/帧（spread 13.9%，标 unstable）。
-- 要做：广播路径去掉可以合并的 per-branch 检查；融合按 §3.2 批量。验收：fan8 ≤ 10 µs/帧，join8 ≥ 500 K 帧/s。
+- 要做：广播路径去掉可以合并的 per-branch 检查；融合的缓存结构见 §3.2。验收：fan8 ≤ 10 µs/帧，join8 ≥ 500 K 帧/s。
 
-**P1：批处理语义**
+**P1：~~批处理语义~~（已失效）**
 
-- batch1 2.572M / batch4 3.156M（+23%）/ batch8 2.768M / batch16 2.026M（−36%）。
-- 融合 `ProcessBatch` 恒为 1（§3.2 已列）。
-- 验收：默认 batch 4 保持；加"融合 batch 大小 > 1"用例；batch16 相对 batch4 的跌幅压到 ≤15%。
+2.0 起一次 `Process()` 只处理一条消息、至多一个逻辑输出，harness 的 `--batch` 参数已删除。
+本节原来的"融合 batch 大小 > 1"验收项随之作废；下表是 1.x 的历史记录，不再作为目标：
+batch1 2.572M / batch4 3.156M（+23%）/ batch8 2.768M / batch16 2.026M（−36%）。
 
 **P2：外部输入边界**
 

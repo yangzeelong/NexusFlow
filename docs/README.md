@@ -23,6 +23,7 @@
 | [`platform/timer-differences.md`](platform/timer-differences.md) | 定时器与睡眠：Windows 分辨率 vs Linux hrtimer，含两平台实测 |
 | [`platform/linux.md`](platform/linux.md) | Linux hrtimer、`perf` 可用性、WSL2 差异 |
 | [`design/thread-pool.md`](design/thread-pool.md) | 线程池（`--pool-size`）：映射、`StepOnce`、退避阶梯、计数 |
+| [`design/api-contract.md`](design/api-contract.md) | 公开 API 行为契约：线程安全矩阵、Message 所有权、回调、Push/Stop 语义 |
 | [`design/metrics.md`](design/metrics.md) | 四种指标口径与恒等式 |
 | [`adr/`](adr/README.md) | 架构决策记录（ADR）：处境、决定、代价、翻案条件 |
 | [`releases/README.md`](releases/README.md) | Release Notes 结构、写作规则与自动生成流程 |

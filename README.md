@@ -422,7 +422,7 @@ non-blocking producer loop wants.
 | `kUnknownModule` | no module with that name |
 | `kNotSource` | the named module has inputs, so it is not a boundary source |
 | `kNotPassiveSource` | the source produces on its own; use a passive source instead |
-| `kQueueFull` | `TryPush()` only: an output edge is full right now |
+| `kQueueFull` | an output edge is full right now: `TryPush()` under `kBlock`, or either call under `kDropCurrent` (the preflight rejects it, so nothing is delivered and nothing is counted) |
 | `kClosed` | an output edge was shut down, i.e. `Stop()`/`Abort()` is in progress |
 
 Rules of the road:

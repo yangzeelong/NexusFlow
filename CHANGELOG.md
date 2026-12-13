@@ -5,7 +5,7 @@
 [Semantic Versioning](https://semver.org/)。v1.0.0 起，公开头文件
 (`include/nexusflow/`) 中的 API 按 semver 承诺。
 
-## [Unreleased]
+## [2.0.0-rc.1] - 2026-12-14
 
 Message 不再承担 Copy-on-Write（ADR-005）：复制共享 Payload Holder，可变访问直接写共享
 Payload，独立副本只能通过显式 `Clone()` 取得。
@@ -71,6 +71,81 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   示例改用 `Build(64)`；`PipelineBuilder::Build(int)` 的注释不再声称无参重载是编译错误。
 - 仅初始化、未启动的 pipeline 在析构时不再误报 `Worker ... is still running` WARN；
   YAML 标量解析不再把裸 `+`/`-` 当作整数。
+
+### Lifecycle（Pipeline 生命周期重构）
+
+- **breaking**：公开生命周期 API 统一为 `Init / Start / Stop / Abort / DeInit`，删除
+  `Pipeline::Cancel()`，由 `Pipeline::Abort()` 取代。`Stop()` 是 Graceful Stop（停止收新输入并
+  排空已接收数据），`Abort()` 是 Immediate Abort（阻止后续调度、丢弃未处理数据并等待 Worker 退出）。
+- **breaking**：`Module::OnStop(ModuleStopKind)` 改为 `Module::OnStop(StopMode)`；删除
+  `ModuleStopKind`，统一使用 `StopMode{kNone, kGraceful, kAbort}`。
+- **breaking**：`PipelineContext` 的 `RequestStop()` / `StopRequested()` / `RequestInputStop()` /
+  `InputStopRequested()` / `RequestCancel()` / `CancelRequested()` 收敛为
+  `RequestStop(StopMode)` / `GetStopMode()`；停止模式只允许单向升级（`kNone -> kGraceful -> kAbort`）。
+- **breaking**：`StopReason::kCancelled` 改为 `StopReason::kAborted`。
+- **breaking**：删除 `PipelineContext::EnableStrictLifecycle()` / `StrictLifecycleEnabled()` 及
+  `Start()` 的 Strict Lifecycle 拓扑准入校验；`Stop()` 对所有支持的拓扑统一执行 Graceful Drain。
+  ThreadPool 对 `HasStopWork()` 模块的执行能力限制保留，错误码
+  `FAILED_STRICT_MODE_UNSUPPORTED` 改为 `FAILED_UNSUPPORTED_CONFIGURATION`。
+- 新增 `Stop -> Abort` 升级：Graceful Stop 进行期间调用 `Abort()` 会发布升级、唤醒 Worker/Queue，
+  并等待同一停止流程完成；已开始的 `OnStop(kGraceful)` 继续完成，不重复回调。
+- 新增 `SpscQueue::waitUntilEmptyOrShutdown()` / `ConcurrentQueue::waitUntilEmptyOrShutdown()`，
+  使 Drain 等待可被 Abort 中断。
+- `DropReason` 新增 `kAborted`（`ReasonName()` 返回 `"aborted"`）：`Abort()` 丢弃缓存的 Join 组时
+  通过 `OnDropped()` 报告这个原因，而不是误报 `kJoinTimeout`；此时 `joinExpiredTotal` 不增加。
+- 示例 `12-strict-lifecycle` 改为 `12-lifecycle-modes`（目标 `nexusflow_lifecycle_modes`），演示
+  统一生命周期；`13-stop-token` 改用 `GetStopMode()`。
+
+### Migration
+
+- **`Message` 的隐式 COW**：依赖 `Mut<T>()` 自动隔离的代码，改为先显式取独立副本。
+
+  ```cpp
+  // 旧：Mut() 在 Holder 被共享时自动复制 Payload
+  message.Mut<Frame>().id = 1;
+
+  // 新：Clone() 得到独立 Payload，再写入
+  Message copy = message.Clone();
+  copy.Mut<Frame>().id = 1;
+  ```
+
+  不可复制的 Payload 需要 `Clone()` 时，特化 `CloneAble<T>`（`static T Clone(const T&)`）；
+  没有特化的不可复制类型仍可持有、复制、读取，只有 `Clone()` 抛 `std::logic_error`。
+
+- **`Pipeline::Cancel()` → `Pipeline::Abort()`**：`Abort()` 是立即停止（阻止新的 `Process()`
+  调度、丢弃未处理数据、等待正在执行的 `Process()`/`OnStop()` 返回），不再有 `Cancel` 这个名字。
+  语义上 `Cancel()` 的旧行为与 `Abort()` 一致，调用点可直接改名。
+
+- **`Module::OnStop(ModuleStopKind)` → `Module::OnStop(StopMode)`**：`kNormal` → `kGraceful`，
+  `kCancelled` → `kAbort`，`ModuleStopKind` 整个枚举删除。
+
+- **停止令牌收敛**：`PipelineContext::RequestStop()` / `StopRequested()` / `RequestInputStop()` /
+  `InputStopRequested()` / `RequestCancel()` / `CancelRequested()` 改为
+  `RequestStop(StopMode)` / `GetStopMode()`。
+
+  ```cpp
+  // 旧
+  if (context->CancelRequested()) { /* 立即退出 */ }
+  if (context->InputStopRequested()) { /* 停止产出，处理完已收到的消息 */ }
+
+  // 新
+  const StopMode mode = context->GetStopMode();
+  if (mode == StopMode::kAbort) { /* 立即退出 */ }
+  if (mode == StopMode::kGraceful) { /* 停止产出，处理完已收到的消息 */ }
+  ```
+
+- **`StopReason::kCancelled` → `StopReason::kAborted`**：读取 `PipelineSnapshot::reason` 或
+  `StopReport` 的代码需要改名；`drainComplete` 仍为 `false`。
+
+- **删除 Strict Lifecycle 开关**：`PipelineContext::EnableStrictLifecycle()` /
+  `StrictLifecycleEnabled()` 与 `Start()` 的拓扑准入校验都已删除，`Stop()` 对所有受支持拓扑
+  统一执行 Graceful Drain。原本为了启用严格模式而设置该开关的调用直接删除即可。
+  ThreadPool 对声明了 `HasStopWork()` 的模块的执行限制保留，拒绝时的错误码由
+  `FAILED_STRICT_MODE_UNSUPPORTED` 改为 `FAILED_UNSUPPORTED_CONFIGURATION`。
+
+- 2.0.0-preview.1 的 API 迁移（`ProcessBatch` 与自动攒批、`MessageMeta::timestamp`、
+  `MessageMeta::sourceName`、Timer、fusion → join、队列满策略命名）见下方
+  `[2.0.0-preview.1]` 的 Migration 节。
 
 ## [2.0.0-preview.1] - 2026-12-04
 
@@ -262,6 +337,7 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   见 `benchmarks/PERFORMANCE.zh-CN.md` 第二部分 §7。
 - 三维以上（深度、扇出、容量、batch、payload）的完整矩阵与 soak 测试尚未进入 CI。
 
+[2.0.0-rc.1]: https://github.com/yangzeelong/Nexusflow/compare/v2.0.0-preview.1...v2.0.0-rc.1
 [2.0.0-preview.1]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.2...v2.0.0-preview.1
 [1.0.2]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.0...v1.0.1
