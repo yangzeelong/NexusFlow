@@ -703,10 +703,10 @@ cmake --build build --parallel 16
 | `WITH_BENCHMARK` | `ON` | Build the Google Benchmark targets under `benchmarks/`. |
 | `NEXUSFLOW_EXTENSIONS` | empty | Semicolon-separated extensions to build from `extensions/<name>` (see [Extensions](#extensions)). |
 
-Third-party dependencies (GoogleTest, Google Benchmark, the Containers CLI
-parser, spdlog, yaml-cpp and jsoncpp) are all vendored under `vendor/`
-(versions and licenses in [`vendor/README.md`](vendor/README.md)), so
-configuring and building need no network access.
+Third-party dependencies (GoogleTest, Google Benchmark, the bb-core CLI
+parser — formerly Containers — spdlog, yaml-cpp and jsoncpp) are all vendored
+under `vendor/` (versions and licenses in [`vendor/README.md`](vendor/README.md)),
+so configuring and building need no network access.
 
 There is no custom output directory: the tree is CMake's default layout, so the
 library lands in `build/src/` and the test binary in `build/tests/`. Multi-config

@@ -11,10 +11,11 @@ add_test(NAME nexusflow_benchmarks COMMAND nexusflow_benchmarks)
 
 # 2) End-to-end throughput harness. It owns its main() and its own CLI, so it is
 #    a separate program and it deliberately does not match the Benchmark*.cpp
-#    glob above. Command-line parsing comes from Containers (header-only).
+#    glob above. Command-line parsing comes from bb-core (formerly Containers,
+#    header-only).
 add_executable(pipeline_benchmark pipeline_benchmark.cpp)
 nexusflow_enable_warnings(pipeline_benchmark)
-target_link_libraries(pipeline_benchmark PRIVATE nexusflow Containers::cli)
+target_link_libraries(pipeline_benchmark PRIVATE nexusflow BB::Core::cli)
 
 # Raw baselines have no framework source, so pacing flags must be rejected
 # instead of silently producing an unpaced row.
@@ -47,7 +48,7 @@ set_tests_properties(pipeline_benchmark_rejects_negative_straggler PROPERTIES WI
 # arguments, so they need neither the framework nor Taskflow/TBB/FastFlow.
 add_executable(comparison_cli_parse_test comparison/cli_parse_test.cpp)
 nexusflow_enable_warnings(comparison_cli_parse_test)
-target_link_libraries(comparison_cli_parse_test PRIVATE Containers::cli)
+target_link_libraries(comparison_cli_parse_test PRIVATE BB::Core::cli)
 
 add_test(NAME comparison_cli_parse_accepts_known_payload
          COMMAND comparison_cli_parse_test --payload yuv420-1080p)
@@ -113,7 +114,7 @@ set_tests_properties(comparison_cli_parse_rejects_negative_slow_ms PROPERTIES WI
 find_package(Threads REQUIRED)
 add_executable(comparison_raw_pipeline comparison/raw_pipeline.cpp)
 nexusflow_enable_warnings(comparison_raw_pipeline)
-target_link_libraries(comparison_raw_pipeline PRIVATE Containers::cli Threads::Threads)
+target_link_libraries(comparison_raw_pipeline PRIVATE BB::Core::cli Threads::Threads)
 # The slow-stage counters are test-only so normal benchmark builds keep the hot
 # path free of extra atomics.
 target_compile_definitions(comparison_raw_pipeline PRIVATE NEXUSFLOW_CMP_TRACE)

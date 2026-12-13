@@ -25,7 +25,7 @@
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineContext.hpp>
 
-#include <containers/cli/CommandParser.hpp>
+#include <bbcore/cli/CommandParser.hpp>
 
 #if defined(_WIN32)
 #include <mmsystem.h>
@@ -197,7 +197,7 @@ bool PinToCpus(int count, std::string* error) {
 }
 
 Options ParseOptions(int argc, char* argv[]) {
-    containers::CommandParser parser("pipeline_benchmark", "NexusFlow end-to-end frame-pipeline benchmark");
+    bbcore::CommandParser parser("pipeline_benchmark", "NexusFlow end-to-end frame-pipeline benchmark");
 
     parser.addArgument<std::string>("--topology").defaultValue("diamond").help("diamond | linear | inject");
     parser.addArgument<std::string>("--label").defaultValue("local").help("tag written into every CSV row");
@@ -253,7 +253,7 @@ Options ParseOptions(int argc, char* argv[]) {
         std::cerr << parsed.error() << "\ntry --help\n";
         std::exit(1);
     }
-    containers::CommandArgs& values = parsed.value();
+    bbcore::CommandArgs& values = parsed.value();
     if (values.helpRequested()) {
         std::cout << parser.help();
         std::exit(0);

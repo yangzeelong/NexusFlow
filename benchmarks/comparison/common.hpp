@@ -29,7 +29,7 @@
 #include <thread>
 #include <vector>
 
-#include <containers/cli/CommandParser.hpp>
+#include <bbcore/cli/CommandParser.hpp>
 
 #include "PacingCore.hpp"
 
@@ -356,7 +356,7 @@ inline void PinToLogicalCpus(int count)
 
 inline Options ParseOptions(int argc, char** argv)
 {
-    containers::CommandParser parser("comparison", "NexusFlow cross-framework comparison");
+    bbcore::CommandParser parser("comparison", "NexusFlow cross-framework comparison");
     parser.addArgument<int>("--workers").defaultValue(4).help("concurrency: threads / pool size");
     parser.addArgument<std::size_t>("--capacity").defaultValue(64).help("per-edge queue capacity (0 = implementation default; see CASES.md)");
     parser.addArgument<double>("--seconds").defaultValue(5.0).help("measured window");
@@ -382,7 +382,7 @@ inline Options ParseOptions(int argc, char** argv)
         std::fprintf(stderr, "%s\ntry --help\n", parsed.error().c_str());
         std::exit(1);
     }
-    containers::CommandArgs& values = parsed.value();
+    bbcore::CommandArgs& values = parsed.value();
     if (values.helpRequested())
     {
         std::cout << parser.help();
