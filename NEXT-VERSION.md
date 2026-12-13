@@ -38,7 +38,7 @@
 
 **不定就别动 §3 的实现**（它们会改公开 API 或大面积重命名）。
 
-1. **Containers / `Result` 怎么接**
+1. **bb-core（原 Containers）/ `Result` 怎么接**
    - (a) 源码内化：拷进 `include/nexusflow/`，零外部依赖，符合「核心不依赖扩展」。
    - (b) FetchContent 引入：版本好升级，但离线构建要多传一个 `FETCHCONTENT_SOURCE_DIR_*`。
    - **注意**：`Init/Start/Stop/DeInit` 改返回 `Result` 是破坏性变更 → 走 major 版本，并同步改 `PipelineBuilder`、examples、扩展、全部用例。

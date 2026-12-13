@@ -176,10 +176,10 @@ CI 用 `EXPECTED_TEST_COUNT` / `EXPECTED_SUITE_COUNT` 校验测试二进制里�
 
 ---
 
-## 下个版本（计划中）：接入 `yangzeelong/Containers`，做家族化
+## 下个版本（计划中）：接入 `yangzeelong/bb-core`（原 Containers），做家族化
 
 1. **错误传递用 `Result`**
-   - 参考 <https://github.com/yangzeelong/Containers> 的 `Result`，让 `Init/Start/Stop/DeInit`
+   - 参考 <https://github.com/yangzeelong/bb-core> 的 `Result`，让 `Init/Start/Stop/DeInit`
      能携带错误上下文，而不只是一个 `ErrorCode` 枚举值。
    - **这是破坏性变更**：这些方法现在返回 `ErrorCode`，换签名要走 major 版本，并同步改
      `PipelineBuilder`、`examples/`、扩展与全部测试。
@@ -187,16 +187,16 @@ CI 用 `EXPECTED_TEST_COUNT` / `EXPECTED_SUITE_COUNT` 校验测试二进制里�
      `install(DIRECTORY include/nexusflow ...)` 一起被装出去，"不对外"不成立；放进 `src/`
      又不改造现有接口，就是死代码。
 2. **选型岔路（动手前先定）**
-   - (a) **源码内化**：把 Containers 的 `Result`/`Optional`/队列实现拷进
+   - (a) **源码内化**：把 bb-core 的 `Result`/`Optional`/队列实现拷进
      `include/nexusflow/common/` 并改成 `nexusflow` 命名空间。无外部依赖，但与上游脱钩，
      后续同步靠人。
-   - (b) **外部依赖**：Containers 走 FetchContent，`nexusflow::common` 变成转发层/别名。
+   - (b) **外部依赖**：bb-core 走 FetchContent，`nexusflow::common` 变成转发层/别名。
      单一事实源，但要额外维护它的 install/export —— 本项目刚在 1.0.0 修好导出，
      不建议同一版本再叠一层。
 3. **顺带要做**
    - 用 `Result` 重写 `Pipeline::Impl::Init()` 的错误路径，收掉一部分
      `LOG_ERROR` + 返回 `nullptr` 的隐式约定。
-   - 用 Containers 的队列替换自研版本时，必须保住 `AGENTS.md` §5 的计数与并发约定。
+   - 用 bb-core 的队列替换自研版本时，必须保住 `AGENTS.md` §5 的计数与并发约定。
 
 ---
 

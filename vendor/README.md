@@ -7,7 +7,7 @@ network access nor `-DFETCHCONTENT_SOURCE_DIR_*` paths.
 | --- | --- | --- | --- | --- | --- |
 | `googletest/` | [google/googletest](https://github.com/google/googletest) | 1.15.2 | `03597a01ee50ed33e9dfd640b249b4be3799d395` | BSD-3-Clause | `nexusflow_tests` |
 | `benchmark/` | [google/benchmark](https://github.com/google/benchmark) | 1.8.0 | `2dd015dfef425c866d9a43f2c67d8b52d709acb6` | Apache-2.0 | `nexusflow_benchmarks` |
-| `containers/` | [yangzeelong/Containers](https://github.com/yangzeelong/Containers) | `27ddcd2` | `27ddcd2b1ada7d8a9f428c5dcad214044d6cacc6` | MIT | `pipeline_benchmark` CLI |
+| `bb-core/` | [yangzeelong/bb-core](https://github.com/yangzeelong/bb-core) (formerly Containers) | `main` @ `93fcbe6` | `93fcbe6eccaf457ce96eb9cd083803a736506b71` | MIT | `pipeline_benchmark` CLI + config |
 | `spdlog/` | [gabime/spdlog](https://github.com/gabime/spdlog) | 1.10.0 | `76fb40d95455f249bd70824ecfcae7a8f0930fa3` | MIT | `nexusflow` logging |
 | `yaml-cpp/` | [jbeder/yaml-cpp](https://github.com/jbeder/yaml-cpp) | 0.8.0 | `f7320141120f720aecc4c32be25586e7da9eb978` | MIT | `nexusflow` YAML graphs |
 | `jsoncpp/` | [open-source-parsers/jsoncpp](https://github.com/open-source-parsers/jsoncpp) | 1.9.5 | `5defb4ed1a4293b8e2bf641e16b156fb9de498cc` | MIT | extensions (opt-in) |
