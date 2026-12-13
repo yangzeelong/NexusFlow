@@ -526,7 +526,7 @@ public:
 
     /**
      * @brief Destroys whatever is still buffered, counting it as discarded.
-     * @details Only safe while no thread is using the queue: Pipeline::Cancel()
+     * @details Only safe while no thread is using the queue: Pipeline::Abort()
      * calls it once every worker has been joined. The shut-down state is left
      * alone, so this throws the backlog away without reopening the queue.
      *
@@ -632,6 +632,32 @@ public:
             }
             // The consumer holds the wake-up lock while it checks for work, so a
             // short wait here either sees the next pop or simply re-checks.
+            std::unique_lock<std::mutex> lock(m_waitMutex);
+            m_condNotFull.wait_for(lock, std::chrono::milliseconds(1));
+        }
+    }
+
+    /**
+     * @brief Waits until the queue is empty or has been shut down.
+     * @details The interruptible form of waitUntilEmpty(): a graceful drain uses
+     * it to wait for the consumer to catch up, while an Abort shuts the queue
+     * down and wakes this wait so the drain can give up instead of waiting for a
+     * backlog nobody will take.
+     * @return true when the queue is empty; false when it was shut down while it
+     * still held messages.
+     */
+    bool waitUntilEmptyOrShutdown() {
+        if (m_fallback) {
+            return m_fallback->waitUntilEmptyOrShutdown();
+        }
+        for (;;) {
+            if (getSize() == 0) {
+                return true;
+            }
+            if (m_shutdown.load(std::memory_order_acquire)) {
+                return false;
+            }
+            // shutdown() notifies m_condNotFull, so a wait here is woken by it.
             std::unique_lock<std::mutex> lock(m_waitMutex);
             m_condNotFull.wait_for(lock, std::chrono::milliseconds(1));
         }

@@ -146,4 +146,29 @@ TEST(ConcurrentQueueTest, ClearKeepsTheQueueClosed) {
     EXPECT_TRUE(queue.push(3));
 }
 
+// The locked fallback must match SpscQueue's interruptible drain wait.
+TEST(ConcurrentQueueTest, WaitUntilEmptyOrShutdownReturnsTrueWhenEmpty) {
+    ConcurrentQueue<int> queue(4);
+    EXPECT_TRUE(queue.waitUntilEmptyOrShutdown());
+}
+
+TEST(ConcurrentQueueTest, WaitUntilEmptyOrShutdownReturnsFalseOnShutdownWithBacklog) {
+    ConcurrentQueue<int> queue(4);
+    ASSERT_TRUE(queue.push(1));
+    ASSERT_TRUE(queue.push(2));
+    queue.shutdown();
+    EXPECT_FALSE(queue.waitUntilEmptyOrShutdown()) << "a shutdown queue with a backlog must report the interruption";
+}
+
+TEST(ConcurrentQueueTest, WaitUntilEmptyOrShutdownIsWokenByShutdown) {
+    ConcurrentQueue<int> queue(4);
+    ASSERT_TRUE(queue.push(1));
+    std::atomic<bool> result{true};
+    std::thread waiter([&] { result.store(queue.waitUntilEmptyOrShutdown(), std::memory_order_relaxed); });
+    std::this_thread::sleep_for(milliseconds(20));
+    queue.shutdown();
+    waiter.join();
+    EXPECT_FALSE(result.load(std::memory_order_relaxed)) << "shutdown must wake the drain wait";
+}
+
 } // namespace

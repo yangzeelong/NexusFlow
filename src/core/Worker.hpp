@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 
 namespace nexusflow {
@@ -86,15 +87,38 @@ public:
      * feeds) before this is asked. A closed queue receives nothing more, so the
      * only thing between this call and an empty queue is this worker's own
      * consumer loop, which Stop() has not stopped yet. A source worker has no
-     * inputs and returns immediately.
+     * inputs and returns true immediately.
      *
      * There is no deadline on purpose: a deadline would decide when to give up
      * and leave backlog behind that a later Start() never delivers.
+     *
+     * @return true when every input is empty; false when an input was shut down
+     * while it still held messages (an Abort interrupted the drain).
      */
-    void WaitForInputsDrained() {
+    bool WaitForInputsDrained() {
         for (auto& item : m_inputQueueMap) {
-            item.second->waitUntilEmpty();
+            for (;;) {
+                if (item.second->getSize() == 0) {
+                    break;
+                }
+                // An Abort sets this worker's stop flag and shuts the queue down;
+                // give up instead of waiting for a backlog nobody will take.
+                if (m_stopFlag.load(std::memory_order_relaxed)) {
+                    return false;
+                }
+                if (!item.second->waitUntilEmptyOrShutdown()) {
+                    // Shut down with a backlog. If this worker is being aborted,
+                    // give up; otherwise the shutdown came from the upstream's
+                    // normal drain and this consumer is still running, so wait for
+                    // it to catch up.
+                    if (m_stopFlag.load(std::memory_order_relaxed)) {
+                        return false;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
         }
+        return true;
     }
 
     void WorkLoop();
@@ -289,7 +313,7 @@ public:
      * restart possible at all.
      */
     void PrepareForStart() {
-        m_stopMode.store(static_cast<int>(StopMode::kPlain), std::memory_order_relaxed);
+        m_stopMode.store(static_cast<int>(StopMode::kNone), std::memory_order_relaxed);
         m_stopFlag.store(false);
         {
             std::lock_guard<std::mutex> lock(m_loopMutex);
@@ -298,30 +322,46 @@ public:
     }
 
     /// Why the loop is being asked to return; decides the one final callback.
-    enum class StopMode {
-        kPlain = 0, ///< No final callback (teardown, failed start).
-        kDrain,     ///< Normal Stop: run OnStop(kNormal) before the loop returns.
-        kCancel     ///< Cancel: run OnStop(kCancelled) before the loop returns.
-    };
+    /// Reuses the public StopMode: kNone means no callback (plain teardown),
+    /// kGraceful runs OnStop(kGraceful), kAbort runs OnStop(kAbort).
 
+    /// Requests a stop. The mode only moves forward (kNone -> kGraceful ->
+    /// kAbort), so an Abort that arrives after a graceful request still wins.
+    /// The mode is published before the flag so the loop never sees "stop
+    /// requested" without knowing which callback to run.
+    void RequestStop(StopMode mode) {
+        const int desired = static_cast<int>(mode);
+        int current = m_stopMode.load(std::memory_order_relaxed);
+        while (current < desired) {
+            if (m_stopMode.compare_exchange_weak(current, desired, std::memory_order_relaxed,
+                                                 std::memory_order_relaxed)) {
+                break;
+            }
+        }
+        m_stopFlag.store(true);
+    }
+
+    /// Plain teardown: ask the loop to return without a final callback.
     void RequestStop() { m_stopFlag.store(true); }
 
-    /// Normal Stop. The mode is published before the flag so the loop never
-    /// sees "stop requested" without knowing which callback to run.
-    void RequestStopWithDrain() {
-        m_stopMode.store(static_cast<int>(StopMode::kDrain), std::memory_order_relaxed);
-        m_stopFlag.store(true);
-    }
+    /// Normal Stop: the worker runs OnStop(kGraceful) before its loop returns.
+    void RequestStopGraceful() { RequestStop(StopMode::kGraceful); }
 
-    /// Cancel. See RequestStopWithDrain() for the ordering.
-    void RequestStopWithCancel() {
-        m_stopMode.store(static_cast<int>(StopMode::kCancel), std::memory_order_relaxed);
-        m_stopFlag.store(true);
-    }
-
+    /// Abort: the worker runs OnStop(kAbort) before its loop returns.
+    void RequestStopAbort() { RequestStop(StopMode::kAbort); }
 
     /** @brief Whether a stop has already been requested for this worker. */
     bool IsStopRequested() const { return m_stopFlag.load(); }
+
+    /**
+     * @brief Whether the final stop mode is an abort.
+     * @details A drain that was upgraded to an abort must not forward partial
+     * join groups: Abort() discards the backlog instead of calling Process() on
+     * it. The mode only moves forward, so once this is true it stays true.
+     */
+    bool IsAbortRequested() const {
+        return m_stopMode.load(std::memory_order_relaxed) == static_cast<int>(StopMode::kAbort);
+    }
 
 private:
     /**
@@ -374,7 +414,7 @@ private:
 
     std::atomic<bool> m_stopFlag{false};
     /// StopMode as an int: written before m_stopFlag, read after the loop ends.
-    std::atomic<int> m_stopMode{static_cast<int>(StopMode::kPlain)};
+    std::atomic<int> m_stopMode{static_cast<int>(StopMode::kNone)};
     /// Join only: set by the shutdown drain, see RequestDrain().
     std::atomic<bool> m_drainRequested{false};
 

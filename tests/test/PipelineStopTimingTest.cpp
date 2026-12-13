@@ -22,7 +22,7 @@ using namespace nexusflow;
 constexpr int kEmitCount = 8;
 
 /// Emits a fixed number of messages and then goes quiet. That gives the stop a
-/// bounded backlog to either drain (Stop) or discard (Cancel).
+/// bounded backlog to either drain (Stop) or discard (Abort).
 class BurstSource : public Module {
 public:
     explicit BurstSource(const std::string& name) : Module(name) {}
@@ -64,7 +64,7 @@ private:
     std::chrono::milliseconds m_delay;
 };
 
-/// Same, but announces when it is inside Process(), so a Cancel() test can fire
+/// Same, but announces when it is inside Process(), so a Abort() test can fire
 /// while the join definitely has a sleep left to wait for instead of hoping for
 /// the window by luck.
 class SignallingSlowSink : public Module {
@@ -192,10 +192,10 @@ TEST(PipelineStopTimingTest, StopRecordsDrainTimeOfTheStageThatHeldItUp) {
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
-// Cancel() never drains, so every stage reports drainInputsMs == 0 and the time lands in
+// Abort() never drains, so every stage reports drainInputsMs == 0 and the time lands in
 // exitLoopMs instead: the stage that was inside Process() when the cancel arrived is
 // the one the join had to wait for.
-TEST(PipelineStopTimingTest, CancelTimesTheExitInsteadOfADrain) {
+TEST(PipelineStopTimingTest, AbortTimesTheExitInsteadOfADrain) {
     auto source = std::make_shared<BurstSource>("cancel-timing-source");
     auto sink = std::make_shared<SignallingSlowSink>("cancel-timing-sink", std::chrono::milliseconds(100));
     auto pipeline = PipelineBuilder()
@@ -207,12 +207,12 @@ TEST(PipelineStopTimingTest, CancelTimesTheExitInsteadOfADrain) {
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
 
-    // Cancel one message into a hundred-millisecond Process() call, so the join
+    // Abort one message into a hundred-millisecond Process() call, so the join
     // has something real to wait for and the test does not depend on timing luck.
     ASSERT_TRUE(WaitForEdgePushedTotal(*pipeline, 0, kEmitCount, std::chrono::milliseconds(9562)));
     ASSERT_TRUE(WaitForFlag(sink->insideProcess, std::chrono::milliseconds(9562)));
 
-    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Abort(), ErrorCode::SUCCESS);
 
     const PipelineSnapshot snapshot = pipeline->GetSnapshot();
     const ModuleSnapshot* sinkSnapshot = FindModule(snapshot, "cancel-timing-sink");
@@ -221,14 +221,14 @@ TEST(PipelineStopTimingTest, CancelTimesTheExitInsteadOfADrain) {
     ASSERT_NE(sourceSnapshot, nullptr);
 
     for (const ModuleSnapshot& module : snapshot.modules) {
-        EXPECT_EQ(module.drainInputsMs, 0u) << module.name << ": Cancel() never drains, so drainInputsMs must stay 0";
+        EXPECT_EQ(module.drainInputsMs, 0u) << module.name << ": Abort() never drains, so drainInputsMs must stay 0";
         EXPECT_LE(module.exitLoopMs, snapshot.stopPipelineMs) << module.name << ": a join is part of the whole stop";
     }
     // The sink was inside a 100 ms sleep, so the join had to wait for the rest of
     // it; 20 ms is far below that and still proves the number is not noise.
     EXPECT_GE(sinkSnapshot->exitLoopMs, 20u) << "the join waited for a stage that was inside Process()";
     ASSERT_EQ(snapshot.edges.size(), 1u);
-    EXPECT_GT(snapshot.edges[0].discardedTotal, 0u) << "Cancel() discards the backlog";
+    EXPECT_GT(snapshot.edges[0].discardedTotal, 0u) << "Abort() discards the backlog";
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -322,7 +322,7 @@ TEST(PipelineStopReportTest, CleanStopReportsANormalDrain) {
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
-TEST(PipelineStopReportTest, CancelIsNotASuccessfulDrain) {
+TEST(PipelineStopReportTest, AbortIsNotASuccessfulDrain) {
     auto source = std::make_shared<BurstSource>("report-cancel-source");
     auto sink = std::make_shared<SlowSink>("report-cancel-sink", std::chrono::milliseconds(20));
     auto pipeline = PipelineBuilder()
@@ -335,12 +335,12 @@ TEST(PipelineStopReportTest, CancelIsNotASuccessfulDrain) {
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
     ASSERT_TRUE(WaitForEdgePushedTotal(*pipeline, 0, kEmitCount, std::chrono::milliseconds(5000)));
 
-    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Abort(), ErrorCode::SUCCESS);
 
     const PipelineSnapshot after = pipeline->GetSnapshot();
-    EXPECT_FALSE(after.drainComplete) << "Cancel() never drains";
+    EXPECT_FALSE(after.drainComplete) << "Abort() never drains";
     EXPECT_FALSE(after.executionSucceeded);
-    EXPECT_EQ(after.reason, StopReason::kCancelled);
+    EXPECT_EQ(after.reason, StopReason::kAborted);
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }

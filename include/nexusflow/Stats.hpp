@@ -40,7 +40,7 @@ struct EdgeSnapshot {
     /// Messages popped out of this edge.
     std::uint64_t poppedTotal = 0;
     /// Messages destroyed before a consumer took them: the backlog a
-    /// Pipeline::Cancel() discards, plus everything evicted by the drop-oldest
+    /// Pipeline::Abort() discards, plus everything evicted by the drop-oldest
     /// queue policy (QueueFullPolicy::kDropOldest).
     ///
     /// Charged to the edge and never to a module's droppedTotal: the producer
@@ -66,7 +66,7 @@ struct EdgeSnapshot {
  * that expired; joinExpiredTotal is the part of that which expired.
  *
  * The two `*Ms` fields answer "where did the stop go": they are the timing of the
- * most recent Stop()/Cancel(), which is the part of a pipeline's lifetime that a
+ * most recent Stop()/Abort(), which is the part of a pipeline's lifetime that a
  * run-time profile cannot show. They are cleared when the pipeline is started
  * again, so a snapshot taken mid-run never reports how the previous run ended.
  */
@@ -83,7 +83,7 @@ struct ModuleSnapshot {
     std::uint64_t failedTotal = 0;
     /// How long the most recent Stop() waited for this module's inputs to empty.
     ///
-    /// Zero for a source (it has no inputs) and zero after Cancel(), which never
+    /// Zero for a source (it has no inputs) and zero after Abort(), which never
     /// drains. A stage that shows a large drainInputsMs held up the rest of the stop:
     /// nothing downstream of it is joined until it has taken everything.
     std::uint64_t drainInputsMs = 0;
@@ -131,7 +131,7 @@ struct ThreadPoolSnapshot {
 enum class StopReason {
     kNone = 0,  ///< no stop has completed for the current run
     kNormal,    ///< Stop() completed the specified drain without a processing error
-    kCancelled, ///< Cancel(): the queues were closed, nothing was drained
+    kAborted,   ///< Abort(): the queues were closed, nothing was drained
     kFailed,    ///< Stop() returned, but this run had processing errors or unexpected loss
 };
 
@@ -142,7 +142,7 @@ struct PipelineSnapshot {
     std::vector<EdgeSnapshot> edges;
     /// One entry per module, in the pipeline's module order.
     std::vector<ModuleSnapshot> modules;
-    /// Wall time of the most recent Stop()/Cancel(), in milliseconds.
+    /// Wall time of the most recent Stop()/Abort(), in milliseconds.
     ///
     /// Zero before the first stop and after Start(): a snapshot taken while the
     /// pipeline runs describes this run, not the one that ended before it. This is
@@ -151,7 +151,7 @@ struct PipelineSnapshot {
     std::uint64_t stopPipelineMs = 0;
 
     /// Whether the most recent stop completed the drain this mode promises. True
-    /// only for a Stop() that returned; Cancel() and a failed stop report false.
+    /// only for a Stop() that returned; Abort() and a failed stop report false.
     bool drainComplete = false;
     /// Whether this run had processing errors or unexpected loss. Computed from
     /// the difference against the baseline saved by Start(), so a previous run's

@@ -140,16 +140,12 @@ TEST(PipelineErrorTest, InvalidDownstreamBatchConfigDoesNotResetRunState) {
         ASSERT_NE(pipeline, nullptr);
         ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
         auto context = pipeline->GetContext();
-        context->RequestInputStop();
-        context->RequestCancel();
-        context->RequestStop();
+        context->RequestStop(StopMode::kAbort);
 
         // Preflight failure must leave the previous run state intact. Previously
-        // this reset the tokens and started the source before rejecting the sink.
+        // this reset the stop mode and started the source before rejecting the sink.
         EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
-        EXPECT_TRUE(context->InputStopRequested());
-        EXPECT_TRUE(context->CancelRequested());
-        EXPECT_TRUE(context->StopRequested());
+        EXPECT_EQ(context->GetStopMode(), StopMode::kAbort);
         EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
         EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
     }

@@ -29,7 +29,7 @@ namespace {
 using namespace nexusflow;
 
 /// Configurable source used by every hook test: the knobs are set before
-/// Start(), the counters are read after Stop()/Cancel().
+/// Start(), the counters are read after Stop()/Abort().
 class HookSource : public Module {
 public:
     explicit HookSource(const std::string& name) : Module(name) {}
@@ -56,7 +56,7 @@ public:
     std::atomic<int> droppedCalls{0};
     std::atomic<std::uint64_t> droppedCount{0};
     std::atomic<std::uint64_t> evictedCount{0};
-    // Concurrency knobs for the Cancel-vs-OnStop race: the normal callback
+    // Concurrency knobs for the Abort-vs-OnStop race: the normal callback
     // announces that it is inside, then blocks until the test releases it.
     std::atomic<bool> drainEntered{false};
     std::atomic<bool> releaseDrain{true};
@@ -78,8 +78,8 @@ protected:
         }
     }
 
-    void OnStop(ModuleStopKind kind) override {
-        if (kind == ModuleStopKind::kCancelled) {
+    void OnStop(StopMode kind) override {
+        if (kind == StopMode::kAbort) {
             cancelCalls.fetch_add(1);
             return;
         }
@@ -161,8 +161,8 @@ protected:
         }
     }
 
-    void OnStop(ModuleStopKind kind) override {
-        if (kind != ModuleStopKind::kNormal) {
+    void OnStop(StopMode kind) override {
+        if (kind != StopMode::kGraceful) {
             return;
         }
         drainCalls.fetch_add(1);
@@ -187,8 +187,8 @@ protected:
             SendTo("named-source -> sink", MakeMessage(2));
         }
     }
-    void OnStop(ModuleStopKind kind) override {
-        if (m_tail && kind == ModuleStopKind::kNormal) {
+    void OnStop(StopMode kind) override {
+        if (m_tail && kind == StopMode::kGraceful) {
             SendTo("named-source -> sink", MakeMessage(2));
         }
     }
@@ -284,7 +284,7 @@ private:
 
 /// Bounded business batching on top of the single-message contract: one input
 /// per Process, one FrameBatch message per full buffer, and one tail batch from
-/// OnStop(kNormal). This is the shape D1.5 exists to certify.
+/// OnStop(kGraceful). This is the shape D1.5 exists to certify.
 class BatchAssembler : public Module {
 public:
     BatchAssembler(const std::string& name, int batchSize) : Module(name), m_batchSize(batchSize) {}
@@ -297,7 +297,7 @@ public:
     bool failTail = false;
     std::string lastError;
 
-    /// Safe to read once the worker has been joined (after Stop()/Cancel()).
+    /// Safe to read once the worker has been joined (after Stop()/Abort()).
     int Remaining() const {
         std::lock_guard<std::mutex> lock(m_mutex);
         return static_cast<int>(m_buffer.size());
@@ -321,8 +321,8 @@ protected:
         }
     }
 
-    void OnStop(ModuleStopKind kind) override {
-        if (kind == ModuleStopKind::kCancelled) {
+    void OnStop(StopMode kind) override {
+        if (kind == StopMode::kAbort) {
             cancelCalls.fetch_add(1);
             std::lock_guard<std::mutex> lock(m_mutex);
             m_buffer.clear();
@@ -425,7 +425,10 @@ const ModuleSnapshot* FindModule(const PipelineSnapshot& snapshot, const std::st
 bool WaitForProcessed(Pipeline& pipeline, const std::string& name, std::uint64_t count) {
     return WaitFor(
         [&] {
-            const ModuleSnapshot* module = FindModule(pipeline.GetSnapshot(), name);
+            // Keep the snapshot alive: FindModule returns a pointer into it, so
+            // binding the reference to a temporary would read freed memory.
+            const PipelineSnapshot snapshot = pipeline.GetSnapshot();
+            const ModuleSnapshot* module = FindModule(snapshot, name);
             return module != nullptr && module->processedTotal >= count;
         },
         std::chrono::milliseconds(2000));
@@ -580,7 +583,7 @@ TEST(ModuleHooksTest, OnStopThrowCallsOnErrorAndFailsTheRun) {
     EXPECT_EQ(after.reason, StopReason::kFailed);
 }
 
-TEST(ModuleHooksTest, CancelCallsOnStopCancelledAndNeverNormal) {
+TEST(ModuleHooksTest, AbortCallsOnStopAbortAndNeverGraceful) {
     auto source = std::make_shared<HookSource>("cancel-source");
     auto sink = std::make_shared<ValueCollector>("cancel-sink");
 
@@ -589,13 +592,13 @@ TEST(ModuleHooksTest, CancelCallsOnStopCancelledAndNeverNormal) {
     ASSERT_NE(pipeline, nullptr);
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Abort(), ErrorCode::SUCCESS);
 
     EXPECT_EQ(source->drainCalls.load(), 0);
     EXPECT_EQ(source->cancelCalls.load(), 1);
-    EXPECT_EQ(pipeline->GetSnapshot().reason, StopReason::kCancelled);
+    EXPECT_EQ(pipeline->GetSnapshot().reason, StopReason::kAborted);
 
-    // Cancel must leave the pipeline restartable, with the normal drain path
+    // Abort must leave the pipeline restartable, with the normal drain path
     // (and its one tail callback) intact.
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
@@ -773,6 +776,68 @@ TEST(ModuleHooksTest, OnDroppedOfAJoinReportsOneNotificationForSeveralGroups) {
     }
 }
 
+// An Abort that discards a cached join group must report kAborted, not
+// kJoinTimeout: nothing timed out, and joinExpiredTotal does not move.
+TEST(ModuleHooksTest, OnDroppedOfAnAbortedJoinReportsAborted) {
+    auto srcA = std::make_shared<PassiveHookSource>("join-abort-drop-a");
+    auto srcB = std::make_shared<PassiveHookSource>("join-abort-drop-b");
+    auto sink = std::make_shared<JoinDropSink>("join-abort-drop-sink");
+
+    Config sinkConfig;
+    sinkConfig.Add<bool>("syncInputs", true);
+    // Long timeout so only the abort can decide the group's fate.
+    sinkConfig.Add<int>("joinTimeoutMs", 60000);
+
+    auto pipeline = PipelineBuilder()
+                        .AddModule(srcA)
+                        .AddModule(srcB)
+                        .AddModule(sink)
+                        .Connect("join-abort-drop-a", "join-abort-drop-sink")
+                        .Connect("join-abort-drop-b", "join-abort-drop-sink")
+                        .SetModuleConfig("join-abort-drop-sink", sinkConfig)
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    Message msg = MakeMessage(1);
+    msg.MetaData().messageId = 7;
+    ASSERT_EQ(pipeline->Push("join-abort-drop-a", msg), PushResult::kOk);
+
+    // Wait until the join has cached the message, so the abort discards a group
+    // rather than an empty cache.
+    ASSERT_TRUE(WaitFor(
+        [&] {
+            const PipelineSnapshot snapshot = pipeline->GetSnapshot();
+            for (const EdgeSnapshot& edge : snapshot.edges) {
+                if (edge.from == "join-abort-drop-a" && edge.to == "join-abort-drop-sink" &&
+                    edge.poppedTotal >= 1) {
+                    return true;
+                }
+            }
+            return false;
+        },
+        std::chrono::milliseconds(5000)));
+
+    ASSERT_EQ(pipeline->Abort(), ErrorCode::SUCCESS);
+
+    EXPECT_EQ(sink->droppedCalls.load(), 1);
+    EXPECT_EQ(sink->droppedCount.load(), std::uint64_t(1));
+    {
+        std::lock_guard<std::mutex> lock(sink->mutex);
+        ASSERT_EQ(sink->reasons.size(), std::size_t(1));
+        EXPECT_EQ(sink->reasons[0], DropReason::kAborted)
+            << "an abort discards the group; nothing timed out";
+        EXPECT_EQ(sink->nonEmptyTargets, std::size_t(0)) << "a join drop has no single target edge";
+    }
+
+    const PipelineSnapshot after = pipeline->GetSnapshot();
+    const ModuleSnapshot* joinSnapshot = FindModule(after, "join-abort-drop-sink");
+    ASSERT_NE(joinSnapshot, nullptr);
+    EXPECT_EQ(joinSnapshot->joinExpiredTotal, std::uint64_t(0))
+        << "an abort is not a join timeout, so joinExpiredTotal must not move";
+}
+
 TEST(ModuleHooksTest, SendingFromOnDroppedIsRejected) {
     auto source = std::make_shared<HookSource>("drop-send-source");
     source->emitInProcess = 1000000;
@@ -823,13 +888,13 @@ TEST(ModuleHooksTest, BatchAssemblerEmitsFullBatchesAndOneTail) {
     ASSERT_EQ(batches.size(), std::size_t(3));
     EXPECT_EQ(batches[0], (std::vector<int>{1, 2}));
     EXPECT_EQ(batches[1], (std::vector<int>{3, 4}));
-    EXPECT_EQ(batches[2], (std::vector<int>{5})) << "the insufficient tail must be emitted exactly once by OnStop(kNormal)";
+    EXPECT_EQ(batches[2], (std::vector<int>{5})) << "the insufficient tail must be emitted exactly once by OnStop(kGraceful)";
     EXPECT_EQ(assembler->fullBatches.load(), 2);
     EXPECT_EQ(assembler->tailBatches.load(), 1);
     EXPECT_EQ(assembler->Remaining(), 0);
 }
 
-TEST(ModuleHooksTest, BatchAssemblerCancelClearsThePartialBatch) {
+TEST(ModuleHooksTest, BatchAssemblerAbortClearsThePartialBatch) {
     auto source = std::make_shared<PassiveHookSource>("batch-cancel-source");
     auto assembler = std::make_shared<BatchAssembler>("batch-cancel-assembler", 2);
     auto sink = std::make_shared<BatchCollector>("batch-cancel-sink");
@@ -850,15 +915,15 @@ TEST(ModuleHooksTest, BatchAssemblerCancelClearsThePartialBatch) {
     }
     ASSERT_TRUE(WaitForProcessed(*pipeline, "batch-cancel-assembler", 3));
 
-    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Abort(), ErrorCode::SUCCESS);
 
     EXPECT_EQ(assembler->drainCalls.load(), 0);
     EXPECT_EQ(assembler->cancelCalls.load(), 1);
     EXPECT_EQ(assembler->tailBatches.load(), 0);
-    EXPECT_EQ(assembler->Remaining(), 0) << "Cancel must release the cached members";
+    EXPECT_EQ(assembler->Remaining(), 0) << "Abort must release the cached members";
     for (const std::vector<int>& batch : sink->Batches()) {
         EXPECT_EQ(std::find(batch.begin(), batch.end(), 3), batch.end())
-            << "the partial batch must never be sent on Cancel";
+            << "the partial batch must never be sent on Abort";
     }
 }
 
@@ -943,7 +1008,7 @@ TEST(ModuleHooksTest, PooledStartRejectsAModuleWithDrainWork) {
     pipeline->GetContext()->WithThreadPoolSize(2);
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
 
-    EXPECT_EQ(pipeline->Start(), ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED);
+    EXPECT_EQ(pipeline->Start(), ErrorCode::FAILED_UNSUPPORTED_CONFIGURATION);
     EXPECT_EQ(source->drainCalls.load(), 0);
     EXPECT_EQ(source->cancelCalls.load(), 0);
 
@@ -977,13 +1042,13 @@ TEST(ModuleHooksTest, NamedDropRetainsTargetForProcessAndStopCallbacks) {
             ASSERT_EQ(actor.Init(), ErrorCode::SUCCESS);
             ASSERT_EQ(actor.Start(), ErrorCode::SUCCESS);
             if (tail) {
-                actor.RequestStopWithDrain();
+                actor.RequestStopGraceful();
             } else {
                 // No consumer: the prefilled queue deterministically causes the
                 // requested refusal/eviction, without depending on sink speed.
                 EXPECT_TRUE(WaitFor([&] { return source->notices.load() == 1; },
                                     std::chrono::milliseconds(2000)));
-                actor.RequestStopWithCancel();
+                actor.RequestStopAbort();
             }
             EXPECT_EQ(actor.Stop(), ErrorCode::SUCCESS);
             EXPECT_EQ(source->notices.load(), 1);
@@ -996,7 +1061,7 @@ TEST(ModuleHooksTest, NamedDropRetainsTargetForProcessAndStopCallbacks) {
     }
 }
 
-TEST(ModuleHooksTest, CancelWhileOnStopRunsIsSerialisedBehindStop) {
+TEST(ModuleHooksTest, AbortDuringOnStopEscalatesToAbort) {
     auto source = std::make_shared<HookSource>("race-source");
     source->emitInProcess = 0;
     source->emitInDrain = true;
@@ -1015,32 +1080,33 @@ TEST(ModuleHooksTest, CancelWhileOnStopRunsIsSerialisedBehindStop) {
     if (!WaitFor([&] { return source->drainEntered.load(); }, std::chrono::milliseconds(2000))) {
         source->releaseDrain.store(true);
         stopThread.join();
-        FAIL() << "Stop() never reached OnStop(kNormal)";
+        FAIL() << "Stop() never reached OnStop(kGraceful)";
     }
 
-    // Cancel is issued while OnStop(kNormal) is still inside the stop. It has to
-    // wait for the control plane instead of asking the same worker for kCancelled and
-    // joining it a second time.
-    std::atomic<int> cancelCode{-1};
-    std::thread cancelThread([&] { cancelCode.store(static_cast<int>(pipeline->Cancel())); });
+    // Abort is issued while OnStop(kGraceful) is still inside the stop. It must
+    // publish the upgrade and wait for the same stop flow to finish, not join the
+    // worker a second time. The already-running graceful callback is not replaced.
+    std::atomic<int> abortCode{-1};
+    std::thread abortThread([&] { abortCode.store(static_cast<int>(pipeline->Abort())); });
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     source->releaseDrain.store(true);
     stopThread.join();
-    cancelThread.join();
+    abortThread.join();
 
     EXPECT_EQ(stopCode.load(), static_cast<int>(ErrorCode::SUCCESS));
-    EXPECT_EQ(cancelCode.load(), static_cast<int>(ErrorCode::FAILED_ALREADY_STOP));
-    EXPECT_EQ(source->drainCalls.load(), 1) << "Stop owns this run; its drain must not be replaced";
-    EXPECT_EQ(source->cancelCalls.load(), 0);
+    EXPECT_EQ(abortCode.load(), static_cast<int>(ErrorCode::SUCCESS))
+        << "an Abort accepted during the drain waits for the flow and reports success";
+    EXPECT_EQ(source->drainCalls.load(), 1) << "the graceful callback that already started must finish once";
+    EXPECT_EQ(source->cancelCalls.load(), 0) << "an already-running OnStop(kGraceful) is not replaced by kAbort";
 
-    std::vector<int> values = sink->Values();
-    ASSERT_EQ(values.size(), std::size_t(1));
-    EXPECT_EQ(values[0], 7) << "the drain tail must still be delivered";
-    EXPECT_EQ(pipeline->GetSnapshot().reason, StopReason::kNormal);
+    // The abort wins the verdict: the drain did not complete.
+    const PipelineSnapshot after = pipeline->GetSnapshot();
+    EXPECT_EQ(after.reason, StopReason::kAborted);
+    EXPECT_FALSE(after.drainComplete);
 
-    // The losing Cancel must not leave the pipeline unusable.
+    // The losing Abort must not leave the pipeline unusable.
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Abort(), ErrorCode::SUCCESS);
     EXPECT_EQ(source->cancelCalls.load(), 1);
 }

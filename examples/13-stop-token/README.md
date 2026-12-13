@@ -1,22 +1,24 @@
-# 13 - Stop tokens
+# 13 - Stop mode
 
-A module that runs a long `Process()` can poll three read-only tokens on its
+A module that runs a long `Process()` can poll one read-only value on its
 `PipelineContext`:
 
-| Token | Set by | Meaning |
+| `GetStopMode()` | Set by | Meaning |
 | --- | --- | --- |
-| `StopRequested()` | `Stop()` and `Cancel()` | Stop working |
-| `InputStopRequested()` | normal `Stop()` only | Stop producing, but finish delivered input |
-| `CancelRequested()` | `Cancel()` only | Abort now |
+| `kNone` | a new `Start()` | Keep working |
+| `kGraceful` | `Stop()` | Stop producing, but finish delivered input |
+| `kAbort` | `Abort()` | Abort now |
+
+The mode only moves forward (`kNone -> kGraceful -> kAbort`): a graceful request
+that arrives after an abort never downgrades it.
 
 `CooperativeSourceModule` runs a 1 s job in 5 ms chunks and polls between
 chunks:
 
-- **Run 1, `Stop()`**: `inputStop=true`, so the source sends one tail message
-  and the sink drains it. The snapshot reports `reason=normal`.
-- **Run 2, `Cancel()`**: `cancel=true`, so the source returns without
-  producing. The snapshot reports `reason=cancelled` and
-  `drainComplete=false`.
+- **Run 1, `Stop()`**: the mode is `kGraceful`, so the source sends one tail
+  message and the sink drains it. The snapshot reports `reason=normal`.
+- **Run 2, `Abort()`**: the mode is `kAbort`, so the source returns without
+  producing. The snapshot reports `reason=aborted` and `drainComplete=false`.
 
 ## Run
 
@@ -24,5 +26,5 @@ chunks:
 ./build/examples/13-stop-token/nexusflow_stop_token
 ```
 
-Both tokens are reset by the next `Start()`, so one module instance can serve
-several runs.
+The mode is reset to `kNone` by the next `Start()`, so one module instance can
+serve several runs.

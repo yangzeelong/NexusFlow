@@ -26,10 +26,10 @@ capacity of 2, so the middle stage drops instead of blocking.
 ## Run
 
 ```bash
-# Stop(): OnStop(kNormal), one tail message is allowed
+# Stop(): OnStop(kGraceful), one tail message is allowed
 ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks
 
-# Cancel(): OnStop(kCancelled), buffered work is discarded
+# Abort(): OnStop(kAbort), buffered work is discarded
 ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks --cancel
 
 # Show each queue-full policy
@@ -44,11 +44,11 @@ capacity of 2, so the middle stage drops instead of blocking.
 | --- | --- | --- |
 | `OnError` | `Flaky::Process()` throws | `[Flaky] OnError: code=1, ...` |
 | `OnDropped` | output queue full under `drop` | `[Flaky] OnDropped: from=... reason=queue-full` |
-| `OnStop(kNormal)` | `Pipeline::Stop()` | `[Source] OnStop(kNormal): flushing one tail message` |
-| `OnStop(kCancelled)` | `Pipeline::Cancel()` | `[Source] OnStop(kCancelled): discarding buffered work` |
+| `OnStop(kGraceful)` | `Pipeline::Stop()` | `[Source] OnStop(kGraceful): flushing one tail message` |
+| `OnStop(kAbort)` | `Pipeline::Abort()` | `[Source] OnStop(kAbort): discarding buffered work` |
 
 `HasStopWork()` and `HasDropEvents()` opt in to the callbacks; without them the
 hot path pays no virtual call. The final snapshot reports
-`reason=failed` in the default run because `Flaky` threw, and `reason=cancelled`
+`reason=failed` in the default run because `Flaky` threw, and `reason=aborted`
 under `--cancel`. Under `drop-oldest` `OnDropped` reports `reason=evicted`, while
 the loss is charged to the edge's `discardedTotal` rather than `Flaky.droppedTotal`.

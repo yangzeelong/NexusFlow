@@ -185,7 +185,7 @@ protected:
     void Process(Message&) override {
         for (;;) {
             const std::shared_ptr<PipelineContext> context = GetContext();
-            if (context != nullptr && context->StopRequested()) {
+            if (context != nullptr && context->GetStopMode() != StopMode::kNone) {
                 return;
             }
             std::this_thread::sleep_for(std::chrono::microseconds(200));

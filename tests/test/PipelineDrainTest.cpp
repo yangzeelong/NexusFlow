@@ -268,10 +268,10 @@ namespace {
 
 using namespace nexusflow;
 
-// Strict-mode positive acceptance (fix-plan R3b test list): a small-capacity,
-// multi-stage chain with a slow sink must deliver every pushed sequence number
-// exactly once. Counting alone would hide a duplicate that compensated a loss, so
-// the test compares the received multiset with what was pushed.
+// A small-capacity, multi-stage chain with a slow sink must deliver every pushed
+// sequence number exactly once. Counting alone would hide a duplicate that
+// compensated a loss, so the test compares the received multiset with what was
+// pushed.
 
 /// A boundary source: Pipeline::Push() is its only input, and the histogram of
 /// the sequence is therefore known exactly.
@@ -328,7 +328,7 @@ private:
 
 } // namespace
 
-TEST(PipelineDrainTest, StrictModeDeliversEverySequenceExactlyOnce) {
+TEST(PipelineDrainTest, DrainDeliversEverySequenceExactlyOnce) {
     auto source = std::make_shared<OrderedPassiveSource>("seq-source");
     auto relay = std::make_shared<SlowValueRelay>("seq-relay");
     auto sink = std::make_shared<SequenceCollector>("seq-sink");
@@ -340,7 +340,6 @@ TEST(PipelineDrainTest, StrictModeDeliversEverySequenceExactlyOnce) {
                         .Connect("seq-relay", "seq-sink")
                         .Build(2);
     ASSERT_NE(pipeline, nullptr);
-    pipeline->GetContext()->EnableStrictLifecycle();
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
 

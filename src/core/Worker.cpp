@@ -316,6 +316,17 @@ void Worker::WorkLoop() {
                         hasMessage = PullMessage(inputMessage, m_inputWait);
                     }
                     if (!hasMessage) continue;
+                    // An Abort may have set the stop mode while this worker was
+                    // parked in the pull; do not start a new Process after it. A
+                    // graceful Stop still processes the message it already pulled
+                    // (that is finishing the current work). The message an abort
+                    // drops was taken from the edge but not processed, so charge it
+                    // to this module's droppedTotal.
+                    if (m_stopMode.load(std::memory_order_relaxed) == static_cast<int>(StopMode::kAbort)) {
+                        AddDropped(1);
+                        PublishCounters();
+                        break;
+                    }
 
                     if (m_profileTimers) {
                         Profiler().StartAverage(m_processTimer,
@@ -372,18 +383,16 @@ void Worker::RunFinalCallback() {
         return;
     }
     const StopMode mode = static_cast<StopMode>(m_stopMode.load(std::memory_order_relaxed));
-    if (mode == StopMode::kPlain) {
+    if (mode == StopMode::kNone) {
         return;
     }
     // One opt-in for the whole callback: a module that does not declare stop
-    // work is never called, whether the run ended normally or was cancelled.
+    // work is never called, whether the run ended normally or was aborted.
     if (!m_modulePtr->HasStopWork()) {
         return;
     }
-    const ModuleStopKind kind =
-        mode == StopMode::kDrain ? ModuleStopKind::kNormal : ModuleStopKind::kCancelled;
     try {
-        m_modulePtr->RunOnStop(kind);
+        m_modulePtr->RunOnStop(mode);
     } catch (const std::exception& e) {
         LOG_ERROR("Module '{}' threw from its OnStop callback: {}", m_modulePtr->GetModuleName(), e.what());
         AddFailed();
@@ -487,7 +496,11 @@ void Worker::RunJoin() {
                         break;
                     }
                 }
-                const bool drainGaveUp = m_drainRequested.load() && !nextIterationPlanned;
+                // An abort that upgraded this drain discards the group instead of
+                // forwarding it: Abort() must not call Process() on a partial join.
+                // The group stays cached and the exit path below drops it.
+                const bool drainGaveUp =
+                    m_drainRequested.load() && !nextIterationPlanned && !IsAbortRequested();
                 const bool timedOut = joinTimedOut || drainGaveUp;
                 if (timedOut) {
                     if (drainGaveUp && !joinTimedOut) {
@@ -563,40 +576,56 @@ void Worker::RunJoin() {
     // The loop returns as soon as the stop flag is set, which can happen before
     // the pass that would have seen every input closed. A normal drain must not
     // lose a cached incomplete group just because the worker was between passes
-    // at that moment, so flush whatever is left here. Cancel and a plain stop
-    // leave the cache alone: only a drain forwards partial groups.
-    if (m_drainRequested.load()) {
+    // at that moment, so flush whatever is left here. A plain stop leaves the
+    // cache alone: only a drain forwards partial groups.
+    if (m_drainRequested.load() || IsAbortRequested()) {
+        // A drain that was upgraded to an abort discards the cached groups
+        // instead of forwarding them: Abort() must not call Process() on a
+        // partial join. They are still charged to this module, because they were
+        // popped from an edge and will never be processed.
+        const bool forwardPartials = !IsAbortRequested();
         std::uint64_t joinDroppedAtExit = 0;
         for (auto it = messageCache.begin(); it != messageCache.end();) {
             auto& messageMap = it->second;
             const std::size_t present = messageMap.size();
-            Message joinedMessage = MakeMessage(std::move(messageMap));
             const std::size_t missing = expectedInputCount > present ? expectedInputCount - present : 0;
-            try {
-                m_modulePtr->ProcessTimed(joinedMessage);
-                AddProcessed(1);
-            } catch (const std::exception& e) {
-                LOG_ERROR("Module '{}' threw while processing a partially joined batch: {}",
-                          m_modulePtr->GetModuleName(), e.what());
-                AddFailed();
-                m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
-            } catch (...) {
-                LOG_ERROR("Module '{}' threw an unknown exception while processing a partially joined batch.",
-                          m_modulePtr->GetModuleName());
-                AddFailed();
-                m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
+            if (forwardPartials) {
+                Message joinedMessage = MakeMessage(std::move(messageMap));
+                try {
+                    m_modulePtr->ProcessTimed(joinedMessage);
+                    AddProcessed(1);
+                } catch (const std::exception& e) {
+                    LOG_ERROR("Module '{}' threw while processing a partially joined batch: {}",
+                              m_modulePtr->GetModuleName(), e.what());
+                    AddFailed();
+                    m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+                } catch (...) {
+                    LOG_ERROR("Module '{}' threw an unknown exception while processing a partially joined batch.",
+                              m_modulePtr->GetModuleName());
+                    AddFailed();
+                    m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
+                }
+                AddDropped(missing);
+                AddJoinExpired(missing);
+                joinDroppedAtExit += missing;
+            } else {
+                // Aborted: nothing expired, the group was discarded. Only the
+                // messages it actually held are charged, and they are not
+                // join-expired because no timeout decided anything here.
+                AddDropped(present);
+                joinDroppedAtExit += present;
             }
-            AddDropped(missing);
-            AddJoinExpired(missing);
-            joinDroppedAtExit += missing;
             it = messageCache.erase(it);
         }
         cacheArrivalMs.clear();
         if (joinDroppedAtExit > 0 && m_modulePtr->m_dropEventsEnabled) {
             DropInfo info;
             info.from = m_modulePtr->GetModuleName();
-            // No single target edge: the group as a whole was abandoned.
-            info.reason = DropReason::kJoinTimeout;
+            // No single target edge: the group as a whole was abandoned. The
+            // reason has to match what actually happened: a graceful drain
+            // abandoned the group because its missing input can no longer
+            // arrive, an abort discarded it without any timeout.
+            info.reason = forwardPartials ? DropReason::kJoinTimeout : DropReason::kAborted;
             info.count = joinDroppedAtExit;
             m_modulePtr->NotifyDropped(info);
         }
