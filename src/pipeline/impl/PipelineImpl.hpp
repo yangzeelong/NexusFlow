@@ -42,21 +42,21 @@ public:
     int messageQueueCapacity = 0;
     std::vector<std::string> queueNames;
 
-    // Set once Stop()/Cancel() starts. The teardown hands work downstream first,
+    // Set once Stop()/Abort() starts. The teardown hands work downstream first,
     // so a source still inside a Process() call can run into a closed edge; that
     // is expected loss during shutdown and the dispatcher reports it through this
     // flag instead of warning again.
     std::atomic<bool> drainInProgress{false};
 
     /// Internal lifecycle of one run. Not exposed as public API: it records which
-    /// phase a stop reached, so the stop report can tell a completed drain from a
-    /// cancel or a failed stop. Stored as int in an atomic, like the context enums.
+    /// phase a stop reached, so the stop report can tell a completed drain from an
+    /// abort or a failed stop. Stored as int in an atomic, like the context enums.
     enum class LifecycleState {
         kStopped = 0, ///< no run in progress
         kRunning,     ///< Start() completed; external injection is open
         kQuiescing,   ///< Stop() closed the entry, waiting for in-flight commits
         kDraining,    ///< producers joined, downstream still consuming
-        kCancelling   ///< Cancel(): queues closed, no drain
+        kAborting     ///< Abort(): queues closed, no drain
     };
     std::atomic<int> lifecycle{static_cast<int>(LifecycleState::kStopped)};
 
@@ -70,7 +70,7 @@ public:
 
     // --- Per-run stop report ------------------------------------------------
     // The report describes THIS run: Start() records a baseline of the lifetime
-    // counters and resets the verdict, Stop()/Cancel() publish the result from the
+    // counters and resets the verdict, Stop()/Abort() publish the result from the
     // delta. A previous run's failure therefore cannot make a clean restart look
     // failed, and the cumulative counters stay monotonic.
     struct StopReport {
@@ -90,18 +90,38 @@ public:
 
     void CaptureRunBaseline();
     /// Fills the report from the current counters against the baseline. `normalStop`
-    /// is false for Cancel(), which by definition does not drain.
+    /// is false for Abort(), which by definition does not drain. Commits the report
+    /// and marks the stop flow complete in one critical section.
     void PublishStopReport(bool normalStop);
     StopReport GetStopReport() const;
 
-    mutable std::mutex stopReportMutex;
+    // --- Stop coordination ---------------------------------------------------
+    // One stop flow at a time. The finisher (the Stop()/Abort() call that owns the
+    // flow) holds controlMutex for the whole teardown; an Abort that arrives while
+    // a Stop is draining must NOT wait for controlMutex, or it could never
+    // interrupt the drain. It instead publishes the upgrade and waits here for the
+    // finisher to complete. stopInProgress is only true while the finisher holds
+    // controlMutex, so Start()/DeInit() (which take controlMutex) never observe a
+    // half-finished stop.
+    mutable std::mutex stopStateMutex;
+    std::condition_variable stopStateCv;
+    bool stopInProgress = false;
+    bool stopCompleted = false;
+    /// An Abort request was accepted before the finisher committed its report.
+    bool abortAccepted = false;
     StopReport stopReport;
     std::vector<ModuleBaseline> runBaseline;
     /// Sum of every edge's discardedTotal at Start().
     std::uint64_t runBaselineDiscarded = 0;
 
-    // Wall time of the most recent Stop()/Cancel() in milliseconds, published by
-    // Pipeline::Stop()/Cancel() and cleared by Pipeline::Start() (see
+    /// Whether an Abort has been accepted for the current stop flow.
+    bool AbortRequested() const {
+        std::lock_guard<std::mutex> lock(stopStateMutex);
+        return abortAccepted;
+    }
+
+    // Wall time of the most recent Stop()/Abort() in milliseconds, published by
+    // Pipeline::Stop()/Abort() and cleared by Pipeline::Start() (see
     // PipelineSnapshot::stopPipelineMs).
     std::atomic<std::uint64_t> lastStopPipelineMs{0};
 
@@ -114,13 +134,13 @@ public:
     bool graphReady = false;
     bool initialized = false;
     // Atomic because Push()/TryPush() may be called from a producer thread while
-    // the control thread is in Stop()/Cancel(); push only needs a stale-is-fine
+    // the control thread is in Stop()/Abort(); push only needs a stale-is-fine
     // read of "is the pipeline running".
     std::atomic<bool> started{false};
 
-    // Serialises the public control plane (Start/Stop/Cancel/DeInit). Without it
+    // Serialises the public control plane (Start/Stop/Abort/DeInit). Without it
     // two callers could each observe "started" and both join the same worker
-    // thread, or Cancel could overwrite the stop mode of a Stop whose OnStop is
+    // thread, or Abort could overwrite the stop mode of a Stop whose OnStop is
     // already running. Recursive because DeInit() and ~Pipeline() request a stop
     // from inside a call path that may already hold it.
     std::recursive_mutex controlMutex;
@@ -141,7 +161,7 @@ public:
         std::lock_guard<std::mutex> lock(admissionMutex);
         entryOpen = true;
     }
-    /// Closes the entry (Cancel: before shutting queues down to wake blocked sends).
+    /// Closes the entry (Abort: before shutting queues down to wake blocked sends).
     void CloseEntry() {
         std::lock_guard<std::mutex> lock(admissionMutex);
         entryOpen = false;
@@ -153,7 +173,7 @@ public:
         entryOpen = false;
         admissionCv.wait(lock, [this] { return inFlight == 0; });
     }
-    /// Waits for registered commits to finish (Cancel: after queues are shut down).
+    /// Waits for registered commits to finish (Abort: after queues are shut down).
     void WaitForInFlight() {
         std::unique_lock<std::mutex> lock(admissionMutex);
         admissionCv.wait(lock, [this] { return inFlight == 0; });

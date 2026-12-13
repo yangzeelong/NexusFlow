@@ -78,47 +78,6 @@ ModuleSnapshot TakeModuleSnapshot(const ModuleActor& actor) {
 // Stop() only ever feeds strictly increasing readings, so the result cannot be
 // negative.
 
-// The strict lifecycle is certified only for a single-threaded, linear graph with
-// one output per stage. Refusing the other topologies up front is what keeps the
-// contract a promise instead of a best effort: the pool, join and fan-out paths
-// have not been certified yet (see fix-plan R3b.2 and D2).
-ErrorCode ValidateStrictTopology(const Graph& graph,
-                                 const std::vector<std::shared_ptr<ActorNode>>& actors) {
-    std::unordered_map<std::string, std::size_t> inDegree;
-    std::unordered_map<std::string, std::size_t> outDegree;
-    for (const auto& edge : graph.toEdgeListBFS()) {
-        const auto src = edge.srcNodePtr.lock();
-        const auto dst = edge.dstNodePtr.lock();
-        if (!src || !dst) {
-            continue;
-        }
-        ++outDegree[src->name];
-        ++inDegree[dst->name];
-    }
-    for (const auto& actor : actors) {
-        if (!actor) {
-            continue;
-        }
-        const std::string name = actor->GetModuleName();
-        const std::size_t in = inDegree[name];
-        const std::size_t out = outDegree[name];
-        if (in > 1) {
-            LOG_ERROR("Strict lifecycle does not support module '{}': it joins {} inputs.", name, in);
-            return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
-        }
-        if (out > 1) {
-            LOG_ERROR("Strict lifecycle does not support module '{}': it fans out to {} outputs.", name, out);
-            return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
-        }
-        if (actor->GetModule() && actor->GetModule()->IsPassiveSource() && out != 1) {
-            LOG_ERROR("Strict lifecycle requires the passive source '{}' to feed exactly one edge (it has {}).",
-                      name, out);
-            return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
-        }
-    }
-    return ErrorCode::SUCCESS;
-}
-
 } // namespace
 
 Pipeline::Pipeline() : m_pImpl(std::make_unique<Pipeline::Impl>()) {}
@@ -256,7 +215,7 @@ ErrorCode Pipeline::DeInit() {
     if (!m_pImpl) {
         return ErrorCode::SUCCESS; // Nothing to de-initialize
     }
-    // Keep Start()/Stop()/Cancel() out while the actors are torn down. The stop
+    // Keep Start()/Stop()/Abort() out while the actors are torn down. The stop
     // below re-enters this lock, which is why it is recursive.
     std::lock_guard<std::recursive_mutex> controlLock(m_pImpl->controlMutex);
     if (m_pImpl->started) {
@@ -289,7 +248,7 @@ ErrorCode Pipeline::Start() {
         LOG_ERROR("Cannot start pipeline: not initialized.");
         return ErrorCode::UNINITIALIZED_ERROR;
     }
-    // Serialised with Stop()/Cancel(): a start racing a stop would reopen the
+    // Serialised with Stop()/Abort(): a start racing a stop would reopen the
     // edges while the stop's workers are still joining.
     std::lock_guard<std::recursive_mutex> controlLock(m_pImpl->controlMutex);
     if (!m_pImpl->graphReady || !m_pImpl->initialized) {
@@ -307,7 +266,7 @@ ErrorCode Pipeline::Start() {
     LOG_DEBUG("Starting pipeline...");
     m_pImpl->drainInProgress.store(false);
     // Reopening an edge rewinds its indices, so it is only safe while no thread is
-    // using the queue (SpscQueue::restart). Stop()/Cancel() always join every
+    // using the queue (SpscQueue::restart). Stop()/Abort() always join every
     // worker, so this only trips when a caller started a module actor behind
     // Pipeline's back.
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
@@ -316,25 +275,6 @@ ErrorCode Pipeline::Start() {
                       "Stop the pipeline before starting it again.",
                       actorNode->GetModuleName());
             return ErrorCode::FAILED_ALREADY_START;
-        }
-    }
-    // Strict mode: refuse a run whose topology or queue policy is not certified
-    // before touching any queue or worker, so a refused Start() leaves the
-    // pipeline exactly as it was. The tests keep the historical paths covered;
-    // this check is what lets the strict contract mean what it says.
-    if (m_pImpl->context && m_pImpl->context->StrictLifecycleEnabled()) {
-        if (m_pImpl->context->GetThreadPoolSize() > 0) {
-            LOG_ERROR("Strict lifecycle does not support the shared thread pool; "
-                      "it is certified only with one thread per module.");
-            return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
-        }
-        if (m_pImpl->context->GetQueueFullPolicy() != QueueFullPolicy::kBlock) {
-            LOG_ERROR("Strict lifecycle requires QueueFullPolicy::kBlock; a dropping policy has no lossless drain.");
-            return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
-        }
-        const ErrorCode topology = ValidateStrictTopology(*m_pImpl->graph, m_pImpl->actorOrderedNodes);
-        if (topology != ErrorCode::SUCCESS) {
-            return topology;
         }
     }
     // Reject configuration and scheduling errors before any source can enter
@@ -347,10 +287,10 @@ ErrorCode Pipeline::Start() {
         }
     }
     // A genuinely new run begins here (a no-op Start on a running pipeline already
-    // returned above): clear the previous run's stop token so modules that observe
-    // it resume processing instead of staying stopped from the last Stop()/Cancel().
+    // returned above): clear the previous run's stop mode so modules that observe
+    // it resume processing instead of staying stopped from the last Stop()/Abort().
     if (m_pImpl->context) {
-        m_pImpl->context->ClearStopRequest();
+        m_pImpl->context->ResetStopMode();
     }
     // A pipeline may be started again after Stop(): the edges were closed at
     // teardown so that every worker was certain to exit, and they have to be
@@ -402,15 +342,13 @@ ErrorCode Pipeline::Start() {
             // started. Wake both cooperative modules and blocked queue writers
             // before joining any of the workers that did start.
             if (m_pImpl->context) {
-                m_pImpl->context->RequestInputStop();
-                m_pImpl->context->RequestCancel();
-                m_pImpl->context->RequestStop();
+                m_pImpl->context->RequestStop(StopMode::kAbort);
             }
             for (auto& queue : m_pImpl->queues) {
                 queue->shutdown();
             }
             for (const auto& startedActor : startedActors) {
-                startedActor->RequestStopWithCancel();
+                startedActor->RequestStopAbort();
             }
             for (auto it = startedActors.rbegin(); it != startedActors.rend(); ++it) {
                 (*it)->Stop();
@@ -435,10 +373,13 @@ ErrorCode Pipeline::Start() {
     if (m_pImpl->threadPool) {
         m_pImpl->threadPool->Start();
     }
-    m_pImpl->started = true;
-    // Accept external injection only once every worker is up. Stop()/Cancel() waited
-    // for the previous run's in-flight commits, so the gate starts clean.
+    // Open the external entry first, then publish started=true. A Push that
+    // observes the open entry but not yet started returns kNotRunning (it checks
+    // started before the admission gate), so no data is accepted before the run
+    // is fully up. Stop()/Abort() waited for the previous run's in-flight commits,
+    // so the gate starts clean.
     m_pImpl->OpenEntry();
+    m_pImpl->started = true;
     m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kRunning);
     LOG_DEBUG("Pipeline started successfully.");
     return ErrorCode::SUCCESS;
@@ -475,12 +416,22 @@ ErrorCode Pipeline::Stop() {
     if (!m_pImpl) {
         return ErrorCode::SUCCESS; // Nothing to stop.
     }
-    // One control call at a time: a concurrent Cancel() would otherwise ask the
+    // One control call at a time: a concurrent Abort() would otherwise ask the
     // same workers for a different final callback and join them a second time.
     std::lock_guard<std::recursive_mutex> controlLock(m_pImpl->controlMutex);
-    if (!m_pImpl->started) {
-        LOG_DEBUG("Pipeline is already stopped.");
-        return ErrorCode::FAILED_ALREADY_STOP;
+    // Elect this call as the stop flow's finisher. Holding controlMutex means no
+    // other finisher is running, so stopInProgress is false here; the check is
+    // defensive. A completed stop reports FAILED_ALREADY_STOP.
+    {
+        std::lock_guard<std::mutex> lock(m_pImpl->stopStateMutex);
+        if (m_pImpl->stopCompleted || !m_pImpl->started) {
+            LOG_DEBUG("Pipeline is already stopped.");
+            return ErrorCode::FAILED_ALREADY_STOP;
+        }
+        m_pImpl->stopInProgress = true;
+        m_pImpl->stopCompleted = false;
+        // abortAccepted is deliberately NOT reset: an Abort() may have been
+        // accepted before this Stop() began, and it must still win.
     }
 
     LOG_DEBUG("Stopping pipeline...");
@@ -497,17 +448,20 @@ ErrorCode Pipeline::Stop() {
     // write ends stay open during this wait, so a blocked injection completes rather
     // than being refused; only after it returns is the drain guaranteed lossless.
     m_pImpl->CloseEntryAndWait();
+    // An Abort that arrived while we waited for in-flight commits wins: finish as
+    // an abort instead of draining.
+    if (m_pImpl->AbortRequested()) {
+        return AbortTeardown();
+    }
     m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kDraining);
     // From here on, pushes into an edge that the drain already closed count as
     // expected shutdown loss rather than a warning per message.
     m_pImpl->drainInProgress.store(true);
     // Let cooperative modules observe that the pipeline is going away before the
-    // queues are torn down. InputStopRequested() is the normal-drain token: stop
-    // producing, finish what was already delivered. StopRequested() stays set as
-    // the historical token that cannot tell Stop from Cancel.
+    // queues are torn down. kGraceful is the normal-drain mode: stop producing,
+    // finish what was already delivered.
     if (m_pImpl->context) {
-        m_pImpl->context->RequestInputStop();
-        m_pImpl->context->RequestStop();
+        m_pImpl->context->RequestStop(StopMode::kGraceful);
     }
 
     // Drain instead of discarding. Shutting the queues down first (the previous
@@ -545,6 +499,12 @@ ErrorCode Pipeline::Stop() {
     }
 
     for (const auto& name : stopOrder) {
+        // An Abort that arrived during the drain wins: abandon the drain and
+        // finish as an abort. The stages already joined stay joined; the rest are
+        // torn down by AbortTeardown().
+        if (m_pImpl->AbortRequested()) {
+            return AbortTeardown();
+        }
         auto actorIt = m_pImpl->actorModuleMap.find(name);
         if (actorIt == m_pImpl->actorModuleMap.end() || !actorIt->second) {
             continue;
@@ -557,8 +517,8 @@ ErrorCode Pipeline::Stop() {
         if (actor->IsSource()) {
             // A source never idles on its own: it keeps filling its output until
             // someone stops it, so it has to be told. Drain mode: the worker runs
-            // OnStop(kNormal) on its own thread before the loop returns.
-            actor->RequestStopWithDrain();
+            // OnStop(kGraceful) on its own thread before the loop returns.
+            actor->RequestStopGraceful();
             const auto joinStart = time::Now();
             // Join BEFORE closing the outputs: the source's current call must finish
             // and dispatch its pending outputs to the still-open downstream edge.
@@ -566,7 +526,7 @@ ErrorCode Pipeline::Stop() {
             // drain the downstream is alive, so a source parked in a blocking push is
             // released by the consumer taking an item, not by shutting the edge. (A
             // downstream that never consumes hangs the join -- the accepted boundary
-            // of a lossless drain; Cancel() is the way out that does not wait.)
+            // of a lossless drain; Abort() is the way out that does not wait.)
             actor->Stop();
             actor->ShutdownOutputs();
             // A source has nothing to drain, so its drain weight is always zero.
@@ -580,11 +540,16 @@ ErrorCode Pipeline::Stop() {
         // batch pull comes back empty. Waiting for its queues to empty is what
         // turns the drain into an actual drain instead of a deadline.
         const auto drainStart = time::Now();
-        actor->WaitForInputsDrained();
+        const bool drained = actor->WaitForInputsDrained();
         const auto drainEnd = time::Now();
-        // Inputs are empty and the outputs are still open, so OnStop(kNormal)
+        if (!drained) {
+            // An Abort shut an input down while it still held messages: the drain
+            // cannot complete, so finish as an abort.
+            return AbortTeardown();
+        }
+        // Inputs are empty and the outputs are still open, so OnStop(kGraceful)
         // can emit its tail message to a live edge.
-        actor->RequestStopWithDrain();
+        actor->RequestStopGraceful();
         actor->Stop();
         const auto joinEnd = time::Now();
 
@@ -601,6 +566,13 @@ ErrorCode Pipeline::Stop() {
         // next stage is handled: that is what tells the next one "nothing more
         // will ever arrive".
         actor->ShutdownOutputs();
+    }
+
+    // An Abort that arrived after the last stage was joined still wins: the
+    // report must say kAborted, not kNormal. AbortTeardown() handles the already
+    // joined stages (IsStarted() is false) and the shared pool.
+    if (m_pImpl->AbortRequested()) {
+        return AbortTeardown();
     }
 
     // The shared threads have nothing left to step: every worker already
@@ -645,24 +617,83 @@ ErrorCode Pipeline::Stop() {
     return ErrorCode::SUCCESS;
 }
 
-ErrorCode Pipeline::Cancel() {
+ErrorCode Pipeline::Abort() {
     if (!m_pImpl) {
-        return ErrorCode::SUCCESS; // Nothing to cancel.
+        return ErrorCode::SUCCESS; // Nothing to abort.
     }
-    // Waits for a Stop() already draining (its OnStop may be running on a
-    // worker thread); by the time this gets the lock the run is finished and
-    // the check below reports it. See Pipeline::Impl::controlMutex.
+    // Phase 1: accept the abort atomically with the completion check. A stop that
+    // already committed is a late abort and must not change its report.
+    {
+        std::lock_guard<std::mutex> lock(m_pImpl->stopStateMutex);
+        if (m_pImpl->stopCompleted) {
+            LOG_DEBUG("Pipeline is already stopped.");
+            return ErrorCode::FAILED_ALREADY_STOP;
+        }
+        if (!m_pImpl->started && !m_pImpl->stopInProgress) {
+            LOG_DEBUG("Pipeline is not running.");
+            return ErrorCode::FAILED_ALREADY_STOP;
+        }
+        m_pImpl->abortAccepted = true;
+    }
+    // Phase 2: publish the upgrade and wake every waiter BEFORE waiting for the
+    // flow to finish. A draining Stop holds the control lock, so an Abort that
+    // waited for it first could never interrupt the drain.
+    if (m_pImpl->context) {
+        m_pImpl->context->RequestStop(StopMode::kAbort);
+    }
+    m_pImpl->CloseEntry();
+    m_pImpl->drainInProgress.store(true);
+    // Publish the stop to every worker before shutting the queues down, so a
+    // worker woken from a blocked pull re-checks the stop mode and does not start
+    // a new Process(). This is also what lets a draining Stop's
+    // WaitForInputsDrained() give up instead of waiting for a backlog nobody will
+    // take.
+    //
+    // Deliberately not guarded by IsStarted(): this runs without the control
+    // lock, while a draining Stop() may be joining these very actors, and
+    // IsStarted() reads the std::thread object that join() mutates. RequestStopAbort()
+    // only touches the worker's atomics, so it is safe for an actor that is
+    // already joined or was never started; PrepareForStart() resets the mode on
+    // the next Start().
+    for (auto& actorNode : m_pImpl->actorOrderedNodes) {
+        if (actorNode) {
+            actorNode->RequestStopAbort();
+        }
+    }
+    for (auto& queue : m_pImpl->queues) {
+        queue->shutdown();
+    }
+    // Phase 3: if a stop flow is already running, it is the finisher; wait for it
+    // to complete instead of joining or cleaning up a second time.
+    {
+        std::unique_lock<std::mutex> lock(m_pImpl->stopStateMutex);
+        if (m_pImpl->stopInProgress) {
+            m_pImpl->stopStateCv.wait(lock, [this] { return m_pImpl->stopCompleted; });
+            return ErrorCode::SUCCESS;
+        }
+    }
+    // No finisher: this call owns the teardown. Serialise with Start()/DeInit().
     std::lock_guard<std::recursive_mutex> controlLock(m_pImpl->controlMutex);
-    if (!m_pImpl->started) {
-        LOG_DEBUG("Pipeline is already stopped.");
-        return ErrorCode::FAILED_ALREADY_STOP;
+    {
+        std::lock_guard<std::mutex> lock(m_pImpl->stopStateMutex);
+        if (m_pImpl->stopCompleted) {
+            // A Stop finished while we waited for the control lock; it saw our
+            // abortAccepted and finished as an abort.
+            return ErrorCode::SUCCESS;
+        }
+        m_pImpl->stopInProgress = true;
+        m_pImpl->stopCompleted = false;
     }
+    return AbortTeardown();
+}
 
-    LOG_DEBUG("Cancelling pipeline...");
-    m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kCancelling);
-    // Timed like Stop(): the per-stage weight is join only, because Cancel() never
+ErrorCode Pipeline::AbortTeardown() {
+    // Caller holds the control lock and owns the stop flow (stopInProgress true).
+    LOG_DEBUG("Aborting pipeline...");
+    m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kAborting);
+    // Timed like Stop(): the per-stage weight is join only, because an abort never
     // drains (ModuleSnapshot::drainInputsMs stays zero).
-    const auto cancelStart = time::Now();
+    const auto abortStart = time::Now();
     // Close the entry first so no new injection registers, then shut the queues down
     // to wake any blocked Push, then wait for the registered commits to exit. The
     // order matters: waiting for the count BEFORE shutting down would block forever
@@ -670,37 +701,38 @@ ErrorCode Pipeline::Cancel() {
     // the downstream is still consuming).
     m_pImpl->CloseEntry();
     m_pImpl->drainInProgress.store(true);
-    // Shut the queues down FIRST: this wakes a blocked external Push (refused as
-    // kClosed) and any worker parked in a pull, before the stop token lets a consuming
-    // module run on and free the edge. Waiting for the in-flight count after shutdown
-    // therefore cannot deadlock on a Push that can never get room.
     for (auto& queue : m_pImpl->queues) {
         queue->shutdown();
     }
     m_pImpl->WaitForInFlight();
     if (m_pImpl->context) {
-        // CancelRequested() is the abort token; StopRequested() stays set for the
-        // historical modules that only know that one.
-        m_pImpl->context->RequestCancel();
-        m_pImpl->context->RequestStop();
+        m_pImpl->context->RequestStop(StopMode::kAbort);
     }
 
-    // Cancel() has no order to respect, so every stage is told at once and joined.
+    // An abort has no order to respect, so every stage is told at once and joined.
     // The queues are already closed, which releases a worker parked in a blocking
     // push or pull, so the joins below return instead of waiting for a backlog nobody
-    // is going to take. Cancel mode: each worker runs OnStop(kCancelled) before it returns.
+    // is going to take. Abort mode: each worker runs OnStop(kAbort) before it returns.
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
         if (actorNode && actorNode->IsStarted()) {
-            actorNode->RequestStopWithCancel();
+            actorNode->RequestStopAbort();
         }
     }
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
-        if (actorNode && actorNode->IsStarted()) {
-            const auto joinStart = time::Now();
-            actorNode->Stop();
-            actorNode->RecordStopTiming(
-                0, static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - joinStart).count()));
+        if (!actorNode) {
+            continue;
         }
+        if (!actorNode->IsStarted()) {
+            // A stage the interrupted Stop() already joined keeps the time its
+            // loop took to exit, but must not report a drain: an aborted snapshot
+            // has drainInputsMs == 0 for every stage.
+            actorNode->RecordStopTiming(0, actorNode->LastExitLoopMs());
+            continue;
+        }
+        const auto joinStart = time::Now();
+        actorNode->Stop();
+        actorNode->RecordStopTiming(
+            0, static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - joinStart).count()));
     }
 
     if (m_pImpl->threadPool) {
@@ -716,19 +748,19 @@ ErrorCode Pipeline::Cancel() {
     // Every worker is gone, so nothing races these: what a stage managed to take
     // out of an edge before it stopped is a pop, and whatever is left is discarded
     // here. The two are counted apart on purpose (EdgeSnapshot::discardedTotal vs
-    // poppedTotal) so the accounting stays exact across Cancel() and Start().
+    // poppedTotal) so the accounting stays exact across Abort() and Start().
     for (auto& queue : m_pImpl->queues) {
         queue->clear();
     }
     m_pImpl->started = false;
     m_pImpl->drainInProgress.store(false);
     m_pImpl->SetLifecycle(Pipeline::Impl::LifecycleState::kStopped);
-    const std::uint64_t cancelPipelineMs =
-        static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - cancelStart).count());
-    m_pImpl->lastStopPipelineMs.store(cancelPipelineMs, std::memory_order_relaxed);
-    // Cancel never drains, so the report is explicitly not a successful drain.
+    const std::uint64_t abortPipelineMs =
+        static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - abortStart).count());
+    m_pImpl->lastStopPipelineMs.store(abortPipelineMs, std::memory_order_relaxed);
+    // An abort never drains, so the report is explicitly not a successful drain.
     m_pImpl->PublishStopReport(false);
-    LOG_DEBUG("Pipeline cancelled in {} ms; nothing was drained.", cancelPipelineMs);
+    LOG_DEBUG("Pipeline aborted in {} ms; nothing was drained.", abortPipelineMs);
     return ErrorCode::SUCCESS;
 }
 

@@ -208,9 +208,9 @@ protected:
         LOG_INFO("[{}] holding {} message(s)", GetModuleName(), m_held.size());
     }
 
-    void OnStop(ModuleStopKind kind) override {
+    void OnStop(StopMode kind) override {
         LOG_INFO("[{}] OnStop({}): releasing {} held message(s)", GetModuleName(),
-                 kind == ModuleStopKind::kNormal ? "kNormal" : "kCancelled", m_held.size());
+                 kind == StopMode::kGraceful ? "kGraceful" : "kAbort", m_held.size());
         m_held.clear();
     }
 

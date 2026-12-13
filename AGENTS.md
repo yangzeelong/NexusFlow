@@ -180,8 +180,8 @@ cmake --build build --config Release --parallel 16
   不受上一条约束。
 - 停止报告（`PipelineSnapshot::reason`/`drainComplete`/`executionSucceeded`/`errorModule`/`errorCode`）
   是**本轮**结论，不是生命周期累计：`Start()` 记录各模块 `failedTotal`/`droppedTotal` 与各边 `discardedTotal`
-  的基线并清空报告，`Stop()`/`Cancel()` 用差值发布。因此上一轮的失败不会让干净重启被判失败，
-  累计计数仍单调。运行中 `reason == kNone`；`Cancel()` 恒为 `kCancelled` 且 `drainComplete == false`。
+  的基线并清空报告，`Stop()`/`Abort()` 用差值发布。因此上一轮的失败不会让干净重启被判失败，
+  累计计数仍单调。运行中 `reason == kNone`；`Abort()` 恒为 `kAborted` 且 `drainComplete == false`。
 
 ---
 

@@ -259,9 +259,9 @@ void Module::ClearPendingOutput() {
     m_pendingOutput.message = Message();
 }
 
-void Module::RunOnStop(ModuleStopKind kind) {
+void Module::RunOnStop(StopMode mode) {
     ClearPendingOutput();
-    const bool allowSend = kind == ModuleStopKind::kNormal;
+    const bool allowSend = mode == StopMode::kGraceful;
     const bool captureTiming = allowSend && CapturesModuleTimings();
     m_activeInputTimingMs.clear();
     m_processing = allowSend;
@@ -271,7 +271,7 @@ void Module::RunOnStop(ModuleStopKind kind) {
     }
 
     try {
-        OnStop(kind);
+        OnStop(mode);
     } catch (...) {
         m_processing = false;
         m_callbackForbidsSend = false;
@@ -282,7 +282,7 @@ void Module::RunOnStop(ModuleStopKind kind) {
     m_processing = false;
     m_callbackForbidsSend = false;
     if (!allowSend) {
-        // The queues are already closed on cancel; nothing staged now could be
+        // The queues are already closed on abort; nothing staged now could be
         // delivered, so drop it instead of dispatching into a shut-down edge.
         ClearPendingOutput();
         return;
@@ -294,7 +294,7 @@ void Module::RunOnStop(ModuleStopKind kind) {
     if (m_invocationInvalid) {
         ClearPendingOutput();
         throw std::logic_error("Module '" + m_moduleName +
-                               "' emitted more than one output in OnStop(kNormal); one tail flush yields at most one output.");
+                               "' emitted more than one output in OnStop(kGraceful); one tail flush yields at most one output.");
     }
     if (m_hasPendingOutput) {
         DispatchOutput(m_pendingOutput, elapsedMs);

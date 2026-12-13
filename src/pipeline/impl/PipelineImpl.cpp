@@ -139,20 +139,30 @@ void Pipeline::Impl::CaptureRunBaseline() {
             discarded += queue->GetStats().discardedTotal;
         }
     }
-    std::lock_guard<std::mutex> lock(stopReportMutex);
+    std::lock_guard<std::mutex> lock(stopStateMutex);
     runBaseline = std::move(baseline);
     runBaselineDiscarded = discarded;
     // A new run has not been verified yet: the verdict belongs to the stop.
     stopReport = StopReport();
+    // A new run starts with no stop flow and no pending abort.
+    stopInProgress = false;
+    stopCompleted = false;
+    abortAccepted = false;
 }
 
 void Pipeline::Impl::PublishStopReport(bool normalStop) {
     StopReport report;
     report.drainComplete = normalStop;
     if (!normalStop) {
-        report.reason = StopReason::kCancelled;
-        std::lock_guard<std::mutex> lock(stopReportMutex);
+        report.reason = StopReason::kAborted;
+        std::lock_guard<std::mutex> lock(stopStateMutex);
         stopReport = std::move(report);
+        // Committing the report and marking the flow complete share one critical
+        // section: an Abort that arrives after this point is too late and must not
+        // change the verdict.
+        stopCompleted = true;
+        stopInProgress = false;
+        stopStateCv.notify_all();
         return;
     }
 
@@ -177,8 +187,7 @@ void Pipeline::Impl::PublishStopReport(bool normalStop) {
             }
         }
         // Any delivered-loss this run is unexpected for a lossless drain. A
-        // deliberately dropping policy would report its refused messages here, but
-        // strict mode forbids such a policy (see PipelineContext).
+        // deliberately dropping policy would report its refused messages here.
         if (dropped > base.droppedTotal) {
             lost = true;
             if (firstDropped.empty()) {
@@ -186,7 +195,7 @@ void Pipeline::Impl::PublishStopReport(bool normalStop) {
             }
         }
     }
-    // A Cancel() clears the backlog and charges those messages to the edge, so
+    // An Abort() clears the backlog and charges those messages to the edge, so
     // discardedTotal is only a reliable "unexpected" signal for a normal drain.
     std::uint64_t discarded = 0;
     for (const auto& queue : queues) {
@@ -210,12 +219,24 @@ void Pipeline::Impl::PublishStopReport(bool normalStop) {
         report.errorCode = ErrorCode::FAILURE;
     }
 
-    std::lock_guard<std::mutex> lock(stopReportMutex);
-    stopReport = std::move(report);
+    std::lock_guard<std::mutex> lock(stopStateMutex);
+    // An Abort accepted before this commit wins: the run did not complete its
+    // drain, so the report must say kAborted even though the drain loop finished.
+    if (abortAccepted) {
+        StopReport aborted;
+        aborted.drainComplete = false;
+        aborted.reason = StopReason::kAborted;
+        stopReport = std::move(aborted);
+    } else {
+        stopReport = std::move(report);
+    }
+    stopCompleted = true;
+    stopInProgress = false;
+    stopStateCv.notify_all();
 }
 
 Pipeline::Impl::StopReport Pipeline::Impl::GetStopReport() const {
-    std::lock_guard<std::mutex> lock(stopReportMutex);
+    std::lock_guard<std::mutex> lock(stopStateMutex);
     return stopReport;
 }
 
@@ -236,7 +257,7 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
     }
 
     // Admission: check the entry is open and register this commit in the SAME
-    // critical section, so Stop()/Cancel() cannot close the entry between the check
+    // critical section, so Stop()/Abort() cannot close the entry between the check
     // and the registration (a loose atomic flag + counter would leave that window).
     {
         std::lock_guard<std::mutex> lock(admissionMutex);

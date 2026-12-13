@@ -91,17 +91,17 @@ public:
         }
     }
 
-    /// Normal Stop: the worker runs OnStop(kNormal) before its loop returns.
-    void RequestStopWithDrain() {
+    /// Normal Stop: the worker runs OnStop(kGraceful) before its loop returns.
+    void RequestStopGraceful() {
         if (m_worker) {
-            m_worker->RequestStopWithDrain();
+            m_worker->RequestStopGraceful();
         }
     }
 
-    /// Cancel: the worker runs OnStop(kCancelled) before its loop returns.
-    void RequestStopWithCancel() {
+    /// Abort: the worker runs OnStop(kAbort) before its loop returns.
+    void RequestStopAbort() {
         if (m_worker) {
-            m_worker->RequestStopWithCancel();
+            m_worker->RequestStopAbort();
         }
     }
 
@@ -165,17 +165,21 @@ public:
      * @brief Waits until every input queue of this module is empty.
      * @details Used by Pipeline::Stop() for the graceful drain: once the
      * producers upstream have stopped, an empty input queue means this module
-     * has taken everything it was going to take. Returns immediately for a
+     * has taken everything it was going to take. Returns true immediately for a
      * module without inputs (a source has nothing to drain).
      *
      * There is no deadline on purpose: the producers are already joined, so the
      * only thing between this call and an empty queue is this module's own
      * consumer loop, which Stop() has not stopped yet.
+     *
+     * @return true when every input is empty; false when an Abort shut an input
+     * down while it still held messages.
      */
-    void WaitForInputsDrained() {
+    bool WaitForInputsDrained() {
         if (m_worker) {
-            m_worker->WaitForInputsDrained();
+            return m_worker->WaitForInputsDrained();
         }
+        return true;
     }
 
     /**
@@ -191,7 +195,7 @@ public:
     }
 
     /// Milliseconds the most recent stop spent waiting for this module's inputs to
-    /// empty. Written by the thread that ran Stop()/Cancel() and read by whatever
+    /// empty. Written by the thread that ran Stop()/Abort() and read by whatever
     /// thread takes a snapshot, so both ends use a relaxed atomic.
     std::uint64_t LastDrainInputsMs() const { return m_lastDrainInputsMs.load(std::memory_order_relaxed); }
 
@@ -200,8 +204,8 @@ public:
     std::uint64_t LastExitLoopMs() const { return m_lastExitLoopMs.load(std::memory_order_relaxed); }
 
     /// @brief Publishes how long this module's part of the stop took.
-    /// @details Called by Pipeline::Stop()/Cancel() after handing out the weights:
-    /// the drain wait is zero for a source and for Cancel().
+    /// @details Called by Pipeline::Stop()/Abort() after handing out the weights:
+    /// the drain wait is zero for a source and for Abort().
     void RecordStopTiming(std::uint64_t drainInputsMs, std::uint64_t exitLoopMs) {
         m_lastDrainInputsMs.store(drainInputsMs, std::memory_order_relaxed);
         m_lastExitLoopMs.store(exitLoopMs, std::memory_order_relaxed);

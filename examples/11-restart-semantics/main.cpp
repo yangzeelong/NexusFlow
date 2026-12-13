@@ -30,8 +30,8 @@ const char* ReasonName(StopReason reason) {
         return "none";
     case StopReason::kNormal:
         return "normal";
-    case StopReason::kCancelled:
-        return "cancelled";
+    case StopReason::kAborted:
+        return "aborted";
     case StopReason::kFailed:
         return "failed";
     }

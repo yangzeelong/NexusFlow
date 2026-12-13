@@ -33,8 +33,8 @@ std::string PipelineSnapshot::ToString() const {
     case StopReason::kNormal:
         out << "normal";
         break;
-    case StopReason::kCancelled:
-        out << "cancelled";
+    case StopReason::kAborted:
+        out << "aborted";
         break;
     case StopReason::kFailed:
         out << "failed";

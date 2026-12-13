@@ -79,26 +79,24 @@ const PipelineContext::Metric* PipelineContext::FindMetric(MetricHandle handle) 
     return &m_metrics[static_cast<std::size_t>(handle - 1)];
 }
 
-void PipelineContext::RequestStop() { m_stopRequested.store(true, std::memory_order_relaxed); }
-
-bool PipelineContext::StopRequested() const { return m_stopRequested.load(std::memory_order_relaxed); }
-
-void PipelineContext::RequestInputStop() {
-    m_inputStopRequested.store(true, std::memory_order_relaxed);
+void PipelineContext::RequestStop(StopMode mode) {
+    // Monotonic upgrade: a later graceful request must not overwrite an abort.
+    const int desired = static_cast<int>(mode);
+    int current = m_stopMode.load(std::memory_order_relaxed);
+    while (current < desired) {
+        if (m_stopMode.compare_exchange_weak(current, desired, std::memory_order_relaxed,
+                                             std::memory_order_relaxed)) {
+            break;
+        }
+    }
 }
 
-bool PipelineContext::InputStopRequested() const {
-    return m_inputStopRequested.load(std::memory_order_relaxed);
+StopMode PipelineContext::GetStopMode() const {
+    return static_cast<StopMode>(m_stopMode.load(std::memory_order_relaxed));
 }
 
-void PipelineContext::RequestCancel() { m_cancelRequested.store(true, std::memory_order_relaxed); }
-
-bool PipelineContext::CancelRequested() const { return m_cancelRequested.load(std::memory_order_relaxed); }
-
-void PipelineContext::ClearStopRequest() {
-    m_stopRequested.store(false, std::memory_order_relaxed);
-    m_inputStopRequested.store(false, std::memory_order_relaxed);
-    m_cancelRequested.store(false, std::memory_order_relaxed);
+void PipelineContext::ResetStopMode() {
+    m_stopMode.store(static_cast<int>(StopMode::kNone), std::memory_order_relaxed);
 }
 
 PipelineContext& PipelineContext::EnableModuleTimings(bool enabled) {
@@ -108,15 +106,6 @@ PipelineContext& PipelineContext::EnableModuleTimings(bool enabled) {
 
 bool PipelineContext::ModuleTimingsEnabled() const {
     return m_moduleTimingsEnabled.load(std::memory_order_relaxed);
-}
-
-PipelineContext& PipelineContext::EnableStrictLifecycle(bool enabled) {
-    m_strictLifecycle.store(enabled, std::memory_order_relaxed);
-    return *this;
-}
-
-bool PipelineContext::StrictLifecycleEnabled() const {
-    return m_strictLifecycle.load(std::memory_order_relaxed);
 }
 
 PipelineContext& PipelineContext::WithThreadPoolSize(std::size_t threadCount) {

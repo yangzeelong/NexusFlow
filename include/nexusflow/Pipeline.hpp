@@ -63,13 +63,8 @@ public:
      * @brief Starts every module's worker.
      * @details Idempotent: calling it on a pipeline that is already running does
      * nothing and returns SUCCESS. Fails only when the pipeline is not initialized
-     * or a worker cannot start.
-     *
-     * When PipelineContext::EnableStrictLifecycle() is on, this also refuses a run
-     * the strict contract does not cover (a shared thread pool, a join, a fan-out,
-     * or a non-blocking queue policy) with FAILED_STRICT_MODE_UNSUPPORTED, before
-     * any queue or worker is touched. It also records the per-run baseline for
-     * the stop report.
+     * or a worker cannot start. It also records the per-run baseline for the stop
+     * report.
      */
     ErrorCode Start();
 
@@ -97,6 +92,10 @@ public:
      * ran; executionSucceeded is what says this run had no processing error or
      * unexpected loss. The verdict is scoped to this run via a baseline Start()
      * recorded, so an earlier run's failure does not mark a clean restart failed.
+     *
+     * If Abort() is called while this drain is running, the drain is abandoned and
+     * the stop finishes as an abort: the report says reason == kAborted and
+     * drainComplete == false.
      */
     ErrorCode Stop();
 
@@ -109,13 +108,19 @@ public:
      * buffered is destroyed and counted in EdgeSnapshot::discardedTotal; no
      * module counter is charged for it.
      *
+     * Abort may be called while a Stop() is still draining: it publishes the
+     * upgrade (the stop mode only moves forward, kGraceful -> kAbort), wakes the
+     * workers and queues, and waits for the same stop flow to finish. It never
+     * kills a thread or interrupts a running Process()/OnStop(); it waits for
+     * them to return.
+     *
      * Blocking on the same terms as Stop(): it returns when every worker thread
      * has exited. The pipeline stays usable: Start() runs it again. The snapshot
      * reports PipelineSnapshot::stopPipelineMs and each ModuleSnapshot::exitLoopMs, but every
-     * drainInputsMs stays zero: a cancel never drains. The stop report says
-     * reason == kCancelled and drainComplete == false.
+     * drainInputsMs stays zero: an abort never drains. The stop report says
+     * reason == kAborted and drainComplete == false.
      */
-    ErrorCode Cancel();
+    ErrorCode Abort();
 
     ErrorCode DeInit();
 
@@ -204,6 +209,10 @@ private:
 
     // Fills `order` with one valid "sinks first, sources last" stage order.
     void BuildStopOrder(std::vector<std::string>& order) const;
+
+    // The abort teardown shared by Abort() and by Stop() when an Abort interrupts
+    // its drain. The caller must hold the control lock and own the stop flow.
+    ErrorCode AbortTeardown();
 
     class Impl;
     std::unique_ptr<Impl> m_pImpl;

@@ -147,7 +147,7 @@ TEST(PipelineContextTest, ModulesReceiveThePipelineContext) {
     ASSERT_NE(context, nullptr);
     EXPECT_FALSE(context->GetName().empty());
     EXPECT_EQ(source->context, context);
-    EXPECT_FALSE(context->StopRequested());
+    EXPECT_EQ(context->GetStopMode(), StopMode::kNone);
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -276,28 +276,27 @@ TEST(PipelineContextTest, MetricReadersAgreeWithEachOther) {
     EXPECT_EQ(context.FindMetric(PipelineContext::MetricHandle(99)), nullptr);
 }
 
-TEST(PipelineContextTest, StopRequestsTheStopToken) {
+TEST(PipelineContextTest, StopRequestsTheGracefulStopMode) {
     ScopedGlobalSink quiet(std::make_shared<NullSink>());
-    auto source = std::make_shared<ContextSourceModule>("context-source");    auto sink = std::make_shared<ContextSinkModule>("context-sink");
+    auto source = std::make_shared<ContextSourceModule>("context-source");
+    auto sink = std::make_shared<ContextSinkModule>("context-sink");
     auto pipeline = BuildContextPipeline(source, sink);
     ASSERT_NE(pipeline, nullptr);
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
     auto context = pipeline->GetContext();
     ASSERT_NE(context, nullptr);
-    EXPECT_FALSE(context->StopRequested());
+    EXPECT_EQ(context->GetStopMode(), StopMode::kNone);
 
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_TRUE(context->StopRequested());
+    EXPECT_EQ(context->GetStopMode(), StopMode::kGraceful);
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
-// Stop() is a normal drain: it stops collection but lets work already delivered
-// finish. Cancel() is the abort. StopRequested() stays true for both, so modules
-// written against the old token keep seeing what they expect; the two new tokens
-// are what let a module tell "finish what you have" from "drop it now".
-TEST(PipelineContextTest, StopAndCancelExposeDifferentTokens) {
+// Stop() is a normal drain; Abort() is the immediate stop. The single StopMode
+// lets a module tell "finish what you have" from "drop it now".
+TEST(PipelineContextTest, StopAndAbortExposeDifferentModes) {
     ScopedGlobalSink quiet(std::make_shared<NullSink>());
     auto source = std::make_shared<ContextSourceModule>("token-source");
     auto sink = std::make_shared<ContextSinkModule>("token-sink");
@@ -308,30 +307,25 @@ TEST(PipelineContextTest, StopAndCancelExposeDifferentTokens) {
     ASSERT_NE(context, nullptr);
 
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    EXPECT_FALSE(context->InputStopRequested());
-    EXPECT_FALSE(context->CancelRequested());
+    EXPECT_EQ(context->GetStopMode(), StopMode::kNone);
 
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_TRUE(context->StopRequested()) << "the compatibility token covers Stop";
-    EXPECT_TRUE(context->InputStopRequested()) << "Stop() stops collection";
-    EXPECT_FALSE(context->CancelRequested()) << "Stop() does not cancel execution";
+    EXPECT_EQ(context->GetStopMode(), StopMode::kGraceful) << "Stop() is a graceful drain";
 
-    // A new run clears all three, so the Cancel below reports only its own reason.
+    // A new run clears the mode, so the Abort below reports only its own reason.
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    EXPECT_FALSE(context->InputStopRequested());
-    EXPECT_FALSE(context->CancelRequested());
+    EXPECT_EQ(context->GetStopMode(), StopMode::kNone);
 
-    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
-    EXPECT_TRUE(context->StopRequested()) << "the compatibility token covers Cancel";
-    EXPECT_TRUE(context->CancelRequested()) << "Cancel() aborts";
-    EXPECT_FALSE(context->InputStopRequested()) << "Cancel() is not a normal drain";
+    ASSERT_EQ(pipeline->Abort(), ErrorCode::SUCCESS);
+    EXPECT_EQ(context->GetStopMode(), StopMode::kAbort) << "Abort() aborts";
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
 namespace {
 
-// A sink that stops processing while the stop token is set, so a restart can be// observed behaviourally (it resumes counting) rather than only via the flag.
+// A sink that stops processing while a stop is requested, so a restart can be
+// observed behaviourally (it resumes counting) rather than only via the mode.
 class TokenGatedSink : public Module {
 public:
     explicit TokenGatedSink(const std::string& name) : Module(name) {}
@@ -341,7 +335,7 @@ public:
 protected:
     void Process(Message&) override {
         const std::shared_ptr<PipelineContext> ctx = GetContext();
-        if (ctx != nullptr && ctx->StopRequested()) {
+        if (ctx != nullptr && ctx->GetStopMode() != StopMode::kNone) {
             return;
         }
         received.fetch_add(1, std::memory_order_relaxed);
@@ -361,9 +355,9 @@ bool WaitReceivedAbove(const TokenGatedSink& sink, int baseline, int timeoutMs) 
 
 }    // namespace
 
-// The stop token describes one run: a genuinely new Start() clears it, while a
+// The stop mode describes one run: a genuinely new Start() clears it, while a
 // no-op Start on a running pipeline must not clear a pending request.
-TEST(PipelineContextTest, StartClearsTheStopTokenForANewRun) {
+TEST(PipelineContextTest, StartClearsTheStopModeForANewRun) {
     ScopedGlobalSink quiet(std::make_shared<NullSink>());
     auto source = std::make_shared<ContextSourceModule>("reset-source");
     auto sink = std::make_shared<ContextSinkModule>("reset-sink");
@@ -376,29 +370,29 @@ TEST(PipelineContextTest, StartClearsTheStopTokenForANewRun) {
     // Stop -> Start resumes.
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_TRUE(context->StopRequested());
+    EXPECT_EQ(context->GetStopMode(), StopMode::kGraceful);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    EXPECT_FALSE(context->StopRequested()) << "a new run must clear the previous stop token";
+    EXPECT_EQ(context->GetStopMode(), StopMode::kNone) << "a new run must clear the previous stop mode";
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 
-    // Cancel -> Start resumes too.
+    // Abort -> Start resumes too.
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
-    EXPECT_TRUE(context->StopRequested());
+    ASSERT_EQ(pipeline->Abort(), ErrorCode::SUCCESS);
+    EXPECT_EQ(context->GetStopMode(), StopMode::kAbort);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    EXPECT_FALSE(context->StopRequested());
+    EXPECT_EQ(context->GetStopMode(), StopMode::kNone);
 
     // A no-op Start while running does not clear a pending request.
-    context->RequestStop();
-    EXPECT_TRUE(context->StopRequested());
+    context->RequestStop(StopMode::kGraceful);
+    EXPECT_EQ(context->GetStopMode(), StopMode::kGraceful);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);    // already running: no-op
-    EXPECT_TRUE(context->StopRequested()) << "no-op Start must not clear a pending stop";
+    EXPECT_EQ(context->GetStopMode(), StopMode::kGraceful) << "no-op Start must not clear a pending stop";
 
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
-// Behavioural consequence: a module that gates on StopRequested() resumes
+// Behavioural consequence: a module that gates on the stop mode resumes
 // processing after Stop() -> Start(), instead of staying stopped from the last run.
 TEST(PipelineContextTest, TokenGatedModuleResumesAfterRestart) {
     ScopedGlobalSink quiet(std::make_shared<NullSink>());
@@ -420,7 +414,7 @@ TEST(PipelineContextTest, TokenGatedModuleResumesAfterRestart) {
 
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
     EXPECT_TRUE(WaitReceivedAbove(*sink, afterFirst, 5000))
-        << "module did not resume after the stop token was cleared on restart";
+        << "module did not resume after the stop mode was cleared on restart";
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }

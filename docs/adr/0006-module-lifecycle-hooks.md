@@ -19,26 +19,27 @@
 ## 决定
 
 1. `Module` 新增三个钩子，默认全部无操作：
-   - `OnStop(ModuleStopKind)`：一次运行至多调用一次，在模块工作线程上、循环退出后、
+   - `OnStop(StopMode)`：一次运行至多调用一次，在模块工作线程上、循环退出后、
      输出关闭前执行；只有 `HasStopWork()` 为 true 时才会被调用。
-     - `kNormal`（正常 Stop）：上游写端已关闭、本模块输入已读尽、当前 `Process()` 已
+     - `kGraceful`（正常 Stop）：上游写端已关闭、本模块输入已读尽、当前 `Process()` 已
        返回。输出写端仍开放，可以发送 0/1 条尾消息，仍受单输出契约约束（第二次发送
        使调用无效）。
-     - `kCancelled`（Cancel）：队列已关闭，禁止发送（抛契约错误）；实现应释放缓存。
-     两种 kind 互斥，因此**不存在“drain 后再 cancel”**，实现不需要幂等。
+     - `kAbort`（Abort）：队列已关闭，禁止发送（抛契约错误）；实现应释放缓存。
+     两种 mode 互斥，因此**不存在“drain 后再 abort”**，实现不需要幂等。
    - `OnError(const ModuleError&)`：`Process()`/`OnStop()` 抛异常后立即在同一线程调用，
      禁止发送；钩子自身抛出的异常只记录，不再递归。
    - `OnDropped(const DropInfo&)`：**opt-in** 的丢弃通知，`HasDropEvents()` 默认 false。
-2. `HasStopWork()` 声明“需要终回调”，默认 false，两种 kind 共用这一个开关。池化 worker
+2. `HasStopWork()` 声明“需要终回调”，默认 false，两种 mode 共用这一个开关。池化 worker
    没有自己的循环退出点，因此 `HasStopWork()==true` 且 pipeline 使用共享线程池时 Start
-   返回 `FAILED_STRICT_MODE_UNSUPPORTED`，而不是静默漏回调。Join 仍保留独立线程，可在其
+   返回 `FAILED_UNSUPPORTED_CONFIGURATION`，而不是静默漏回调。Join 仍保留独立线程，可在其
    线程上执行 OnStop。
-3. 停止模式随 `RequestStop` 一起发布：正常 Stop 用 `RequestStopWithDrain()`，Cancel 用
-   `RequestStopWithCancel()`；worker 在循环退出后、输出关闭前把模式映射为
-   `kNormal`/`kCancelled` 执行一次。`Start()` 前重置为普通停止，保证 Stop/Cancel 后可重启。
+3. 停止模式随 `RequestStop(StopMode)` 一起发布：正常 Stop 用 `StopMode::kGraceful`，Abort 用
+   `StopMode::kAbort`；worker 在循环退出后、输出关闭前把模式映射为
+   `kGraceful`/`kAbort` 执行一次。`Start()` 前重置为 `kNone`，保证 Stop/Abort 后可重启。
 4. `DropInfo{from, to, reason, count}`：`from` 是发送方模块名，`to` 是输出边名
    （Join 超时为空），`reason` 为 `DropReason` 枚举，`ReasonName()` 给出稳定字符串。
-   覆盖 `kQueueFull`、`kQueueClosed`、`kJoinTimeout`、`kEvicted` 四种来源。
+   覆盖 `kQueueFull`、`kQueueClosed`、`kJoinTimeout`、`kEvicted`、`kAborted` 五种来源；
+   其中 `kAborted` 表示 `Abort()` 丢弃了缓存的 Join 组，没有发生超时。
 5. 丢弃通知按“每次调用汇总一次”投递：单输出契约下一次 `Process()` 最多一条输出，
    因此模块级队列丢弃每次调用最多一条通知；Join 超时在一轮迭代末尾把多组合并成
    `count > 1` 的一次通知。默认关闭时热路径只多一次可预测分支，不调虚函数、不分配。
@@ -69,4 +70,4 @@
 
 - 池化需要支持 OnStop（D2 完成待提交输出续传后）；
 - 出现必须在模块内逐条观察丢弃的诊断场景，且 `DroppedTotal` + OnDropped 的聚合不够；
-- 业务需要区分“正常停机但本轮已有失败”的第三种 kind（当前只有 kNormal/kCancelled）。
+- 业务需要区分“正常停机但本轮已有失败”的第三种 mode（当前只有 kGraceful/kAbort）。
