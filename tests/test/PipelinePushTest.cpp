@@ -3,12 +3,15 @@
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow/PipelineContext.hpp>
+#include <nexusflow/QueueFullPolicy.hpp>
+#include <nexusflow/Stats.hpp>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -429,3 +432,75 @@ TEST(PipelinePushTest, AbortWakesABlockedPushWithoutDeadlock) {
 }
 
 
+
+// Contract §5 (docs/design/api-contract.md): under kDropCurrent a full output
+// edge makes BOTH Push() and TryPush() return kQueueFull from the preflight.
+// Nothing is counted as dropped, because nothing was dropped -- the message never
+// left the caller and is theirs to retry.
+TEST(PipelinePushTest, DropCurrentReportsQueueFullFromBothPushAndTryPush) {
+    auto source = std::make_shared<PassiveSourceModule>("source");
+    auto sink = std::make_shared<GateSinkModule>("sink");
+    auto pipeline = BuildTwoStagePipeline(source, sink, 1);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    ASSERT_EQ(pipeline->Push("source", MakeMessage(1)), PushResult::kOk);
+    ASSERT_TRUE(WaitForFirstPopped(*pipeline, 2000));
+    // The sink is parked inside Process(), so the edge is empty again: this push
+    // is the one that fills it.
+    ASSERT_EQ(pipeline->Push("source", MakeMessage(2)), PushResult::kOk);
+    ASSERT_EQ(pipeline->GetSnapshot().edges[0].size, std::size_t(1));
+
+    EXPECT_EQ(pipeline->TryPush("source", MakeMessage(3)), PushResult::kQueueFull);
+    EXPECT_EQ(pipeline->Push("source", MakeMessage(4)), PushResult::kQueueFull)
+        << "kDropCurrent must refuse a full edge in the preflight instead of blocking";
+
+    const PipelineSnapshot after = pipeline->GetSnapshot();
+    EXPECT_EQ(after.edges[0].pushedTotal, std::uint64_t(2)) << "a refused push is not counted";
+    EXPECT_EQ(after.edges[0].discardedTotal, std::uint64_t(0)) << "nothing was dropped: it was never delivered";
+    EXPECT_EQ(after.edges[0].size, std::size_t(1));
+    for (const ModuleSnapshot& module : after.modules) {
+        EXPECT_EQ(module.droppedTotal, std::uint64_t(0))
+            << module.name << " must not be charged for a preflight refusal";
+    }
+
+    sink->Release();
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+}
+
+// Contract §5: under kDropOldest the preflight is skipped, so Push() always
+// accepts; the eviction is charged to the edge, never to a module.
+TEST(PipelinePushTest, DropOldestPushIntoAFullEdgeEvictsAndStaysOk) {
+    auto source = std::make_shared<PassiveSourceModule>("source");
+    auto sink = std::make_shared<GateSinkModule>("sink");
+    auto pipeline = BuildTwoStagePipeline(source, sink, 1);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropOldest);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    ASSERT_EQ(pipeline->Push("source", MakeMessage(1)), PushResult::kOk);
+    ASSERT_TRUE(WaitForFirstPopped(*pipeline, 2000));
+    ASSERT_EQ(pipeline->Push("source", MakeMessage(2)), PushResult::kOk);
+    ASSERT_EQ(pipeline->GetSnapshot().edges[0].size, std::size_t(1));
+
+    EXPECT_EQ(pipeline->Push("source", MakeMessage(3)), PushResult::kOk)
+        << "kDropOldest drops the oldest frame instead of refusing the new one";
+
+    const PipelineSnapshot after = pipeline->GetSnapshot();
+    ASSERT_EQ(after.edges.size(), std::size_t(1));
+    EXPECT_EQ(after.edges[0].size, std::size_t(1)) << "one in, one out: the depth stays at capacity";
+    EXPECT_EQ(after.edges[0].pushedTotal, std::uint64_t(3));
+    EXPECT_EQ(after.edges[0].discardedTotal, std::uint64_t(1));
+    EXPECT_EQ(after.edges[0].pushedTotal,
+              after.edges[0].poppedTotal + static_cast<std::uint64_t>(after.edges[0].size) +
+                  after.edges[0].discardedTotal);
+    for (const ModuleSnapshot& module : after.modules) {
+        EXPECT_EQ(module.droppedTotal, std::uint64_t(0)) << module.name << " must not count an edge eviction";
+    }
+
+    sink->Release();
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+}

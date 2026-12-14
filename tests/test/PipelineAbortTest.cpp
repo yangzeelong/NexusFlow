@@ -1,5 +1,6 @@
 #include <nexusflow/Config.hpp>
 #include <nexusflow/ErrorCode.hpp>
+#include <nexusflow/Logging.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Module.hpp>
 #include <nexusflow/Pipeline.hpp>
@@ -12,6 +13,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -559,6 +561,153 @@ TEST(PipelineAbortTest, AbortDiscardsACachedJoinGroupWithoutProcessingIt) {
         << "nothing expired: the abort discarded the group";
     EXPECT_EQ(joinSnapshot->droppedTotal, std::uint64_t(1))
         << "the message the group held was popped from an edge, so it has to be charged";
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
+/// Payload with a live-instance counter, so a lifecycle loop can prove it does
+/// not leak messages across runs.
+struct TrackedPayload {
+    static std::atomic<int> live;
+
+    explicit TrackedPayload(int v = 0) : value(v) { live.fetch_add(1, std::memory_order_relaxed); }
+    TrackedPayload(const TrackedPayload& other) : value(other.value) { live.fetch_add(1, std::memory_order_relaxed); }
+    TrackedPayload(TrackedPayload&& other) noexcept : value(other.value) {
+        live.fetch_add(1, std::memory_order_relaxed);
+    }
+    TrackedPayload& operator=(const TrackedPayload&) = default;
+    TrackedPayload& operator=(TrackedPayload&&) = default;
+    ~TrackedPayload() { live.fetch_sub(1, std::memory_order_relaxed); }
+
+    int value;
+};
+
+std::atomic<int> TrackedPayload::live{0};
+
+/// Emits a bounded burst of TrackedPayload messages per run; Rearm() prepares it
+/// for the next Start().
+class TrackedSource : public Module {
+public:
+    explicit TrackedSource(const std::string& name) : Module(name) {}
+
+    void Rearm() { m_emitted = 0; }
+
+protected:
+    void Process(Message&) override {
+        if (m_emitted >= kEmitCount) {
+            return;
+        }
+        ++m_emitted;
+        Broadcast(std::move(MakeMessage(TrackedPayload(m_emitted))));
+    }
+
+private:
+    int m_emitted = 0;
+};
+
+/// Consumes slowly, so the edge keeps a water mark to clear.
+class TrackedSink : public Module {
+public:
+    explicit TrackedSink(const std::string& name) : Module(name) {}
+
+    std::atomic<int> received{0};
+
+protected:
+    void Process(Message& inputMessage) override {
+        if (inputMessage.HasType<TrackedPayload>()) {
+            received.fetch_add(1, std::memory_order_relaxed);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+};
+
+/// Counts WARN-or-worse records, so a lifecycle loop can assert it stays quiet.
+class WarnCaptureSink final : public log::LogSink {
+public:
+    void Write(const log::LogRecord& record) override {
+        if (record.level < log::Level::WARN) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        ++m_warnings;
+        m_last = record.message;
+    }
+
+    int Warnings() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_warnings;
+    }
+
+    std::string Last() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_last;
+    }
+
+private:
+    mutable std::mutex m_mutex;
+    int m_warnings = 0;
+    std::string m_last;
+};
+
+/// Installs a process-wide sink for the duration of a test and restores the
+/// previous one, so the capture does not leak into other tests.
+class ScopedGlobalSink {
+public:
+    explicit ScopedGlobalSink(std::shared_ptr<log::LogSink> sink) : m_previous(log::GetSink()) {
+        log::SetSink(std::move(sink));
+    }
+    ~ScopedGlobalSink() { log::SetSink(m_previous); }
+    ScopedGlobalSink(const ScopedGlobalSink&) = delete;
+    ScopedGlobalSink& operator=(const ScopedGlobalSink&) = delete;
+
+private:
+    std::shared_ptr<log::LogSink> m_previous;
+};
+
+// E3: a long Start/Stop/Abort loop must keep the cumulative totals monotonic,
+// clear only the water marks on ResetMetrics(), release every payload, and stay
+// free of WARN logs.
+TEST(PipelineAbortTest, RepeatedStartStopAbortKeepsTotalsMonotonicAndLeakFree) {
+    auto source = std::make_shared<TrackedSource>("loop-source");
+    auto sink = std::make_shared<TrackedSink>("loop-sink");
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("loop-source", "loop-sink")
+                        .Build(16);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+
+    auto warnSink = std::make_shared<WarnCaptureSink>();
+    ScopedGlobalSink capture(warnSink);
+
+    constexpr int kRuns = 20;
+    std::uint64_t previousPushed = 0;
+    for (int run = 0; run < kRuns; ++run) {
+        SCOPED_TRACE(run);
+        source->Rearm();
+        ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+        ASSERT_TRUE(WaitForEdgePushedTotal(*pipeline, 0, previousPushed + static_cast<std::uint64_t>(kEmitCount),
+                                           std::chrono::milliseconds(3000)));
+        if ((run % 2) == 0) {
+            ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+        } else {
+            ASSERT_EQ(pipeline->Abort(), ErrorCode::SUCCESS);
+        }
+
+        const PipelineSnapshot after = pipeline->GetSnapshot();
+        ASSERT_EQ(after.edges.size(), std::size_t(1));
+        EXPECT_GE(after.edges[0].pushedTotal, previousPushed) << "*Total must never go back";
+        EXPECT_GT(after.edges[0].maxSize, std::size_t(0)) << "the run must leave a water mark to clear";
+        EXPECT_EQ(TrackedPayload::live.load(std::memory_order_relaxed), 0) << "a run leaked a payload";
+
+        pipeline->ResetMetrics();
+        const PipelineSnapshot reset = pipeline->GetSnapshot();
+        EXPECT_EQ(reset.edges[0].maxSize, std::size_t(0)) << "ResetMetrics() must clear the water mark";
+        EXPECT_EQ(reset.edges[0].pushedTotal, after.edges[0].pushedTotal) << "ResetMetrics() must not touch *Total";
+        previousPushed = after.edges[0].pushedTotal;
+    }
+
+    EXPECT_EQ(warnSink->Warnings(), 0) << "a lifecycle loop must not log WARN: " << warnSink->Last();
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 

@@ -1,4 +1,5 @@
 #include <nexusflow/Config.hpp>
+#include <nexusflow/Config.hpp>
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Module.hpp>
@@ -75,6 +76,27 @@ public:
 
 protected:
     void Process(Message&) override { joinedBatches.fetch_add(1, std::memory_order_relaxed); }
+};
+
+// Joined sink that also declares stop work, to pin down the HasStopWork rule for
+// a join hosted next to a pool.
+class PoolJoinedStopModule : public Module {
+public:
+    explicit PoolJoinedStopModule(const std::string& name) : Module(name) {}
+
+    std::atomic<std::uint64_t> joinedBatches{0};
+    std::atomic<int> stopCalls{0};
+
+protected:
+    void Process(Message&) override { joinedBatches.fetch_add(1, std::memory_order_relaxed); }
+
+    void OnStop(StopMode kind) override {
+        if (kind == StopMode::kGraceful) {
+            stopCalls.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    bool HasStopWork() const override { return true; }
 };
 
 std::unique_ptr<Pipeline> BuildLinearChain(const std::shared_ptr<PoolSourceModule>& source,
@@ -170,4 +192,40 @@ TEST(ThreadPoolTest, JoinModuleKeepsItsOwnThread) {
     std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
     EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     EXPECT_GT(sink->joinedBatches.load(std::memory_order_relaxed), 0u);
+}
+
+// E2: the HasStopWork restriction refuses a *pooled* module, but a join worker
+// keeps a private thread even when the rest of the graph is pooled, so its
+// OnStop is supported. This pins that boundary: Start() succeeds and OnStop runs
+// exactly once on the join's own thread. (A non-join module with stop work on a
+// pool is refused; see ModuleHooksTest.PooledStartRejectsAModuleWithDrainWork.)
+TEST(ThreadPoolTest, JoinModuleWithStopWorkKeepsItsOwnThreadOnAPool) {
+    auto source = std::make_shared<PoolSourceModule>("source");
+    auto branchA = std::make_shared<PoolStageModule>("branch_a");
+    auto branchB = std::make_shared<PoolStageModule>("branch_b");
+    auto join = std::make_shared<PoolJoinedStopModule>("joined_sink");
+
+    Config joinConfig;
+    joinConfig.Add<bool>("syncInputs", true);
+
+    auto pipeline = PipelineBuilder()
+        .AddModule(source)
+        .AddModule(branchA)
+        .AddModule(branchB)
+        .AddModule(join)
+        .Connect(source->GetModuleName(), branchA->GetModuleName())
+        .Connect(source->GetModuleName(), branchB->GetModuleName())
+        .Connect(branchA->GetModuleName(), join->GetModuleName())
+        .Connect(branchB->GetModuleName(), join->GetModuleName())
+        .SetModuleConfig("joined_sink", joinConfig)
+        .Build(kCapacity);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->WithThreadPoolSize(2);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    EXPECT_EQ(pipeline->Start(), ErrorCode::SUCCESS)
+        << "a join keeps its own thread, so HasStopWork() is supported next to a pool";
+    std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    EXPECT_EQ(join->stopCalls.load(std::memory_order_relaxed), 1) << "OnStop must run on the join's own thread";
+    EXPECT_GT(join->joinedBatches.load(std::memory_order_relaxed), 0u);
 }

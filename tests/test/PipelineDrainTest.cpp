@@ -1,3 +1,4 @@
+#include <nexusflow/Config.hpp>
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Module.hpp>
@@ -260,6 +261,144 @@ TEST(PipelineDrainTest, StopDeliversTheOutputOfASourcesCurrentCall) {
 
     EXPECT_EQ(sink->received.load(std::memory_order_relaxed), 1)
         << "Stop closed the source output before its current call dispatched it";
+}
+
+/// Emits one message with `runId` during the run and one with `tailId` from
+/// OnStop(kGraceful), so a join can be handed the second half of a group while
+/// the pipeline is already draining.
+class TailJoinSource : public Module {
+public:
+    TailJoinSource(const std::string& name, std::uint64_t runId, std::uint64_t tailId)
+        : Module(name), m_runId(runId), m_tailId(tailId) {}
+
+protected:
+    void Process(Message&) override {
+        if (m_emitted) {
+            return;
+        }
+        m_emitted = true;
+        Message message = MakeMessage(1);
+        message.MetaData().messageId = m_runId;
+        Broadcast(std::move(message));
+    }
+
+    void OnStop(StopMode kind) override {
+        if (kind != StopMode::kGraceful) {
+            return;
+        }
+        Message message = MakeMessage(2);
+        message.MetaData().messageId = m_tailId;
+        Broadcast(std::move(message));
+    }
+
+    bool HasStopWork() const override { return true; }
+
+private:
+    std::uint64_t m_runId;
+    std::uint64_t m_tailId;
+    bool m_emitted = false;
+};
+
+/// Join sink that parks inside its first Process() call until the test releases
+/// it, so the drain's tail messages are already queued when the join next pops.
+class BlockingJoinSink : public Module {
+public:
+    explicit BlockingJoinSink(const std::string& name) : Module(name) {}
+
+    std::atomic<int> groups{0};
+    std::atomic<bool> entered{false};
+
+    void Release() { m_open.store(true, std::memory_order_release); }
+
+protected:
+    void Process(Message&) override {
+        const int call = groups.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (call != 1) {
+            return;
+        }
+        entered.store(true, std::memory_order_release);
+        while (!m_open.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+private:
+    std::atomic<bool> m_open{false};
+};
+
+// E2: a join group whose second half arrives during the drain must still be
+// paired and processed, not split into two abandoned partials. The join is held
+// inside Process() for the first group, so both tail messages are queued before
+// its next pop pass; that removes the pop-loop/cache-check race and makes the
+// outcome deterministic.
+TEST(PipelineDrainTest, StopPairsAJoinGroupWhoseSecondHalfArrivesDuringTheDrain) {
+    auto sourceA = std::make_shared<TailJoinSource>("join-tail-a", 1, 2);
+    auto sourceB = std::make_shared<TailJoinSource>("join-tail-b", 1, 2);
+    auto join = std::make_shared<BlockingJoinSink>("join-tail-sink");
+
+    Config joinConfig;
+    joinConfig.Add<bool>("syncInputs", true);
+    // Long timeout: only the drain can decide the group's fate.
+    joinConfig.Add<int>("joinTimeoutMs", 60000);
+
+    auto pipeline = PipelineBuilder()
+                        .AddModule(sourceA)
+                        .AddModule(sourceB)
+                        .AddModule(join)
+                        .Connect("join-tail-a", "join-tail-sink")
+                        .Connect("join-tail-b", "join-tail-sink")
+                        .SetModuleConfig("join-tail-sink", joinConfig)
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    // Wait until the join is inside Process() for the first (complete) group.
+    const auto enteredDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+    while (!join->entered.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < enteredDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(join->entered.load(std::memory_order_acquire));
+
+    std::thread stopper([&pipeline]() { pipeline->Stop(); });
+    // Both sources push their tail (id 2) before their outputs close, so wait for
+    // two messages on each of the two input edges.
+    const auto pushedDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+    bool tailsQueued = false;
+    while (std::chrono::steady_clock::now() < pushedDeadline) {
+        const PipelineSnapshot snapshot = pipeline->GetSnapshot();
+        std::uint64_t pushed = 0;
+        for (const EdgeSnapshot& edge : snapshot.edges) {
+            pushed += edge.pushedTotal;
+        }
+        if (pushed >= 4) {
+            tailsQueued = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(tailsQueued) << "the drain never queued both tail messages";
+    join->Release();
+    stopper.join();
+
+    const PipelineSnapshot after = pipeline->GetSnapshot();
+    const ModuleSnapshot* joinSnapshot = nullptr;
+    for (const ModuleSnapshot& module : after.modules) {
+        if (module.name == "join-tail-sink") {
+            joinSnapshot = &module;
+        }
+    }
+    ASSERT_NE(joinSnapshot, nullptr);
+    EXPECT_EQ(joinSnapshot->processedTotal, std::uint64_t(2)) << "both groups must be processed";
+    EXPECT_EQ(joinSnapshot->droppedTotal, std::uint64_t(0)) << "a complete group must not be abandoned";
+    EXPECT_EQ(joinSnapshot->joinExpiredTotal, std::uint64_t(0));
+    EXPECT_EQ(after.reason, StopReason::kNormal);
+    EXPECT_TRUE(after.drainComplete);
+    for (const EdgeSnapshot& edge : after.edges) {
+        EXPECT_EQ(edge.size, std::size_t(0)) << edge.Name();
+        EXPECT_EQ(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size) + edge.discardedTotal)
+            << edge.Name();
+    }
 }
 
 }    // namespace
