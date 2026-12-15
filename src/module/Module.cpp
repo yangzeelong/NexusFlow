@@ -93,9 +93,7 @@ bool Module::ProcessTimed(Message& inputMessage) {
         // successful: drop it and report the invocation as failed.
         ClearPendingOutput();
         m_activeInputTimingMs.clear();
-        throw std::logic_error("Module '" + m_moduleName +
-                               "' emitted more than one output in a single Process(); "
-                               "one input yields at most one logical output.");
+        ThrowMultipleOutputs();
     }
 
     const bool produced = m_hasPendingOutput;
@@ -143,9 +141,7 @@ void Module::DispatchOutput(PendingOutput& output, double elapsedMs) {
 void Module::StageUnnamedOutput(const Message& message) {
     if (m_hasPendingOutput) {
         m_invocationInvalid = true;
-        throw std::logic_error("Module '" + m_moduleName +
-                               "' emitted more than one output in a single Process(); "
-                               "one input yields at most one logical output.");
+        ThrowMultipleOutputs();
     }
     m_pendingOutput.named = false;
     m_pendingOutput.outputName.clear();
@@ -156,9 +152,7 @@ void Module::StageUnnamedOutput(const Message& message) {
 void Module::StageUnnamedOutput(Message&& message) {
     if (m_hasPendingOutput) {
         m_invocationInvalid = true;
-        throw std::logic_error("Module '" + m_moduleName +
-                               "' emitted more than one output in a single Process(); "
-                               "one input yields at most one logical output.");
+        ThrowMultipleOutputs();
     }
     m_pendingOutput.named = false;
     m_pendingOutput.outputName.clear();
@@ -167,9 +161,7 @@ void Module::StageUnnamedOutput(Message&& message) {
 }
 
 void Module::Broadcast(const Message& message) {
-    if (m_callbackForbidsSend) {
-        throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
-    }
+    ThrowIfSendForbidden();
     if (m_processing) {
         StageUnnamedOutput(message);
         return;
@@ -183,9 +175,7 @@ void Module::Broadcast(const Message& message) {
 }
 
 void Module::Broadcast(Message&& message) {
-    if (m_callbackForbidsSend) {
-        throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
-    }
+    ThrowIfSendForbidden();
     if (m_processing) {
         StageUnnamedOutput(std::move(message));
         return;
@@ -199,9 +189,7 @@ void Module::Broadcast(Message&& message) {
 }
 
 bool Module::SendTo(const std::string& outputName, const Message& msg) {
-    if (m_callbackForbidsSend) {
-        throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
-    }
+    ThrowIfSendForbidden();
     if (m_processing) {
         StageOutput(PendingOutput{true, outputName, msg});
         return true;
@@ -236,14 +224,24 @@ bool Module::CapturesModuleTimings() const {
 
 void Module::SetDispatcher(const std::shared_ptr<dispatcher::Dispatcher>& dispatcher) { m_dispatcherPtr = dispatcher; }
 
+void Module::ThrowMultipleOutputs() const {
+    throw std::logic_error("Module '" + m_moduleName +
+                           "' emitted more than one output in a single Process(); "
+                           "one input yields at most one logical output.");
+}
+
+void Module::ThrowIfSendForbidden() const {
+    if (m_callbackForbidsSend) {
+        throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
+    }
+}
+
 void Module::StageOutput(PendingOutput&& output) {
     if (m_hasPendingOutput) {
         // Mark first, throw second: a business catch that swallows this must not
         // turn a violation into a successful single-output invocation.
         m_invocationInvalid = true;
-        throw std::logic_error("Module '" + m_moduleName +
-                               "' emitted more than one output in a single Process(); "
-                               "one input yields at most one logical output.");
+        ThrowMultipleOutputs();
     }
     m_pendingOutput = std::move(output);
     m_hasPendingOutput = true;

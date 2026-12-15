@@ -212,7 +212,7 @@ public:
 
     /**
      * @brief Number of messages this worker has processed so far.
-     * A source invocation that produced output counts one; batches count their size.
+     * Each successful invocation that produced output counts one.
      */
     std::uint64_t ProcessedCount() const {
         ObserveCounters();
@@ -222,7 +222,7 @@ public:
     /**
      * @brief Messages this worker dropped: outputs a module could not hand to a
      *        downstream queue, plus partial joined messages that hit the join
-     *        timeout. Messages in a batch that threw are counted under failedTotal
+     *        timeout. Invocations that threw are counted under failedTotal
      *        (per invocation), not here.
      */
     std::uint64_t DroppedCount() const {
@@ -255,12 +255,11 @@ public:
     }
 
     /**
-     * @brief Invocations that threw, counted per call, NOT per message. A batch of
-     *        N messages that throws adds 1 here, not N, and it may have delivered
-     *        some messages before throwing. So processed + dropped + failed is NOT
-     *        a per-message conservation identity (processed/dropped count messages,
-     *        failed counts calls); use it to detect that a failure happened, not to
-     *        balance a message ledger.
+     * @brief Invocations that threw, counted per call, NOT per message. A
+     *        throwing invocation adds 1 here. So processed + dropped + failed is
+     *        NOT a per-message conservation identity (processed/dropped count
+     *        messages, failed counts calls); use it to detect that a failure
+     *        happened, not to balance a message ledger.
      */
     std::uint64_t FailedCount() const {
         ObserveCounters();
@@ -289,16 +288,13 @@ public:
 
 
 private:
-    /**
-     * @brief Reads the per-module tuning knobs (batch size/timeout, join timeout,
-     *        source idle time, sync-inputs flag) and pre-builds the timer labels.
-     *        Called once from the constructor so the hot loop does no config lookups.
-     *        All values fall back to the historical defaults when absent.
-     */
     /// Registry the work loop reports to: the pipeline context's own registry
     /// when one is attached, otherwise the process-wide singleton.
     profiling::MetricsCollector& Profiler();
 
+    /// Reads the per-module tuning knobs (join timeout, source idle time,
+    /// sync-inputs flag, profileTimers) and interns the timer handles once.
+    /// Called from the constructor so the hot loop does no config lookups.
     void LoadConfig();
 
     void RunJoin();
@@ -313,6 +309,15 @@ private:
 
     /// Records the first module execution failure of this run on the context.
     void RecordExecutionError(const std::string& message);
+
+    enum class InvokeResult { kNoOutput, kProduced, kFailed };
+
+    /**
+     * @brief Runs ProcessTimed() with the shared failure handling used by every
+     *        work loop (log, failed count, run error, OnError()).
+     * @param suffix Completes the log sentence "threw while processing<suffix>".
+     */
+    InvokeResult InvokeProcess(Message& message, const char* suffix);
 
     /**
      * @brief Waits for one message from any input edge, round-robin.

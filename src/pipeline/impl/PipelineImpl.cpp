@@ -179,6 +179,41 @@ void Pipeline::Impl::BuildTopologicalOrder(std::vector<std::string>& order) cons
     }
 }
 
+void Pipeline::Impl::ReleaseThreadPool() {
+    if (!threadPool) {
+        return;
+    }
+    threadPool->StopAndJoin();
+    threadPool.reset();
+    for (auto& actorNode : actorOrderedNodes) {
+        if (actorNode) {
+            actorNode->AttachThreadPool(nullptr);
+        }
+    }
+}
+
+void Pipeline::Impl::ClosePushAndShutdownQueues() {
+    // Close the external entry, then shut every queue down so blocked Push/Pull
+    // calls wake up, then wait for already-admitted Push calls to leave. The
+    // order is essential: waiting before shutdown could block forever on a Push
+    // parked on a full edge.
+    DisablePush();
+    for (auto& queue : queues) {
+        if (queue) {
+            queue->shutdown();
+        }
+    }
+    WaitForPushes();
+}
+
+void Pipeline::Impl::ClearQueues() {
+    for (auto& queue : queues) {
+        if (queue) {
+            queue->clear();
+        }
+    }
+}
+
 PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Message& msg, bool blocking) {
     // Gate registration: check that the entry is open and register this call in
     // the SAME critical section, so Stop() cannot close the entry between them.

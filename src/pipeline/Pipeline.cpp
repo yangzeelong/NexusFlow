@@ -306,17 +306,6 @@ ErrorCode Pipeline::Start() {
         return ErrorCode::SUCCESS;
     }
     LOG_DEBUG("Starting pipeline...");
-    // Reopening an edge rewinds its indices, so it is only safe while no thread is
-    // using the queue (SpscQueue::restart). Stop() always joins every worker, so
-    // this only trips when a caller started a module actor behind Pipeline's back.
-    for (auto& actorNode : m_pImpl->actorOrderedNodes) {
-        if (actorNode->IsStarted() || actorNode->IsWorkerRunning()) {
-            LOG_ERROR("Cannot start pipeline: module '{}' still owns a worker from an earlier run. "
-                      "Stop the pipeline before starting it again.",
-                      actorNode->GetModuleName());
-            return ErrorCode::FAILED_ALREADY_START;
-        }
-    }
     // Strict preflight: refuse an uncertified run before touching any queue or
     // worker, so a refused Start() leaves the pipeline exactly as it was.
     if (m_pImpl->context && m_pImpl->context->StrictLifecycleEnabled()) {
@@ -334,8 +323,9 @@ ErrorCode Pipeline::Start() {
             return topology;
         }
     }
-    // Reject configuration and scheduling errors before any source can enter
-    // Process(), and before resetting queues or timing of a previous run.
+    // Reject configuration and scheduling errors (including a worker left
+    // running by an earlier run) before any source can enter Process(), and
+    // before resetting queues or timing of a previous run.
     const std::size_t poolThreads = m_pImpl->context ? m_pImpl->context->GetThreadPoolSize() : 0;
     for (const auto& actorNode : m_pImpl->actorOrderedNodes) {
         const ErrorCode validation = actorNode->ValidateStart();
@@ -395,13 +385,7 @@ ErrorCode Pipeline::Start() {
         // to wake blocked operations, stop already-started workers in the same
         // Source -> Sink order as Stop(), keep the pool alive until they exited,
         // then stop/join the pool and clear whatever startup queued.
-        m_pImpl->DisablePush();
-        for (auto& queue : m_pImpl->queues) {
-            if (queue) {
-                queue->shutdown();
-            }
-        }
-        m_pImpl->WaitForPushes();
+        m_pImpl->ClosePushAndShutdownQueues();
         std::vector<std::string> order;
         m_pImpl->BuildTopologicalOrder(order);
         for (const auto& name : order) {
@@ -417,20 +401,8 @@ ErrorCode Pipeline::Start() {
                 LOG_ERROR("Rollback stop failed for module '{}', code={}", name, static_cast<int>(stopCode));
             }
         }
-        if (m_pImpl->threadPool) {
-            m_pImpl->threadPool->StopAndJoin();
-            m_pImpl->threadPool.reset();
-        }
-        for (auto& actorNode : m_pImpl->actorOrderedNodes) {
-            if (actorNode) {
-                actorNode->AttachThreadPool(nullptr);
-            }
-        }
-        for (auto& queue : m_pImpl->queues) {
-            if (queue) {
-                queue->clear();
-            }
-        }
+        m_pImpl->ReleaseThreadPool();
+        m_pImpl->ClearQueues();
         return startError;
     }
 
@@ -448,18 +420,7 @@ ErrorCode Pipeline::Start() {
 ErrorCode Pipeline::Impl::StopInternal() {
     LOG_DEBUG("Stopping pipeline...");
     const auto stopStart = time::Now();
-
-    // Close the external entry, then shut every queue down so blocked Push/Pull
-    // calls wake up, then wait for already-admitted Push calls to leave. The
-    // order is essential: waiting before shutdown could block forever on a Push
-    // parked on a full edge.
-    DisablePush();
-    for (auto& queue : queues) {
-        if (queue) {
-            queue->shutdown();
-        }
-    }
-    WaitForPushes();
+    ClosePushAndShutdownQueues();
 
     // ModuleActor::Stop() management call order is deterministic Source -> Sink.
     // Worker physical exit order is not guaranteed because queue shutdown woke
@@ -485,20 +446,8 @@ ErrorCode Pipeline::Impl::StopInternal() {
 
     // Every worker loop has exited. Only now stop and join the shared pool's
     // threads, then clear remaining queue backlog (counted as edge discarded).
-    if (threadPool) {
-        threadPool->StopAndJoin();
-        threadPool.reset();
-        for (auto& actorNode : actorOrderedNodes) {
-            if (actorNode) {
-                actorNode->AttachThreadPool(nullptr);
-            }
-        }
-    }
-    for (auto& queue : queues) {
-        if (queue) {
-            queue->clear();
-        }
-    }
+    ReleaseThreadPool();
+    ClearQueues();
 
     running.store(false, std::memory_order_release);
     const std::uint64_t stopPipelineMs =

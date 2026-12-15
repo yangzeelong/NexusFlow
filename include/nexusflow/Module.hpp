@@ -10,7 +10,6 @@
 #include <memory>
 #include <map>
 #include <vector>
-#include <unordered_map>
 
 // --- Forward Declarations ---
 // Forward-declare internal and framework classes to keep this header clean.
@@ -33,7 +32,7 @@ namespace nexusflow {
  * A Module focuses exclusively on the business logic of "what to do with data."
  * It passively receives data through its `process` methods and sends results
  * via protected APIs. All threading, data I/O, and lifecycle management are
- * handled прозрачно by the framework.
+ * handled transparently by the framework.
  */
 class Module {
 public:
@@ -259,6 +258,12 @@ private:
 
     /// Drops the staged output and the per-invocation bookkeeping.
     void ClearPendingOutput();
+
+    /// Throws the single-output contract error; caller marks the invocation invalid.
+    [[noreturn]] void ThrowMultipleOutputs() const;
+
+    /// Throws when called from a lifecycle callback that forbids sending.
+    void ThrowIfSendForbidden() const;
 
     // A private setter for the internal handle, callable only by the Pipeline.
     void SetDispatcher(const std::shared_ptr<dispatcher::Dispatcher>& dispatcher);
