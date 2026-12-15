@@ -99,10 +99,23 @@ TEST(SpscQueueTest, ShutdownWakesBlockedProducer) {
     producer.join();
     EXPECT_FALSE(pushed.load(std::memory_order_relaxed));
 
-    // Items queued before shutdown are still drained.
+    // Shutdown rejects new consumption; the backlog stays until clear().
     int value = 0;
-    ASSERT_TRUE(queue.tryPop(value));
-    EXPECT_EQ(value, 1);
+    EXPECT_FALSE(queue.tryPop(value));
+    const auto optionalItem = queue.tryPop();
+    EXPECT_FALSE(optionalItem.hasValue());
+    EXPECT_FALSE(queue.waitAndPop(value));
+    EXPECT_FALSE(queue.waitAndPopFor(value, std::chrono::milliseconds(5)));
+    EXPECT_EQ(queue.getSize(), std::size_t(1));
+    EXPECT_EQ(queue.GetStats().discardedTotal, std::uint64_t(0));
+
+    queue.clear();
+    const auto counters = queue.GetStats();
+    EXPECT_EQ(counters.size, std::size_t(0));
+    EXPECT_EQ(counters.pushed, std::uint64_t(1));
+    EXPECT_EQ(counters.popped, std::uint64_t(0));
+    EXPECT_EQ(counters.discardedTotal, std::uint64_t(1));
+    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.discardedTotal);
 }
 
 TEST(SpscQueueTest, StatsTrackCountersAndCapacity) {
@@ -259,7 +272,7 @@ TEST(SpscQueueTest, WaitForRoomWakesWhenConsumerFreesSpace) {
     EXPECT_LT(waited.count(), 4000) << "waitForRoom() was not woken by the consumer freeing space";
 }
 
-// clear() is the queue-side half of Pipeline::Cancel(): the buffered messages stop
+// clear() is the queue-side half of Pipeline::Stop(): the buffered messages stop
 // existing without a module having counted them, so they are charged to
 // discardedTotal and to neither index. That is what keeps the cumulative identity
 // pushed == popped + size + discarded true.
@@ -289,7 +302,7 @@ TEST(SpscQueueTest, ClearDiscardsBufferedMessagesAndKeepsTheIdentity) {
     EXPECT_EQ(LifetimeTracked::live.load(), 0);
 }
 
-// clear() must not reopen the queue: Cancel() closes every edge first and only then
+// clear() must not reopen the queue: Stop() closes every edge first and only then
 // destroys what is left, and reopening is restart()'s job.
 TEST(SpscQueueTest, ClearKeepsTheQueueClosed) {
     SpscQueue<int> queue(4);
@@ -306,7 +319,7 @@ TEST(SpscQueueTest, ClearKeepsTheQueueClosed) {
     EXPECT_TRUE(queue.push(3));
 }
 
-// Cancel() may run many times over one pipeline's life, and the identity has to
+// Stop() may run many times over one pipeline's life, and the identity has to
 // survive every one of them.
 TEST(SpscQueueTest, RepeatedClearsAccumulateInsteadOfRewindingTotals) {
     SpscQueue<int> queue(4);

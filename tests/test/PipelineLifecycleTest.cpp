@@ -236,6 +236,103 @@ TEST(PipelineLifecycleTest, DestroyAfterExplicitStopIsSafe) {
     EXPECT_GT(source->processCalls.load(std::memory_order_relaxed), 0);
 }
 
+namespace {
+
+class CountingLifecycleModule : public Module {
+public:
+    CountingLifecycleModule(const std::string& name, bool failInit = false)
+        : Module(name), m_failInit(failInit) {}
+
+    std::atomic<int> initCalls{0};
+    std::atomic<int> deinitCalls{0};
+
+protected:
+    ErrorCode Init() override {
+        initCalls.fetch_add(1, std::memory_order_relaxed);
+        return m_failInit ? ErrorCode::FAILURE : ErrorCode::SUCCESS;
+    }
+    ErrorCode DeInit() override {
+        deinitCalls.fetch_add(1, std::memory_order_relaxed);
+        return ErrorCode::SUCCESS;
+    }
+    void Process(Message&) override {}
+
+private:
+    bool m_failInit;
+};
+
+} // namespace
+
+TEST(PipelineLifecycleTest, DeInitRejectsARunningPipelineWithoutStoppingIt) {
+    auto source = std::make_shared<CountingLifecycleModule>("deinit-source");
+    auto sink = std::make_shared<CountingLifecycleModule>("deinit-sink");
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("deinit-source", "deinit-sink")
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    EXPECT_EQ(pipeline->DeInit(), ErrorCode::FAILED_PIPELINE_NOT_STOPPED)
+        << "DeInit must not implicitly stop a running pipeline";
+    EXPECT_EQ(source->deinitCalls.load(), 0);
+    EXPECT_EQ(sink->deinitCalls.load(), 0);
+    EXPECT_NE(pipeline->GetContext(), nullptr) << "rejected DeInit must not release initialization resources";
+
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+    EXPECT_EQ(source->deinitCalls.load(), 1);
+    EXPECT_EQ(sink->deinitCalls.load(), 1);
+    EXPECT_EQ(pipeline->GetContext(), nullptr) << "successful DeInit released runtime resources";
+
+    // A second DeInit is a no-op and must not call Module::DeInit again.
+    EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+    EXPECT_EQ(source->deinitCalls.load(), 1);
+    EXPECT_EQ(sink->deinitCalls.load(), 1);
+}
+
+TEST(PipelineLifecycleTest, DeInitAfterInitWithoutStartDeinitializesModules) {
+    auto source = std::make_shared<CountingLifecycleModule>("idle-deinit-source");
+    auto sink = std::make_shared<CountingLifecycleModule>("idle-deinit-sink");
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("idle-deinit-source", "idle-deinit-sink")
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+    EXPECT_EQ(source->deinitCalls.load(), 1);
+    EXPECT_EQ(sink->deinitCalls.load(), 1);
+    EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+    EXPECT_EQ(source->deinitCalls.load(), 1);
+    EXPECT_EQ(sink->deinitCalls.load(), 1);
+}
+
+TEST(PipelineLifecycleTest, FailedInitRollsBackAndLeavesDeInitAsNoOp) {
+    auto source = std::make_shared<CountingLifecycleModule>("fail-init-source");
+    auto sink = std::make_shared<CountingLifecycleModule>("fail-init-sink", true);
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("fail-init-source", "fail-init-sink")
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    EXPECT_EQ(pipeline->Init(), ErrorCode::FAILURE);
+    EXPECT_EQ(source->initCalls.load(), 1);
+    EXPECT_EQ(sink->initCalls.load(), 1);
+    EXPECT_EQ(source->deinitCalls.load(), 1) << "Init rollback must DeInit the modules that had succeeded";
+    EXPECT_EQ(sink->deinitCalls.load(), 0);
+
+    // A failed Init leaves the pipeline uninitialized; DeInit is a no-op.
+    EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+    EXPECT_EQ(source->deinitCalls.load(), 1);
+    EXPECT_EQ(sink->deinitCalls.load(), 0);
+    EXPECT_EQ(pipeline->Start(), ErrorCode::UNINITIALIZED_ERROR);
+}
+
 // --- Strict lifecycle gating -------------------------------------------------
 //
 // Strict mode is opt-in and certified only for one thread per module, a linear

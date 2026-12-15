@@ -313,6 +313,39 @@ TEST(WorkerBehaviorTest, ConcurrentFailureReportsAreCountedAndTheSecondWriterIsD
     EXPECT_FALSE(worker.CountersAreSingleWriter());
 }
 
+
+// QueueClosed is an explicit exit condition for a Worker even without a stop
+// flag: the loop leaves, publishes its exit, and does not spin or take new work.
+TEST(WorkerBehaviorTest, ClosedInputQueueExitsWorkerWithoutStopFlag) {
+    auto module = std::make_shared<ProcessCountingModule>("closed_input_recorder");
+    Config config;
+    ViewPtr<Config> configView(&config);
+    MessageQueue input(8);
+    core::Worker worker(module, configView);
+    worker.AddQueue("in", makeViewPtr(&input));
+    worker.PrepareForStart();
+    ASSERT_TRUE(input.push(MakeMessage(1)));
+
+    std::thread loop([&]() { worker.WorkLoop(); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (module->processed.load(std::memory_order_relaxed) < 1 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_GE(module->processed.load(std::memory_order_relaxed), 1);
+
+    // Shut the input queue down without calling Worker::Stop(): the Worker must
+    // observe QueueClosed, exit its loop and publish the exit state.
+    input.shutdown();
+    worker.WaitUntilExited();
+    loop.join();
+    EXPECT_FALSE(worker.IsRunning());
+
+    const int callsAfterExit = module->processed.load(std::memory_order_relaxed);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(module->processed.load(std::memory_order_relaxed), callsAfterExit)
+        << "no Process() may run after the closed-queue exit";
+}
+
 // Passive source for the join-drain test: Pipeline::Push() is its only input.
 class JoinDrainPassiveSource : public Module {
 public:
@@ -337,11 +370,10 @@ protected:
 
 }    // namespace
 
-// F06: a two-input join that received only one input must report exactly one
-// missing member when the drain flushes the incomplete group. The bug computed
-// the missing count from the map *after* it was moved into the joined message,
-// so the moved-from (empty) map made missing equal the full input count (2).
-TEST(WorkerBehaviorTest, JoinDrainCountsOnlyTheMissingInput) {
+// Stop() does not drain or flush incomplete join groups: the owner worker clears
+// its private cache before exiting and charges every cached message to its own
+// droppedTotal, NOT to joinExpiredTotal.
+TEST(WorkerBehaviorTest, JoinStopDropsCachedMessagesWithoutExpiringThem) {
     auto srcA = std::make_shared<JoinDrainPassiveSource>("join_src_a");
     auto srcB = std::make_shared<JoinDrainPassiveSource>("join_src_b");
     auto sink = std::make_shared<JoinDrainSink>("join_sink");
@@ -397,10 +429,12 @@ TEST(WorkerBehaviorTest, JoinDrainCountsOnlyTheMissingInput) {
         }
     }
     ASSERT_NE(joinSnap, nullptr);
-    ASSERT_EQ(sink->incompleteGroups.load(std::memory_order_relaxed), 1)
-        << "the drain must flush the incomplete group exactly once";
-    EXPECT_EQ(joinSnap->joinExpiredTotal, std::uint64_t(1));
-    EXPECT_EQ(joinSnap->droppedTotal, std::uint64_t(1));
+    ASSERT_EQ(sink->incompleteGroups.load(std::memory_order_relaxed), 0)
+        << "Stop() must not flush an incomplete join group into Process()";
+    EXPECT_EQ(joinSnap->joinExpiredTotal, std::uint64_t(0))
+        << "Stop cleanup of cached join data is not a join timeout";
+    EXPECT_EQ(joinSnap->droppedTotal, std::uint64_t(1))
+        << "the cached message must be charged to this worker's droppedTotal";
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }

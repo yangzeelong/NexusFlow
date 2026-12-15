@@ -128,7 +128,7 @@ TEST(PipelineErrorTest, BuilderRejectsEmptyConfigurations) {
     EXPECT_EQ(PipelineBuilder().AddModule(source).AddModule(sink).Build(8), nullptr);
 }
 
-TEST(PipelineErrorTest, InvalidDownstreamBatchConfigDoesNotResetRunState) {
+TEST(PipelineErrorTest, InvalidDownstreamBatchConfigLeavesPipelineNotRunning) {
     for (const std::string key : {"maxBatchSize", "batchTimeoutMs"}) {
         SCOPED_TRACE(key);
         auto source = std::make_shared<NoOpSourceModule>("source");
@@ -139,17 +139,12 @@ TEST(PipelineErrorTest, InvalidDownstreamBatchConfigDoesNotResetRunState) {
                             .SetModuleConfig("sink", config).Connect("source", "sink").Build(1);
         ASSERT_NE(pipeline, nullptr);
         ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-        auto context = pipeline->GetContext();
-        context->RequestInputStop();
-        context->RequestCancel();
-        context->RequestStop();
 
-        // Preflight failure must leave the previous run state intact. Previously
-        // this reset the tokens and started the source before rejecting the sink.
+        // Preflight failure must leave no workers running and the Push gate
+        // closed; a retry reports the same validation error.
         EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
-        EXPECT_TRUE(context->InputStopRequested());
-        EXPECT_TRUE(context->CancelRequested());
-        EXPECT_TRUE(context->StopRequested());
+        EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP);
+        EXPECT_EQ(pipeline->TryPush("source", MakeMessage(1)), PushResult::kNotRunning);
         EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
         EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
     }

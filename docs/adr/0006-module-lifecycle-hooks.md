@@ -3,7 +3,7 @@
 - 状态：已接受
 - 日期：2026-11-30
 - 目标版本：2.0.0
-- 实现状态：已实现（独立线程路径；池化 + `HasStopWork()==true` 在 Start 拒绝）。
+- 实现状态：已实现（独立线程路径；池化 + `HasStopWork()==true` 在 Start 拒绝）。 后续 Pipeline 单一 Stop 生命周期重构已删除 OnStop / HasStopWork / ModuleStopKind（OnError / OnDropped 保留）。
 
 ## 背景
 

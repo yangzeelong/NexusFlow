@@ -37,11 +37,27 @@ ModuleActor::~ModuleActor() {
     }
 }
 
-ErrorCode ModuleActor::Init() { return m_module->Init(); }
+ErrorCode ModuleActor::Init() {
+    const ErrorCode code = m_module->Init();
+    if (code == ErrorCode::SUCCESS) {
+        m_deinitialized = false;
+    }
+    return code;
+}
 
-ErrorCode ModuleActor::DeInit() { return m_module->DeInit(); }
+ErrorCode ModuleActor::DeInit() {
+    if (m_deinitialized) {
+        return ErrorCode::SUCCESS;
+    }
+    const ErrorCode code = m_module->DeInit();
+    if (code == ErrorCode::SUCCESS) {
+        m_deinitialized = true;
+    }
+    return code;
+}
 
 ErrorCode ModuleActor::ValidateStart(bool pooled) const {
+    (void)pooled;
     if (m_workThread.joinable() || m_poolStarted) {
         LOG_WARN("ModuleActor '{}' is already started.", GetModuleName());
         return ErrorCode::FAILED_ALREADY_START;
@@ -52,16 +68,6 @@ ErrorCode ModuleActor::ValidateStart(bool pooled) const {
     if (m_worker && m_worker->IsRunning()) {
         LOG_ERROR("Module '{}' cannot start again while its previous worker loop is still running.", GetModuleName());
         return ErrorCode::FAILED_ALREADY_START;
-    }
-    // The stop callbacks run at the end of a worker's own loop, which a pooled
-    // worker does not own. Refuse the run instead of silently skipping OnStop
-    // for a module that declared it. Join workers keep a private thread, so they
-    // are still eligible.
-    if (pooled && m_module && m_worker && m_module->HasStopWork() && !m_worker->HasJoinInputs()) {
-        LOG_ERROR("Module '{}' declares stop work, but the pipeline hosts it on a shared thread pool; "
-                  "OnStop needs one thread per module.",
-                  GetModuleName());
-        return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
     }
     return m_worker->ValidateStart();
 }
@@ -87,8 +93,6 @@ ErrorCode ModuleActor::Start() {
         return workerCode;
     }
     m_worker->PrepareForStart();
-    // A drain from a previous Stop() must not leak into this run.
-    m_worker->ClearDrain();
     // The drop policy lives on the pipeline context so one switch covers every
     // module; the dispatcher is the place where a blocked push would happen.
     if (m_dispatcher) {
@@ -109,29 +113,40 @@ ErrorCode ModuleActor::Start() {
 }
 
 ErrorCode ModuleActor::Stop() {
-    m_worker->Stop();
+    if (!m_workThread.joinable() && !m_poolStarted) {
+        LOG_TRACE("ModuleActor '{}' is already stopped.", GetModuleName());
+        return ErrorCode::SUCCESS;
+    }
+    const auto stopStart = time::Now();
+    if (m_worker) {
+        m_worker->Stop();
+    }
+    ErrorCode result = ErrorCode::SUCCESS;
     if (m_poolStarted) {
         if (m_pool && m_pool->IsStarted()) {
             // The pool thread finishes the step it is in and then publishes the
-            // exit; until then this worker still touches its queues.
-            while (m_worker->IsRunning()) {
-                std::this_thread::sleep_for(std::chrono::microseconds(50));
-            }
+            // exit; wait synchronously for that, never join the pool's thread.
+            m_worker->WaitUntilExited();
         } else {
             // The pool never started (a failed Start() rollback), so nothing
-            // else will ever publish the exit; do it here, or the next Start()
-            // refuses to run.
+            // else will ever publish the exit. Mark it exited and publish that
+            // state so the wait is satisfied and the next Start() can run.
             m_worker->MarkExited();
+            m_worker->WaitUntilExited();
         }
         m_poolStarted = false;
-        return ErrorCode::SUCCESS;
+    } else {
+        try {
+            m_workThread.join();
+        } catch (const std::system_error& e) {
+            LOG_ERROR("ModuleActor '{}' failed to join its worker thread: {}", GetModuleName(), e.what());
+            result = ErrorCode::FAILED_TO_STOP_WORKER;
+        }
     }
-    if (!m_workThread.joinable()) {
-        LOG_TRACE("ModuleActor '{}' is already stopped.", GetModuleName());
-        return ErrorCode::FAILED_ALREADY_STOP;
-    }
-    m_workThread.join();
-    return ErrorCode::SUCCESS;
+    const std::uint64_t exitLoopMs =
+        static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - stopStart).count());
+    m_lastExitLoopMs.store(exitLoopMs, std::memory_order_relaxed);
+    return result;
 }
 
 } // namespace nexusflow

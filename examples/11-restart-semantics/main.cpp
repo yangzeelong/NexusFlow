@@ -1,8 +1,9 @@
 // Restarting the same pipeline: Start -> Stop -> Start.
 //
 // Three facts are visible only across a restart:
-//   - the stop report is scoped to one run: run 1 fails, run 2 is clean, and the
-//     snapshot taken right after the second Start() reports reason == kNone;
+//   - the execution result is scoped to one run: run 1 fails, run 2 is clean,
+//     and the snapshot taken right after the second Start() reports SUCCESS
+//     with an empty msg and stopPipelineMs == 0;
 //   - the `*Total` counters keep growing: a restart does not reset them;
 //   - Pipeline::ResetMetrics() clears only the maxSize water marks.
 //
@@ -24,20 +25,6 @@ using namespace nexusflow;
 
 namespace {
 
-const char* ReasonName(StopReason reason) {
-    switch (reason) {
-    case StopReason::kNone:
-        return "none";
-    case StopReason::kNormal:
-        return "normal";
-    case StopReason::kCancelled:
-        return "cancelled";
-    case StopReason::kFailed:
-        return "failed";
-    }
-    return "unknown";
-}
-
 // Active source: one message every 2 ms, with no input edge of its own.
 class PulseSourceModule : public Module {
 public:
@@ -57,7 +44,7 @@ private:
     int m_sequence = 0;
 };
 
-// Throws on its very first invocation only, so run 1 ends in kFailed and every
+// Throws on its very first invocation only, so run 1 ends in FAILURE and every
 // later run is clean. The 10 ms work is what lets the edge back up.
 class WorkerModule : public Module {
 public:
@@ -114,8 +101,7 @@ std::uint64_t FailedTotal(const PipelineSnapshot& snapshot) {
 }
 
 void LogRun(const char* label, const PipelineSnapshot& snapshot) {
-    LOG_INFO("[{}] reason={} drainComplete={} executionSucceeded={} stopPipelineMs={}", label,
-             ReasonName(snapshot.reason), snapshot.drainComplete, snapshot.executionSucceeded,
+    LOG_INFO("[{}] code={} msg=\"{}\" stopPipelineMs={}", label, static_cast<int>(snapshot.code), snapshot.msg,
              snapshot.stopPipelineMs);
     if (!snapshot.edges.empty()) {
         const EdgeSnapshot& edge = snapshot.edges.front();
@@ -153,8 +139,8 @@ int main() {
         const PipelineSnapshot first = pipeline->GetSnapshot();
         LogRun("run 1", first);
 
-        if (first.reason != StopReason::kFailed || first.executionSucceeded) {
-            LOG_ERROR("run 1 should report reason=failed and executionSucceeded=false");
+        if (first.code != ErrorCode::FAILURE || first.msg.find("Worker") == std::string::npos) {
+            LOG_ERROR("run 1 should report code=FAILURE with the failing module named in msg");
             exitCode = 1;
         }
         if (first.edges.empty() || first.edges.front().maxSize == 0) {
@@ -180,13 +166,12 @@ int main() {
         LOG_INFO("--- run 2: same pipeline, no failure ---");
         example::StartOrThrow(*pipeline);
 
-        // Start() reset the stop report: while this run is going, the snapshot
-        // must not describe how the previous one ended.
+        // Start() reset the per-run execution result and stop timing: while this
+        // run is going, the snapshot must not describe how the previous one ended.
         const PipelineSnapshot running = pipeline->GetSnapshot();
         LogRun("run 2 (running)", running);
-        if (running.reason != StopReason::kNone || running.drainComplete || running.executionSucceeded ||
-            running.stopPipelineMs != 0) {
-            LOG_ERROR("Start() did not reset the previous stop report");
+        if (running.code != ErrorCode::SUCCESS || !running.msg.empty() || running.stopPipelineMs != 0) {
+            LOG_ERROR("Start() did not reset the previous execution result or stop timing");
             exitCode = 1;
         }
 
@@ -195,8 +180,8 @@ int main() {
         const PipelineSnapshot second = pipeline->GetSnapshot();
         LogRun("run 2", second);
 
-        if (second.reason != StopReason::kNormal || !second.executionSucceeded || !second.drainComplete) {
-            LOG_ERROR("run 2 should be clean: reason=normal, executionSucceeded=true, drainComplete=true");
+        if (second.code != ErrorCode::SUCCESS || !second.msg.empty()) {
+            LOG_ERROR("run 2 should be clean: code=SUCCESS and msg empty");
             exitCode = 1;
         }
         if (second.edges.front().pushedTotal <= pushedAfterFirst) {

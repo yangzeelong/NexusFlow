@@ -1,8 +1,8 @@
-// The strict lifecycle certifies a run before Start() touches any queue or
-// worker: one thread per module, a linear graph with one output per stage, and
-// QueueFullPolicy::kBlock. Anything else is refused with
-// FAILED_STRICT_MODE_UNSUPPORTED, so a strict pipeline can never be started in
-// a configuration whose Stop() would silently lose work.
+// The strict lifecycle preflight checks the topology and queue policy before
+// Start() touches any queue or worker: one thread per module, a linear graph
+// with one output per stage, and QueueFullPolicy::kBlock. Anything else is
+// refused with FAILED_STRICT_MODE_UNSUPPORTED. Stop() itself is the same single
+// immediate stop operation regardless of strict mode.
 //
 // Run:   nexusflow_strict_lifecycle
 

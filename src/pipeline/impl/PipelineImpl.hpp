@@ -10,6 +10,7 @@
 #include <nexusflow/PipelineContext.hpp>
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -42,122 +43,61 @@ public:
     int messageQueueCapacity = 0;
     std::vector<std::string> queueNames;
 
-    // Set once Stop()/Cancel() starts. The teardown hands work downstream first,
-    // so a source still inside a Process() call can run into a closed edge; that
-    // is expected loss during shutdown and the dispatcher reports it through this
-    // flag instead of warning again.
-    std::atomic<bool> drainInProgress{false};
-
-    /// Internal lifecycle of one run. Not exposed as public API: it records which
-    /// phase a stop reached, so the stop report can tell a completed drain from a
-    /// cancel or a failed stop. Stored as int in an atomic, like the context enums.
-    enum class LifecycleState {
-        kStopped = 0, ///< no run in progress
-        kRunning,     ///< Start() completed; external injection is open
-        kQuiescing,   ///< Stop() closed the entry, waiting for in-flight commits
-        kDraining,    ///< producers joined, downstream still consuming
-        kCancelling   ///< Cancel(): queues closed, no drain
-    };
-    std::atomic<int> lifecycle{static_cast<int>(LifecycleState::kStopped)};
-
-    void SetLifecycle(LifecycleState state) {
-        lifecycle.store(static_cast<int>(state), std::memory_order_relaxed);
-    }
-
-    LifecycleState GetLifecycle() const {
-        return static_cast<LifecycleState>(lifecycle.load(std::memory_order_relaxed));
-    }
-
-    // --- Per-run stop report ------------------------------------------------
-    // The report describes THIS run: Start() records a baseline of the lifetime
-    // counters and resets the verdict, Stop()/Cancel() publish the result from the
-    // delta. A previous run's failure therefore cannot make a clean restart look
-    // failed, and the cumulative counters stay monotonic.
-    struct StopReport {
-        bool drainComplete = false;
-        bool executionSucceeded = false;
-        StopReason reason = StopReason::kNone;
-        std::string errorModule;
-        ErrorCode errorCode = ErrorCode::SUCCESS;
-    };
-
-    /// One module's lifetime counters at Start(), the baseline for this run.
-    struct ModuleBaseline {
-        std::string name;
-        std::uint64_t failedTotal = 0;
-        std::uint64_t droppedTotal = 0;
-    };
-
-    void CaptureRunBaseline();
-    /// Fills the report from the current counters against the baseline. `normalStop`
-    /// is false for Cancel(), which by definition does not drain.
-    void PublishStopReport(bool normalStop);
-    StopReport GetStopReport() const;
-
-    mutable std::mutex stopReportMutex;
-    StopReport stopReport;
-    std::vector<ModuleBaseline> runBaseline;
-    /// Sum of every edge's discardedTotal at Start().
-    std::uint64_t runBaselineDiscarded = 0;
-
-    // Wall time of the most recent Stop()/Cancel() in milliseconds, published by
-    // Pipeline::Stop()/Cancel() and cleared by Pipeline::Start() (see
+    // Wall time of the most recent Stop() in milliseconds, published by
+    // Pipeline::Stop() and cleared by Pipeline::Start() (see
     // PipelineSnapshot::stopPipelineMs).
     std::atomic<std::uint64_t> lastStopPipelineMs{0};
 
     // Actors in graph order (producers before consumers). Pipeline::Init and
-    // Pipeline::Start walk this forward, DeInit walks it backward.
+    // Pipeline::Start walk this forward, DeInit walks topological reverse.
     std::vector<std::shared_ptr<ActorNode>> actorOrderedNodes;
 
     // Lifecycle bookkeeping so Pipeline can be defensive instead of relying on
     // the caller to hit Init/Start/Stop/DeInit in exactly the right order.
-    bool graphReady = false;
     bool initialized = false;
     // Atomic because Push()/TryPush() may be called from a producer thread while
-    // the control thread is in Stop()/Cancel(); push only needs a stale-is-fine
-    // read of "is the pipeline running".
-    std::atomic<bool> started{false};
+    // the control thread is in Start()/Stop().
+    std::atomic<bool> running{false};
 
-    // Serialises the public control plane (Start/Stop/Cancel/DeInit). Without it
-    // two callers could each observe "started" and both join the same worker
-    // thread, or Cancel could overwrite the stop mode of a Stop whose OnStop is
-    // already running. Recursive because DeInit() and ~Pipeline() request a stop
-    // from inside a call path that may already hold it.
-    std::recursive_mutex controlMutex;
+    // Serialises the public control plane (Start/Stop/DeInit). The lock covers
+    // the complete state check, state change and resource operation of one
+    // lifecycle action. It is never recursive: public methods call internal
+    // helpers that assume the caller already holds this lock.
+    std::mutex controlMutex;
 
-    // External-injection admission gate, serving ONLY Pipeline::Push()/TryPush().
+    // External-injection gate, serving ONLY Pipeline::Push()/TryPush().
     // Internal module sends go through the Dispatcher and never touch this gate.
-    // entryOpen is true only while a run accepts injection; inFlight counts commits
-    // that passed the gate and are still sending. Registration and the open check
-    // share one critical section so Stop cannot close the entry between them; the
-    // possibly-blocking send runs outside the mutex (see PushToSource).
-    std::mutex admissionMutex;
-    std::condition_variable admissionCv;
-    bool entryOpen = false;
-    std::size_t inFlight = 0;
+    // acceptingPushes is true only while a run accepts injection; pushesInProgress
+    // counts calls that passed the gate and have not left it yet. Registration
+    // and the open check share one critical section so Stop cannot close the
+    // entry between them; the possibly-blocking send runs outside this mutex.
+    std::mutex pushMutex;
+    std::condition_variable pushCv;
+    bool acceptingPushes = false;
+    std::size_t pushesInProgress = 0;
 
-    /// Opens the entry once a run is up (Pipeline::Start).
-    void OpenEntry() {
-        std::lock_guard<std::mutex> lock(admissionMutex);
-        entryOpen = true;
+    /// Opens the external Push entry (Pipeline::Start).
+    void EnablePush() {
+        std::lock_guard<std::mutex> lock(pushMutex);
+        acceptingPushes = true;
     }
-    /// Closes the entry (Cancel: before shutting queues down to wake blocked sends).
-    void CloseEntry() {
-        std::lock_guard<std::mutex> lock(admissionMutex);
-        entryOpen = false;
+    /// Closes the external Push entry (Pipeline::Stop): new calls are rejected.
+    void DisablePush() {
+        std::lock_guard<std::mutex> lock(pushMutex);
+        acceptingPushes = false;
     }
-    /// Closes the entry and waits for registered commits to finish, under one lock.
-    /// Normal Stop uses this while downstream keeps consuming and outputs stay open.
-    void CloseEntryAndWait() {
-        std::unique_lock<std::mutex> lock(admissionMutex);
-        entryOpen = false;
-        admissionCv.wait(lock, [this] { return inFlight == 0; });
+    /// Waits until every registered Push call has left the gate.
+    void WaitForPushes() {
+        std::unique_lock<std::mutex> lock(pushMutex);
+        pushCv.wait(lock, [this] { return pushesInProgress == 0; });
     }
-    /// Waits for registered commits to finish (Cancel: after queues are shut down).
-    void WaitForInFlight() {
-        std::unique_lock<std::mutex> lock(admissionMutex);
-        admissionCv.wait(lock, [this] { return inFlight == 0; });
-    }
+
+    /// Builds a valid "sources first, sinks last" topological actor order.
+    void BuildTopologicalOrder(std::vector<std::string>& order) const;
+
+    /// Implements Pipeline::Stop(); the caller holds controlMutex and has
+    /// verified running == true. Only Pipeline::Stop() calls this.
+    ErrorCode StopInternal();
 
     ErrorCode Init();
 

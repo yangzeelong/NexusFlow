@@ -1,8 +1,11 @@
 # 12 - Strict lifecycle
 
-`PipelineContext::EnableStrictLifecycle()` turns `Start()` into a certification
-step: the run is either one the lossless drain contract covers, or it is refused
-before any queue or worker is touched.
+`PipelineContext::EnableStrictLifecycle()` turns `Start()` into a topology and
+queue-policy preflight step: the run is either in the certified set (linear
+graph, one thread per module, `QueueFullPolicy::kBlock`) or it is refused before
+any queue or worker is touched. It does not change `Stop()` semantics: the
+single `Stop()` remains synchronous and immediate, and discards the edge
+backlog.
 
 | Run | Topology / policy | `Start()` |
 | --- | --- | --- |
@@ -11,8 +14,6 @@ before any queue or worker is touched.
 | 3 | Linear, `QueueFullPolicy::kDropCurrent` | `FAILED_STRICT_MODE_UNSUPPORTED` |
 
 Strict mode also refuses a shared thread pool and a join (multi-input) module.
-The certified set is deliberately small because only that set has a checked
-"close entry, drain every stage, then close outputs" stop.
 
 ## Run
 

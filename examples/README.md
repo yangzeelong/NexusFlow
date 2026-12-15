@@ -10,16 +10,16 @@ with `-DWITH_EXAMPLES=ON` (the default) and land under
 | 1 | [`1-basic-graph`](1-basic-graph/) | The same diamond graph built in code (`PipelineBuilder`) and from YAML |
 | 2 | [`2-vision-linear`](2-vision-linear/) | A linear vision pipeline declared in YAML |
 | 3 | [`3-vision-join`](3-vision-join/) | A fan-out/fan-in graph with a join (`syncInputs`) |
-| 4 | [`4-lifecycle-hooks`](4-lifecycle-hooks/) | `OnStop`, `OnError`, `OnDropped`, and the queue-full policy |
+| 4 | [`4-lifecycle-hooks`](4-lifecycle-hooks/) | `OnError`, `OnDropped`, queue-full policies and immediate `Stop()` |
 | 5 | [`5-passive-source-and-metrics`](5-passive-source-and-metrics/) | `Pipeline::Push()`, custom metrics, per-hop timings, snapshots |
 | 6 | [`6-thread-pool`](6-thread-pool/) | One thread per module vs. a shared thread pool |
 | 7 | [`7-business-timestamp`](7-business-timestamp/) | A timestamp kept in a custom payload and read downstream |
 | 8 | [`8-resource-payload`](8-resource-payload/) | A move-only payload that owns a buffer, and `CloneAble<T>` making `Clone()` produce an independent one |
 | 9 | [`9-device-memory-payload`](9-device-memory-payload/) | A payload whose `shared_ptr` points at device memory: payload copies share it, `CloneAble<T>` performs the device copy |
 | 10 | [`10-payload-lifetime`](10-payload-lifetime/) | A payload crossing real pipeline edges: fan-out sharing, branch `Clone()`, and one release |
-| 11 | [`11-restart-semantics`](11-restart-semantics/) | `Start -> Stop -> Start`: per-run stop report, cumulative totals, `ResetMetrics()` water marks |
-| 12 | [`12-strict-lifecycle`](12-strict-lifecycle/) | Strict mode certifies a linear `kBlock` run and refuses fan-out / dropping policies |
-| 13 | [`13-stop-token`](13-stop-token/) | `StopRequested` / `InputStopRequested` / `CancelRequested` in a long-running module |
+| 11 | [`11-restart-semantics`](11-restart-semantics/) | `Start -> Stop -> Start`: per-run execution result, cumulative totals, `ResetMetrics()` water marks |
+| 12 | [`12-strict-lifecycle`](12-strict-lifecycle/) | Strict preflight certifies a linear `kBlock` run and refuses fan-out / dropping policies |
+| 13 | [`13-stop-waits-for-process`](13-stop-waits-for-process/) | Synchronous `Stop()` waits for an entered `Process()` and discards the backlog |
 | 14 | [`14-try-push`](14-try-push/) | `TryPush` returns `kQueueFull`; `Push` blocks, and the boundary diagnostics |
 | 15 | [`15-observability`](15-observability/) | Per-pipeline `SetSink` and `Profiler()` with p95/p99 |
 | 16 | [`16-error-paths`](16-error-paths/) | `Init()` rollback, `Start()` refusal, missing/cyclic YAML |
@@ -45,9 +45,8 @@ cmake --build build --parallel 16
 ./build/examples/2-vision-linear/nexusflow_vision_linear examples/2-vision-linear/config.yaml
 ./build/examples/3-vision-join/nexusflow_vision_join examples/3-vision-join/config.yaml
 
-# 4: Stop (OnStop(kNormal)), Cancel (OnStop(kCancelled)), or a queue-full policy
+# 4: lifecycle hooks (OnError/OnDropped) and queue-full policy
 ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks
-./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks --cancel
 ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks --queue-full block
 ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks --queue-full drop
 ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks --queue-full drop-oldest
@@ -61,7 +60,7 @@ cmake --build build --parallel 16
 ./build/examples/10-payload-lifetime/nexusflow_payload_lifetime
 ./build/examples/11-restart-semantics/nexusflow_restart_semantics
 ./build/examples/12-strict-lifecycle/nexusflow_strict_lifecycle
-./build/examples/13-stop-token/nexusflow_stop_token
+./build/examples/13-stop-waits-for-process/nexusflow_stop_waits_for_process
 ./build/examples/14-try-push/nexusflow_try_push
 ./build/examples/15-observability/nexusflow_observability
 ./build/examples/16-error-paths/nexusflow_error_paths

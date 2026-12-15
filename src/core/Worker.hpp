@@ -79,24 +79,6 @@ public:
     // void RemoveQueue(const std::string& name) { m_inputQueueMap.erase(name); }
     // void ClearQueues() { m_inputQueueMap.clear(); }
 
-    /**
-     * @brief Waits until every input queue of this worker runs empty.
-     * @details Pipeline::Stop() stops stages producers-first, so every stage that
-     * feeds this one has already been joined (and has shut down the edges it
-     * feeds) before this is asked. A closed queue receives nothing more, so the
-     * only thing between this call and an empty queue is this worker's own
-     * consumer loop, which Stop() has not stopped yet. A source worker has no
-     * inputs and returns immediately.
-     *
-     * There is no deadline on purpose: a deadline would decide when to give up
-     * and leave backlog behind that a later Start() never delivers.
-     */
-    void WaitForInputsDrained() {
-        for (auto& item : m_inputQueueMap) {
-            item.second->waitUntilEmpty();
-        }
-    }
-
     void WorkLoop();
 
     /**
@@ -133,6 +115,11 @@ public:
     /// rollback), where nothing else would publish the exit.
     void MarkExited();
 
+    /// Blocks until the current run's worker loop has published its exit.
+    /// ModuleActor uses this in ThreadPool mode instead of joining a thread it
+    /// does not own.
+    void WaitUntilExited();
+
     /// A passive source has no pool-side producer: Pipeline::Push() writes its
     /// output edges from the caller's thread, so those edges must keep blocking.
     void SetExternalProducer(bool external) { m_externalProducer = external; }
@@ -142,8 +129,7 @@ public:
     bool IsSource() const { return m_inputQueueMap.empty(); }
 
     /// True when every input edge is closed, so nothing can arrive again.
-    /// A stage uses this to tell "temporarily empty" from "finished": during a
-    /// drain the second one means it has consumed everything it was given.
+    /// A stage uses this to tell "temporarily empty" from "finished".
     bool AllInputsShutdown() const {
         if (m_inputQueueMap.empty()) {
             return false;
@@ -156,16 +142,29 @@ public:
         return true;
     }
 
-    /**
-     * @brief Tells a join worker that the pipeline is closing.
-     * @details RunJoin() waits for one message id to show up on every input.
-     * When the upstream stages are already gone, that wait can only time out, so
-     * the drain asks the worker to flush what it has instead of waiting.
-     */
-    void RequestDrain() { m_drainRequested.store(true); }
+    /// True when every output edge this worker writes to is closed.
+    bool AllOutputsShutdown() const {
+        if (m_outputQueues.empty()) {
+            return false;
+        }
+        for (const auto& queue : m_outputQueues) {
+            if (queue && !queue->isShutdown()) {
+                return false;
+            }
+        }
+        return true;
+    }
 
-    /// Re-arms normal join behaviour when the pipeline is started again.
-    void ClearDrain() { m_drainRequested.store(false); }
+    /// The single exit condition: a stop request or all responsible queues closed.
+    bool StopObserved() const {
+        if (m_stopFlag.load(std::memory_order_acquire)) {
+            return true;
+        }
+        if (m_inputQueueMap.empty()) {
+            return AllOutputsShutdown();
+        }
+        return AllInputsShutdown();
+    }
 
     /// Whether the worker loop of the current run has not returned yet.
     bool IsRunning() const;
@@ -280,7 +279,6 @@ public:
         AddFailed();
     }
 
-    /** @brief Signals the loop to return without joining (used by the drain). */
     /**
      * @brief Tells the worker loop to return, and clears a previous request.
      * @details A stop is about one run of the pipeline; the same worker is
@@ -289,7 +287,6 @@ public:
      * restart possible at all.
      */
     void PrepareForStart() {
-        m_stopMode.store(static_cast<int>(StopMode::kPlain), std::memory_order_relaxed);
         m_stopFlag.store(false);
         {
             std::lock_guard<std::mutex> lock(m_loopMutex);
@@ -297,31 +294,6 @@ public:
         }
     }
 
-    /// Why the loop is being asked to return; decides the one final callback.
-    enum class StopMode {
-        kPlain = 0, ///< No final callback (teardown, failed start).
-        kDrain,     ///< Normal Stop: run OnStop(kNormal) before the loop returns.
-        kCancel     ///< Cancel: run OnStop(kCancelled) before the loop returns.
-    };
-
-    void RequestStop() { m_stopFlag.store(true); }
-
-    /// Normal Stop. The mode is published before the flag so the loop never
-    /// sees "stop requested" without knowing which callback to run.
-    void RequestStopWithDrain() {
-        m_stopMode.store(static_cast<int>(StopMode::kDrain), std::memory_order_relaxed);
-        m_stopFlag.store(true);
-    }
-
-    /// Cancel. See RequestStopWithDrain() for the ordering.
-    void RequestStopWithCancel() {
-        m_stopMode.store(static_cast<int>(StopMode::kCancel), std::memory_order_relaxed);
-        m_stopFlag.store(true);
-    }
-
-
-    /** @brief Whether a stop has already been requested for this worker. */
-    bool IsStopRequested() const { return m_stopFlag.load(); }
 
 private:
     /**
@@ -338,9 +310,16 @@ private:
 
     void RunJoin();
 
-    /// Runs the one stop callback selected by m_stopMode, if any. Called on the
-    /// worker thread after the loop has returned and before the outputs close.
-    void RunFinalCallback();
+    /// Drops a just-pulled message if stop was observed before Process entry.
+    /// Re-checks StopObserved() only; adds no lock/state and is used internally
+    /// by WorkLoop and StepOnce rather than exposed as a test seam.
+    bool DropPulledMessageIfStopping();
+
+    /// Publishes the loop exit exactly once and wakes any waiters.
+    void PublishExit();
+
+    /// Records the first module execution failure of this run on the context.
+    void RecordExecutionError(const std::string& message);
 
     /**
      * @brief Waits for one message from any input edge, round-robin.
@@ -373,10 +352,6 @@ private:
     std::size_t m_pullCursor = 0;
 
     std::atomic<bool> m_stopFlag{false};
-    /// StopMode as an int: written before m_stopFlag, read after the loop ends.
-    std::atomic<int> m_stopMode{static_cast<int>(StopMode::kPlain)};
-    /// Join only: set by the shutdown drain, see RequestDrain().
-    std::atomic<bool> m_drainRequested{false};
 
     /*
      * Counters. Each is a std::atomic updated with a relaxed fetch_add. The loop
@@ -433,8 +408,10 @@ private:
     void PublishCounters() const { std::atomic_thread_fence(std::memory_order_release); }
 
     // Guards m_loopExited: IsRunning() reads it from another thread while the
-    // loop thread writes it at the end of a run.
+    // loop thread writes it at the end of a run. m_loopCv wakes waiters
+    // synchronously without polling.
     mutable std::mutex m_loopMutex;
+    mutable std::condition_variable m_loopCv;
     /// True when no worker loop of the current run is executing: it starts out
     /// true, and ModuleActor clears it via PrepareForStart() before it spawns
     /// the loop.

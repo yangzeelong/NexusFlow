@@ -10,7 +10,7 @@
 // independent buffer with Message::Clone(), which goes through
 // CloneAble<FrameBuffer>; Inspector proves the write stayed in that clone.
 // AnnotatedSink keeps the last messages alive past Process() and releases them
-// in OnStop(), showing that a payload lives as long as any Message alias does
+// until the application releases it, showing that a payload lives as long as any Message alias does
 // and is released exactly once.
 //
 // Run:   nexusflow_payload_lifetime
@@ -189,7 +189,12 @@ class AnnotatedSinkModule : public Module {
 public:
     explicit AnnotatedSinkModule(const std::string& name) : Module(name) {}
 
-    bool HasStopWork() const override { return true; }
+    /// Releases the messages the module retained itself. Stop() does not call a
+    /// module callback, so the owner decides when its held payloads go away.
+    void ReleaseHeld() {
+        LOG_INFO("[{}] releasing {} held message(s)", GetModuleName(), m_held.size());
+        m_held.clear();
+    }
 
 protected:
     void Process(Message& inputMessage) override {
@@ -208,12 +213,6 @@ protected:
         LOG_INFO("[{}] holding {} message(s)", GetModuleName(), m_held.size());
     }
 
-    void OnStop(ModuleStopKind kind) override {
-        LOG_INFO("[{}] OnStop({}): releasing {} held message(s)", GetModuleName(),
-                 kind == ModuleStopKind::kNormal ? "kNormal" : "kCancelled", m_held.size());
-        m_held.clear();
-    }
-
 private:
     std::vector<Message> m_held;
 };
@@ -226,11 +225,12 @@ int main() {
     int exitCode = 0;
     try {
         {
+            auto sink = std::make_shared<AnnotatedSinkModule>("AnnotatedSink");
             auto pipeline = PipelineBuilder()
                                 .AddModule(std::make_shared<FrameSourceModule>("Source", 6))
                                 .AddModule(std::make_shared<AnnotatorModule>("Annotator"))
                                 .AddModule(std::make_shared<InspectorModule>("Inspector"))
-                                .AddModule(std::make_shared<AnnotatedSinkModule>("AnnotatedSink"))
+                                .AddModule(sink)
                                 .Connect("Source", "Annotator")
                                 .Connect("Annotator", "AnnotatedSink")
                                 .Connect("Source", "Inspector")
@@ -243,9 +243,14 @@ int main() {
             example::InitOrThrow(*pipeline);
             example::StartOrThrow(*pipeline);
             example::RunFor(1);
-            example::StopAndDeInit(*pipeline);
-
+            if (pipeline->Stop() != ErrorCode::SUCCESS) {
+                throw std::runtime_error("Stop() failed");
+            }
             LOG_INFO("Snapshot: {}", pipeline->GetSnapshot().ToString());
+            sink->ReleaseHeld();
+            if (pipeline->DeInit() != ErrorCode::SUCCESS) {
+                throw std::runtime_error("DeInit() failed");
+            }
         }
 
         LOG_INFO("pipeline destroyed; allocated={} released={} clones={}", g_allocated.load(),

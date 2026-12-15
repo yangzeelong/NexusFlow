@@ -24,16 +24,6 @@ public:
 
     void AddOutputQueue(const std::string& name, ViewPtr<MessageQueue> queue) { m_dispatcher->AddSubscriber(name, queue); }
 
-    /**
-     * @brief Points the dispatcher at the pipeline's shutdown flag, see
-     *        Dispatcher::SetShuttingDown().
-     */
-    void SetShutdownFlag(std::atomic<bool>* flag) {
-        if (m_dispatcher) {
-            m_dispatcher->SetShuttingDown(flag);
-        }
-    }
-
     std::shared_ptr<Module>& GetModule() { return m_module; };
 
     std::string GetModuleName() const { return m_module->GetModuleName(); }
@@ -69,7 +59,10 @@ public:
     ErrorCode ValidateStart(bool pooled) const;
 
     /**
-     * @brief Requests the stop and joins the worker.
+     * @brief Requests the stop of the worker and synchronously waits for the
+     *        worker loop to exit. In independent-thread mode this joins the
+     *        actor's own thread; in ThreadPool mode it waits for the worker's
+     *        exit state without joining a thread it does not own.
      */
     ErrorCode Stop();
 
@@ -83,43 +76,11 @@ public:
     void AttachThreadPool(core::ThreadPool* pool) { m_pool = pool; }
 
     /**
-     * @brief Tells the worker loop to return, without joining it yet.
-     */
-    void RequestStop() {
-        if (m_worker) {
-            m_worker->RequestStop();
-        }
-    }
-
-    /// Normal Stop: the worker runs OnStop(kNormal) before its loop returns.
-    void RequestStopWithDrain() {
-        if (m_worker) {
-            m_worker->RequestStopWithDrain();
-        }
-    }
-
-    /// Cancel: the worker runs OnStop(kCancelled) before its loop returns.
-    void RequestStopWithCancel() {
-        if (m_worker) {
-            m_worker->RequestStopWithCancel();
-        }
-    }
-
-    /**
      * @brief Closes the edges this module feeds, see Dispatcher::ShutdownOutputs().
      */
     void ShutdownOutputs() {
         if (m_dispatcher) {
             m_dispatcher->ShutdownOutputs();
-        }
-    }
-
-    /**
-     * @brief Undoes RequestStop(), so the actor can be started again.
-     */
-    void ClearStop() {
-        if (m_worker) {
-            m_worker->PrepareForStart();
         }
     }
 
@@ -135,53 +96,11 @@ public:
      */
     bool IsWorkerRunning() const { return m_worker && m_worker->IsRunning(); }
 
-    /**
-     * @brief Whether this actor's worker drives the loop of a source module.
-     * @details A source has no input queue and only produces work, so the stop
-     * path has to join it before it drains anything downstream.
-     */
+    /// Whether this actor's worker drives the loop of a source module.
     bool IsSource() const { return m_worker && m_worker->IsSource(); }
 
     /**
-     * @brief Lets the worker know that the pipeline is stopping, so it can give
-     *        up on inputs it would otherwise keep waiting for.
-     */
-    void RequestDrain() {
-        if (m_worker) {
-            m_worker->RequestDrain();
-        }
-    }
-
-    /**
-     * @brief Undoes RequestDrain(), so service can resume.
-     */
-    void ClearDrain() {
-        if (m_worker) {
-            m_worker->ClearDrain();
-        }
-    }
-
-    /**
-     * @brief Waits until every input queue of this module is empty.
-     * @details Used by Pipeline::Stop() for the graceful drain: once the
-     * producers upstream have stopped, an empty input queue means this module
-     * has taken everything it was going to take. Returns immediately for a
-     * module without inputs (a source has nothing to drain).
-     *
-     * There is no deadline on purpose: the producers are already joined, so the
-     * only thing between this call and an empty queue is this module's own
-     * consumer loop, which Stop() has not stopped yet.
-     */
-    void WaitForInputsDrained() {
-        if (m_worker) {
-            m_worker->WaitForInputsDrained();
-        }
-    }
-
-    /**
      * @brief Returns the edges this module writes to.
-     * @details Pipeline::Stop() closes them once the module has been joined, so
-     * a downstream stage can tell that nothing more is coming.
      */
     std::vector<ViewPtr<MessageQueue>> GetOutputQueues() const {
         if (!m_dispatcher) {
@@ -190,27 +109,13 @@ public:
         return m_dispatcher->GetOutputQueues();
     }
 
-    /// Milliseconds the most recent stop spent waiting for this module's inputs to
-    /// empty. Written by the thread that ran Stop()/Cancel() and read by whatever
-    /// thread takes a snapshot, so both ends use a relaxed atomic.
-    std::uint64_t LastDrainInputsMs() const { return m_lastDrainInputsMs.load(std::memory_order_relaxed); }
-
     /// Milliseconds the most recent stop spent waiting for this module's worker
     /// loop to return once it had been asked to.
     std::uint64_t LastExitLoopMs() const { return m_lastExitLoopMs.load(std::memory_order_relaxed); }
 
-    /// @brief Publishes how long this module's part of the stop took.
-    /// @details Called by Pipeline::Stop()/Cancel() after handing out the weights:
-    /// the drain wait is zero for a source and for Cancel().
-    void RecordStopTiming(std::uint64_t drainInputsMs, std::uint64_t exitLoopMs) {
-        m_lastDrainInputsMs.store(drainInputsMs, std::memory_order_relaxed);
-        m_lastExitLoopMs.store(exitLoopMs, std::memory_order_relaxed);
-    }
-
     /// @brief Forgets the previous stop's timing, so a snapshot taken during the
     /// next run does not report how the previous one ended.
     void ResetStopTiming() {
-        m_lastDrainInputsMs.store(0, std::memory_order_relaxed);
         m_lastExitLoopMs.store(0, std::memory_order_relaxed);
     }
 
@@ -229,7 +134,9 @@ private:
     /// True between Start() and Stop() while the worker runs on that pool.
     bool m_poolStarted = false;
 
-    std::atomic<std::uint64_t> m_lastDrainInputsMs{0};
+    /// True when Module::DeInit completed since the last successful Init.
+    bool m_deinitialized = false;
+
     std::atomic<std::uint64_t> m_lastExitLoopMs{0};
 };
 } // namespace nexusflow

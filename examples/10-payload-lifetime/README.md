@@ -14,9 +14,9 @@ Source --+--> Annotator --> AnnotatedSink   (clones before writing)
 - `Annotator` calls `Message::Clone()` before writing. `CloneAble<FrameBuffer>`
   allocates a second buffer, so the write stays in that branch.
 - `Inspector` reads the source's buffer and verifies byte 0 is still untouched.
-- `AnnotatedSink` keeps the last two `Message`s alive after `Process()` and
-  releases them in `OnStop()`, showing that a payload lives while any alias
-  exists.
+- `AnnotatedSink` keeps the last two `Message`s alive after `Process()` until
+  the application calls `ReleaseHeld()` after `Stop()`, showing that a payload
+  lives while any alias exists and that Stop() calls no module stop callback.
 
 ## Run
 

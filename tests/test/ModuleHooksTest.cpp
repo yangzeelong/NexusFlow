@@ -29,37 +29,28 @@ namespace {
 using namespace nexusflow;
 
 /// Configurable source used by every hook test: the knobs are set before
-/// Start(), the counters are read after Stop()/Cancel().
+/// Start(), the counters are read after Stop().
 class HookSource : public Module {
 public:
     explicit HookSource(const std::string& name) : Module(name) {}
 
-    enum class DrainAction { kNone, kThrow, kSecondSend };
-
     // Knobs.
     int emitInProcess = 0;
-    int tailValue = 99;
-    bool emitInDrain = true;
-    DrainAction drainAction = DrainAction::kNone;
     bool throwInProcess = false;
     bool sendFromError = false;
     bool sendFromDropped = false;
     bool throwFromDropped = false;
-    bool stopWork = true;
     bool dropEvents = false;
 
     // Observations.
     std::atomic<int> processCalls{0};
-    std::atomic<int> drainCalls{0};
-    std::atomic<int> cancelCalls{0};
     std::atomic<int> errorCalls{0};
     std::atomic<int> droppedCalls{0};
+    std::atomic<int> queueFullCalls{0};
+    std::atomic<int> evictedCalls{0};
+    std::atomic<int> queueClosedCalls{0};
     std::atomic<std::uint64_t> droppedCount{0};
     std::atomic<std::uint64_t> evictedCount{0};
-    // Concurrency knobs for the Cancel-vs-OnStop race: the normal callback
-    // announces that it is inside, then blocks until the test releases it.
-    std::atomic<bool> drainEntered{false};
-    std::atomic<bool> releaseDrain{true};
 
     std::atomic<bool> sendFromErrorRejected{false};
     std::string lastErrorMessage;
@@ -78,33 +69,6 @@ protected:
         }
     }
 
-    void OnStop(ModuleStopKind kind) override {
-        if (kind == ModuleStopKind::kCancelled) {
-            cancelCalls.fetch_add(1);
-            return;
-        }
-        drainCalls.fetch_add(1);
-        drainEntered.store(true);
-        while (!releaseDrain.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        if (drainAction == DrainAction::kThrow) {
-            throw std::runtime_error("drain boom");
-        }
-        if (drainAction == DrainAction::kSecondSend) {
-            Broadcast(MakeMessage(1));
-            try {
-                Broadcast(MakeMessage(2));
-            } catch (const std::exception&) {
-                // A module may swallow the contract error; the invocation still fails.
-            }
-            return;
-        }
-        if (emitInDrain) {
-            Broadcast(MakeMessage(tailValue));
-        }
-    }
-
     void OnError(const ModuleError& error) override {
         errorCalls.fetch_add(1);
         lastErrorMessage = error.message;
@@ -120,8 +84,13 @@ protected:
     void OnDropped(const DropInfo& info) override {
         droppedCalls.fetch_add(1);
         droppedCount.fetch_add(info.count);
-        if (info.reason == DropReason::kEvicted) {
+        if (info.reason == DropReason::kQueueFull) {
+            queueFullCalls.fetch_add(1);
+        } else if (info.reason == DropReason::kEvicted) {
+            evictedCalls.fetch_add(1);
             evictedCount.fetch_add(info.count);
+        } else if (info.reason == DropReason::kQueueClosed) {
+            queueClosedCalls.fetch_add(1);
         }
         lastDropTo = info.to;
         lastDropReason = info.reason;
@@ -137,62 +106,27 @@ protected:
         }
     }
 
-    bool HasStopWork() const override { return stopWork; }
     bool HasDropEvents() const override { return dropEvents; }
 
 private:
     int m_emitted = 0;
 };
 
-/// Forwards each int payload unchanged, so a stage can sit between source and sink.
-class HookRelay : public Module {
-public:
-    explicit HookRelay(const std::string& name) : Module(name) {}
-    std::atomic<int> forwarded{0};
-    std::atomic<int> drainCalls{0};
-    int tailValue = 42;
-
-protected:
-    void Process(Message& inputMessage) override {
-        const int* value = inputMessage.BorrowPtr<int>();
-        if (value != nullptr) {
-            forwarded.fetch_add(1);
-            Broadcast(MakeMessage(*value));
-        }
-    }
-
-    void OnStop(ModuleStopKind kind) override {
-        if (kind != ModuleStopKind::kNormal) {
-            return;
-        }
-        drainCalls.fetch_add(1);
-        Broadcast(MakeMessage(tailValue));
-    }
-
-    bool HasStopWork() const override { return true; }
-};
-
-// Uses a named output in both invocation contexts. The event is inspected only
-// after joining the actor, so the strings need no separate locking.
+// Uses a named output in Process(). The event is inspected only after joining
+// the actor, so the strings need no separate locking.
 class NamedDropSource : public Module {
 public:
-    NamedDropSource(bool tail) : Module("named-source"), m_tail(tail) {}
+    NamedDropSource() : Module("named-source") {}
     std::atomic<int> notices{0};
     DropInfo lastDrop;
 
 protected:
     void Process(Message&) override {
-        if (!m_tail && !m_sent) {
+        if (!m_sent) {
             m_sent = true;
             SendTo("named-source -> sink", MakeMessage(2));
         }
     }
-    void OnStop(ModuleStopKind kind) override {
-        if (m_tail && kind == ModuleStopKind::kNormal) {
-            SendTo("named-source -> sink", MakeMessage(2));
-        }
-    }
-    bool HasStopWork() const override { return m_tail; }
     bool HasDropEvents() const override { return true; }
     void OnDropped(const DropInfo& info) override {
         lastDrop = info;
@@ -200,7 +134,6 @@ protected:
     }
 
 private:
-    bool m_tail;
     bool m_sent = false;
 };
 
@@ -250,119 +183,6 @@ protected:
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-};
-
-/// Collects batch payloads, so a test can compare the exact membership.
-class BatchCollector : public Module {
-public:
-    explicit BatchCollector(const std::string& name) : Module(name) {}
-
-    std::size_t BatchCount() const {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return m_batches.size();
-    }
-
-    std::vector<std::vector<int>> Batches() const {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return m_batches;
-    }
-
-protected:
-    void Process(Message& inputMessage) override {
-        const std::vector<int>* values = inputMessage.BorrowPtr<std::vector<int>>();
-        if (values == nullptr) {
-            return;
-        }
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_batches.push_back(*values);
-    }
-
-private:
-    mutable std::mutex m_mutex;
-    std::vector<std::vector<int>> m_batches;
-};
-
-/// Bounded business batching on top of the single-message contract: one input
-/// per Process, one FrameBatch message per full buffer, and one tail batch from
-/// OnStop(kNormal). This is the shape D1.5 exists to certify.
-class BatchAssembler : public Module {
-public:
-    BatchAssembler(const std::string& name, int batchSize) : Module(name), m_batchSize(batchSize) {}
-
-    std::atomic<int> drainCalls{0};
-    std::atomic<int> cancelCalls{0};
-    std::atomic<int> errorCalls{0};
-    std::atomic<int> fullBatches{0};
-    std::atomic<int> tailBatches{0};
-    bool failTail = false;
-    std::string lastError;
-
-    /// Safe to read once the worker has been joined (after Stop()/Cancel()).
-    int Remaining() const {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return static_cast<int>(m_buffer.size());
-    }
-
-protected:
-    void Process(Message& inputMessage) override {
-        const int* value = inputMessage.BorrowPtr<int>();
-        if (value == nullptr) {
-            return;
-        }
-        bool full = false;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_buffer.push_back(*value);
-            full = static_cast<int>(m_buffer.size()) >= m_batchSize;
-        }
-        if (full) {
-            fullBatches.fetch_add(1);
-            Emit();
-        }
-    }
-
-    void OnStop(ModuleStopKind kind) override {
-        if (kind == ModuleStopKind::kCancelled) {
-            cancelCalls.fetch_add(1);
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_buffer.clear();
-            return;
-        }
-        drainCalls.fetch_add(1);
-        if (failTail) {
-            // A model that cannot take the tail must report it; leaving the
-            // members cached would also leak them into the next run.
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_buffer.clear();
-            throw std::runtime_error("tail batch unsupported");
-        }
-        if (Remaining() == 0) {
-            return;
-        }
-        tailBatches.fetch_add(1);
-        Emit();
-    }
-
-    void OnError(const ModuleError& error) override {
-        errorCalls.fetch_add(1);
-        lastError = error.message;
-    }
-
-    bool HasStopWork() const override { return true; }
-
-private:
-    void Emit() {
-        std::vector<int> batch;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            batch.swap(m_buffer);
-        }
-        Broadcast(MakeMessage(std::move(batch)));
-    }
-
-    mutable std::mutex m_mutex;
-    std::vector<int> m_buffer;
-    int m_batchSize;
 };
 
 /// Join sink that reports what it was told about abandoned groups.
@@ -433,181 +253,10 @@ bool WaitForProcessed(Pipeline& pipeline, const std::string& name, std::uint64_t
 
 }    // namespace
 
-TEST(ModuleHooksTest, SourceOnStopNormalEmitsOneTailMessage) {
-    auto source = std::make_shared<HookSource>("hook-source");
-    source->emitInProcess = 2;
-    source->tailValue = 99;
-    auto sink = std::make_shared<ValueCollector>("hook-sink");
-
-    auto pipeline = PipelineBuilder().AddModule(source).AddModule(sink).Connect("hook-source", "hook-sink").Build(16);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_TRUE(WaitFor([&] { return sink->Count() >= 2; }, std::chrono::milliseconds(2000)));
-
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-
-    EXPECT_EQ(source->drainCalls.load(), 1);
-    std::vector<int> values = sink->Values();
-    std::sort(values.begin(), values.end());
-    ASSERT_EQ(values.size(), std::size_t(3));
-    EXPECT_EQ(values[0], 1);
-    EXPECT_EQ(values[1], 2);
-    EXPECT_EQ(values[2], 99);
-
-    const PipelineSnapshot after = pipeline->GetSnapshot();
-    EXPECT_EQ(after.reason, StopReason::kNormal);
-    EXPECT_TRUE(after.executionSucceeded);
-}
-
-TEST(ModuleHooksTest, OnStopNormalWithoutOutputIsLegal) {
-    auto source = std::make_shared<HookSource>("empty-drain-source");
-    source->emitInDrain = false;
-    auto sink = std::make_shared<ValueCollector>("empty-drain-sink");
-
-    auto pipeline =
-        PipelineBuilder().AddModule(source).AddModule(sink).Connect("empty-drain-source", "empty-drain-sink").Build(8);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-
-    EXPECT_EQ(source->drainCalls.load(), 1);
-    EXPECT_EQ(sink->Count(), std::size_t(0));
-    EXPECT_EQ(pipeline->GetSnapshot().reason, StopReason::kNormal);
-}
-
-TEST(ModuleHooksTest, OnStopOfAStageRunsAfterItsInputsAreDrained) {
-    auto source = std::make_shared<HookSource>("stage-source");
-    source->emitInProcess = 3;
-    source->emitInDrain = false;
-    auto relay = std::make_shared<HookRelay>("stage-relay");
-    auto sink = std::make_shared<ValueCollector>("stage-sink");
-
-    auto pipeline = PipelineBuilder()
-                        .AddModule(source)
-                        .AddModule(relay)
-                        .AddModule(sink)
-                        .Connect("stage-source", "stage-relay")
-                        .Connect("stage-relay", "stage-sink")
-                        .Build(16);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_TRUE(WaitFor([&] { return relay->forwarded.load() >= 3; }, std::chrono::milliseconds(2000)));
-
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-
-    EXPECT_EQ(relay->drainCalls.load(), 1);
-    std::vector<int> values = sink->Values();
-    std::sort(values.begin(), values.end());
-    ASSERT_EQ(values.size(), std::size_t(4));
-    EXPECT_EQ(values[0], 1);
-    EXPECT_EQ(values[1], 2);
-    EXPECT_EQ(values[2], 3);
-    EXPECT_EQ(values[3], 42) << "the tail message must arrive after the drained input";
-}
-
-TEST(ModuleHooksTest, OnStopRunsOncePerRunAcrossRestarts) {
-    auto source = std::make_shared<HookSource>("restart-source");
-    source->emitInDrain = true;
-    source->tailValue = 5;
-    auto sink = std::make_shared<ValueCollector>("restart-sink");
-
-    auto pipeline =
-        PipelineBuilder().AddModule(source).AddModule(sink).Connect("restart-source", "restart-sink").Build(8);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_EQ(source->drainCalls.load(), 1);
-    EXPECT_EQ(sink->Count(), std::size_t(1));
-
-    // A restart must reset the stop mode and must not replay the previous tail.
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_EQ(source->drainCalls.load(), 2);
-    std::vector<int> values = sink->Values();
-    std::sort(values.begin(), values.end());
-    ASSERT_EQ(values.size(), std::size_t(2));
-    EXPECT_EQ(values[0], 5);
-    EXPECT_EQ(values[1], 5);
-}
-
-TEST(ModuleHooksTest, SecondSendInOnStopFailsTheInvocation) {
-    auto source = std::make_shared<HookSource>("second-send-source");
-    source->drainAction = HookSource::DrainAction::kSecondSend;
-    auto sink = std::make_shared<ValueCollector>("second-send-sink");
-
-    auto pipeline =
-        PipelineBuilder().AddModule(source).AddModule(sink).Connect("second-send-source", "second-send-sink").Build(8);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-
-    EXPECT_EQ(source->drainCalls.load(), 1);
-    EXPECT_EQ(source->errorCalls.load(), 1);
-    EXPECT_EQ(sink->Count(), std::size_t(0)) << "an invalid tail invocation must not commit its first output";
-
-    const PipelineSnapshot after = pipeline->GetSnapshot();
-    const ModuleSnapshot* sourceSnap = FindModule(after, "second-send-source");
-    ASSERT_NE(sourceSnap, nullptr);
-    EXPECT_EQ(sourceSnap->failedTotal, std::uint64_t(1));
-    EXPECT_EQ(after.reason, StopReason::kFailed);
-}
-
-TEST(ModuleHooksTest, OnStopThrowCallsOnErrorAndFailsTheRun) {
-    auto source = std::make_shared<HookSource>("throw-drain-source");
-    source->drainAction = HookSource::DrainAction::kThrow;
-    auto sink = std::make_shared<ValueCollector>("throw-drain-sink");
-
-    auto pipeline =
-        PipelineBuilder().AddModule(source).AddModule(sink).Connect("throw-drain-source", "throw-drain-sink").Build(8);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-
-    EXPECT_EQ(source->drainCalls.load(), 1);
-    ASSERT_EQ(source->errorCalls.load(), 1);
-    EXPECT_NE(source->lastErrorMessage.find("drain boom"), std::string::npos);
-
-    const PipelineSnapshot after = pipeline->GetSnapshot();
-    const ModuleSnapshot* sourceSnap = FindModule(after, "throw-drain-source");
-    ASSERT_NE(sourceSnap, nullptr);
-    EXPECT_EQ(sourceSnap->failedTotal, std::uint64_t(1));
-    EXPECT_EQ(after.reason, StopReason::kFailed);
-}
-
-TEST(ModuleHooksTest, CancelCallsOnStopCancelledAndNeverNormal) {
-    auto source = std::make_shared<HookSource>("cancel-source");
-    auto sink = std::make_shared<ValueCollector>("cancel-sink");
-
-    auto pipeline =
-        PipelineBuilder().AddModule(source).AddModule(sink).Connect("cancel-source", "cancel-sink").Build(8);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
-
-    EXPECT_EQ(source->drainCalls.load(), 0);
-    EXPECT_EQ(source->cancelCalls.load(), 1);
-    EXPECT_EQ(pipeline->GetSnapshot().reason, StopReason::kCancelled);
-
-    // Cancel must leave the pipeline restartable, with the normal drain path
-    // (and its one tail callback) intact.
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_EQ(source->drainCalls.load(), 1);
-    EXPECT_EQ(source->cancelCalls.load(), 1);
-}
-
 TEST(ModuleHooksTest, ProcessExceptionCallsOnErrorAndTheModuleKeepsRunning) {
     auto source = std::make_shared<HookSource>("process-throw-source");
     source->throwInProcess = true;
     source->emitInProcess = 1;
-    source->emitInDrain = false;
     auto sink = std::make_shared<ValueCollector>("process-throw-sink");
 
     auto pipeline = PipelineBuilder()
@@ -631,7 +280,8 @@ TEST(ModuleHooksTest, ProcessExceptionCallsOnErrorAndTheModuleKeepsRunning) {
     const ModuleSnapshot* sourceSnap = FindModule(after, "process-throw-source");
     ASSERT_NE(sourceSnap, nullptr);
     EXPECT_EQ(sourceSnap->failedTotal, std::uint64_t(1));
-    EXPECT_EQ(after.reason, StopReason::kFailed);
+    EXPECT_EQ(after.code, ErrorCode::FAILURE);
+    EXPECT_NE(after.msg.find("process-throw-source"), std::string::npos) << after.msg;
 }
 
 TEST(ModuleHooksTest, SendingFromOnErrorIsRejected) {
@@ -639,7 +289,6 @@ TEST(ModuleHooksTest, SendingFromOnErrorIsRejected) {
     source->throwInProcess = true;
     source->sendFromError = true;
     source->emitInProcess = 0;
-    source->emitInDrain = false;
     auto sink = std::make_shared<ValueCollector>("error-send-sink");
 
     auto pipeline = PipelineBuilder()
@@ -660,8 +309,6 @@ TEST(ModuleHooksTest, SendingFromOnErrorIsRejected) {
 TEST(ModuleHooksTest, OnDroppedStaysOffWhenTheModuleDoesNotAskForIt) {
     auto source = std::make_shared<HookSource>("silent-drop-source");
     source->emitInProcess = 1000000;
-    source->emitInDrain = false;
-    source->stopWork = false;
     auto sink = std::make_shared<SlowValueSink>("silent-drop-sink");
 
     auto pipeline =
@@ -686,8 +333,6 @@ TEST(ModuleHooksTest, OnDroppedStaysOffWhenTheModuleDoesNotAskForIt) {
 TEST(ModuleHooksTest, OnDroppedReportsQueueFullOncePerInvocation) {
     auto source = std::make_shared<HookSource>("drop-source");
     source->emitInProcess = 1000000;
-    source->emitInDrain = false;
-    source->stopWork = false;
     source->dropEvents = true;
     auto sink = std::make_shared<SlowValueSink>("drop-sink");
 
@@ -697,24 +342,28 @@ TEST(ModuleHooksTest, OnDroppedReportsQueueFullOncePerInvocation) {
     pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_TRUE(WaitFor([&] { return source->droppedCalls.load() >= 1; }, std::chrono::milliseconds(3000)));
+    ASSERT_TRUE(WaitFor([&] { return source->queueFullCalls.load() >= 1; }, std::chrono::milliseconds(3000)));
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 
+    // Stop() closes the edge, so a Process() still running at that point may
+    // additionally report kQueueClosed as its last notice. The policy drop must
+    // still be observed; do not depend on the final notification being kQueueFull.
     EXPECT_GE(source->droppedCalls.load(), 1);
     EXPECT_GT(source->droppedCount.load(), std::uint64_t(0));
-    EXPECT_EQ(source->lastDropReason, DropReason::kQueueFull);
+    EXPECT_GE(source->queueFullCalls.load(), 1);
     // `to` is the output edge name the pipeline registered, "from -> to".
     EXPECT_EQ(source->lastDropTo, "drop-source -> drop-sink");
     DropInfo info;
-    info.reason = source->lastDropReason;
+    info.reason = DropReason::kQueueFull;
     EXPECT_STREQ("queue-full", info.ReasonName());
 }
 
 TEST(ModuleHooksTest, OnDroppedReportsEvictedMessagesAndAgreesWithTheEdgeCount) {
     auto source = std::make_shared<HookSource>("evict-source");
-    source->emitInProcess = 1000000;
-    source->emitInDrain = false;
-    source->stopWork = false;
+    // A bounded emit count lets the pipeline drain the one-slot edge after the
+    // source goes quiet, so at Stop() the edge holds no backlog and its
+    // discardedTotal contains only the evictions from the run.
+    source->emitInProcess = 200;
     source->dropEvents = true;
     auto sink = std::make_shared<SlowValueSink>("evict-sink");
 
@@ -725,6 +374,14 @@ TEST(ModuleHooksTest, OnDroppedReportsEvictedMessagesAndAgreesWithTheEdgeCount) 
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
     ASSERT_TRUE(WaitFor([&] { return source->evictedCount.load() >= 1; }, std::chrono::milliseconds(3000)));
+    ASSERT_TRUE(WaitFor(
+        [&] {
+            const PipelineSnapshot snapshot = pipeline->GetSnapshot();
+            const ModuleSnapshot* sourceSnap = FindModule(snapshot, "evict-source");
+            return sourceSnap != nullptr && sourceSnap->processedTotal >= 200 && !snapshot.edges.empty() &&
+                   snapshot.edges[0].size == 0;
+        },
+        std::chrono::milliseconds(3000)));
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 
     const PipelineSnapshot after = pipeline->GetSnapshot();
@@ -732,7 +389,7 @@ TEST(ModuleHooksTest, OnDroppedReportsEvictedMessagesAndAgreesWithTheEdgeCount) 
     EXPECT_GT(after.edges[0].discardedTotal, std::uint64_t(0));
     EXPECT_EQ(source->evictedCount.load(), after.edges[0].discardedTotal)
         << "every eviction is one dropped message and one edge discard";
-    EXPECT_EQ(source->lastDropReason, DropReason::kEvicted) << "the final notice before Stop must be an eviction";
+    EXPECT_EQ(source->lastDropReason, DropReason::kEvicted) << "the final notice must be an eviction";
 }
 
 TEST(ModuleHooksTest, OnDroppedOfAJoinReportsOneNotificationForSeveralGroups) {
@@ -776,8 +433,6 @@ TEST(ModuleHooksTest, OnDroppedOfAJoinReportsOneNotificationForSeveralGroups) {
 TEST(ModuleHooksTest, SendingFromOnDroppedIsRejected) {
     auto source = std::make_shared<HookSource>("drop-send-source");
     source->emitInProcess = 1000000;
-    source->emitInDrain = false;
-    source->stopWork = false;
     source->dropEvents = true;
     source->sendFromDropped = true;
     source->throwFromDropped = true;
@@ -792,255 +447,38 @@ TEST(ModuleHooksTest, SendingFromOnDroppedIsRejected) {
     ASSERT_TRUE(WaitFor([&] { return source->droppedCalls.load() >= 1; }, std::chrono::milliseconds(3000)));
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 
-    // The rejected send must not recurse into another drop notice or crash; the
-    // run still reports the drop policy's own losses, not a callback failure.
+    // The rejected send must not recurse into another drop notice or crash; a
+    // policy drop is not a Module execution failure.
     EXPECT_GE(source->droppedCalls.load(), 1);
-    EXPECT_EQ(pipeline->GetSnapshot().reason, StopReason::kFailed);
+    EXPECT_EQ(pipeline->GetSnapshot().code, ErrorCode::SUCCESS);
+    EXPECT_TRUE(pipeline->GetSnapshot().msg.empty());
 }
 
-TEST(ModuleHooksTest, BatchAssemblerEmitsFullBatchesAndOneTail) {
-    auto source = std::make_shared<HookSource>("batch-source");
-    source->emitInProcess = 5;
-    source->emitInDrain = false;
-    auto assembler = std::make_shared<BatchAssembler>("batch-assembler", 2);
-    auto sink = std::make_shared<BatchCollector>("batch-sink");
-
-    auto pipeline = PipelineBuilder()
-                        .AddModule(source)
-                        .AddModule(assembler)
-                        .AddModule(sink)
-                        .Connect("batch-source", "batch-assembler")
-                        .Connect("batch-assembler", "batch-sink")
-                        .Build(16);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_TRUE(WaitFor([&] { return sink->BatchCount() >= 2; }, std::chrono::milliseconds(2000)));
-
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-
-    const std::vector<std::vector<int>> batches = sink->Batches();
-    ASSERT_EQ(batches.size(), std::size_t(3));
-    EXPECT_EQ(batches[0], (std::vector<int>{1, 2}));
-    EXPECT_EQ(batches[1], (std::vector<int>{3, 4}));
-    EXPECT_EQ(batches[2], (std::vector<int>{5})) << "the insufficient tail must be emitted exactly once by OnStop(kNormal)";
-    EXPECT_EQ(assembler->fullBatches.load(), 2);
-    EXPECT_EQ(assembler->tailBatches.load(), 1);
-    EXPECT_EQ(assembler->Remaining(), 0);
-}
-
-TEST(ModuleHooksTest, BatchAssemblerCancelClearsThePartialBatch) {
-    auto source = std::make_shared<PassiveHookSource>("batch-cancel-source");
-    auto assembler = std::make_shared<BatchAssembler>("batch-cancel-assembler", 2);
-    auto sink = std::make_shared<BatchCollector>("batch-cancel-sink");
-
-    auto pipeline = PipelineBuilder()
-                        .AddModule(source)
-                        .AddModule(assembler)
-                        .AddModule(sink)
-                        .Connect("batch-cancel-source", "batch-cancel-assembler")
-                        .Connect("batch-cancel-assembler", "batch-cancel-sink")
-                        .Build(16);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-
-    for (int i = 1; i <= 3; ++i) {
-        ASSERT_EQ(pipeline->Push("batch-cancel-source", MakeMessage(i)), PushResult::kOk);
-    }
-    ASSERT_TRUE(WaitForProcessed(*pipeline, "batch-cancel-assembler", 3));
-
-    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
-
-    EXPECT_EQ(assembler->drainCalls.load(), 0);
-    EXPECT_EQ(assembler->cancelCalls.load(), 1);
-    EXPECT_EQ(assembler->tailBatches.load(), 0);
-    EXPECT_EQ(assembler->Remaining(), 0) << "Cancel must release the cached members";
-    for (const std::vector<int>& batch : sink->Batches()) {
-        EXPECT_EQ(std::find(batch.begin(), batch.end(), 3), batch.end())
-            << "the partial batch must never be sent on Cancel";
+TEST(ModuleHooksTest, NamedDropRetainsTargetForProcessCallback) {
+    for (const auto reason : {DropReason::kQueueFull, DropReason::kEvicted}) {
+        SCOPED_TRACE(static_cast<int>(reason));
+        auto source = std::make_shared<NamedDropSource>();
+        auto context = std::make_shared<PipelineContext>("named-drop");
+        context->WithQueueFullPolicy(reason == DropReason::kEvicted ? QueueFullPolicy::kDropOldest
+                                                                   : QueueFullPolicy::kDropCurrent);
+        Config config;
+        MessageQueue queue(1);
+        queue.SetOverwriteOldest(reason == DropReason::kEvicted);
+        ASSERT_TRUE(queue.push(MakeMessage(1)));
+        ModuleActor actor(source, config, context);
+        actor.AddOutputQueue("named-source -> sink", makeViewPtr(&queue));
+        ASSERT_EQ(actor.Init(), ErrorCode::SUCCESS);
+        ASSERT_EQ(actor.Start(), ErrorCode::SUCCESS);
+        // No consumer: the prefilled queue deterministically causes the requested
+        // refusal/eviction, without depending on sink speed.
+        EXPECT_TRUE(WaitFor([&] { return source->notices.load() == 1; }, std::chrono::milliseconds(2000)));
+        EXPECT_EQ(actor.Stop(), ErrorCode::SUCCESS);
+        EXPECT_EQ(source->notices.load(), 1);
+        EXPECT_EQ(source->lastDrop.from, "named-source");
+        EXPECT_EQ(source->lastDrop.to, "named-source -> sink");
+        EXPECT_EQ(source->lastDrop.reason, reason);
+        EXPECT_EQ(source->lastDrop.count, std::uint64_t(1));
+        EXPECT_EQ(actor.DeInit(), ErrorCode::SUCCESS);
     }
 }
 
-TEST(ModuleHooksTest, BatchAssemblerRestartDoesNotReplayTheTail) {
-    auto source = std::make_shared<PassiveHookSource>("batch-restart-source");
-    auto assembler = std::make_shared<BatchAssembler>("batch-restart-assembler", 2);
-    auto sink = std::make_shared<BatchCollector>("batch-restart-sink");
-
-    auto pipeline = PipelineBuilder()
-                        .AddModule(source)
-                        .AddModule(assembler)
-                        .AddModule(sink)
-                        .Connect("batch-restart-source", "batch-restart-assembler")
-                        .Connect("batch-restart-assembler", "batch-restart-sink")
-                        .Build(16);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-
-    for (int i = 1; i <= 3; ++i) {
-        ASSERT_EQ(pipeline->Push("batch-restart-source", MakeMessage(i)), PushResult::kOk);
-    }
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_EQ(assembler->drainCalls.load(), 1);
-    EXPECT_EQ(assembler->Remaining(), 0);
-
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Push("batch-restart-source", MakeMessage(4)), PushResult::kOk);
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_EQ(assembler->drainCalls.load(), 2);
-
-    const std::vector<std::vector<int>> batches = sink->Batches();
-    ASSERT_EQ(batches.size(), std::size_t(3));
-    EXPECT_EQ(batches[0], (std::vector<int>{1, 2}));
-    EXPECT_EQ(batches[1], (std::vector<int>{3}));
-    EXPECT_EQ(batches[2], (std::vector<int>{4}))
-        << "a restarted run must not replay the previous run's tail";
-}
-
-TEST(ModuleHooksTest, BatchAssemblerTailFailureIsReportedAndClearsTheCache) {
-    auto source = std::make_shared<PassiveHookSource>("batch-fail-source");
-    auto assembler = std::make_shared<BatchAssembler>("batch-fail-assembler", 2);
-    assembler->failTail = true;
-    auto sink = std::make_shared<BatchCollector>("batch-fail-sink");
-
-    auto pipeline = PipelineBuilder()
-                        .AddModule(source)
-                        .AddModule(assembler)
-                        .AddModule(sink)
-                        .Connect("batch-fail-source", "batch-fail-assembler")
-                        .Connect("batch-fail-assembler", "batch-fail-sink")
-                        .Build(16);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Push("batch-fail-source", MakeMessage(1)), PushResult::kOk);
-
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-
-    EXPECT_EQ(assembler->drainCalls.load(), 1);
-    EXPECT_EQ(assembler->errorCalls.load(), 1);
-    EXPECT_NE(assembler->lastError.find("tail batch unsupported"), std::string::npos);
-    EXPECT_EQ(assembler->tailBatches.load(), 0);
-    EXPECT_EQ(assembler->Remaining(), 0);
-    EXPECT_EQ(sink->BatchCount(), std::size_t(0));
-
-    const PipelineSnapshot after = pipeline->GetSnapshot();
-    const ModuleSnapshot* assemblerSnap = FindModule(after, "batch-fail-assembler");
-    ASSERT_NE(assemblerSnap, nullptr);
-    EXPECT_EQ(assemblerSnap->failedTotal, std::uint64_t(1));
-    EXPECT_EQ(after.reason, StopReason::kFailed);
-}
-
-TEST(ModuleHooksTest, PooledStartRejectsAModuleWithDrainWork) {
-    auto source = std::make_shared<HookSource>("pooled-drain-source");
-    source->stopWork = true;
-    auto sink = std::make_shared<ValueCollector>("pooled-drain-sink");
-
-    auto pipeline =
-        PipelineBuilder().AddModule(source).AddModule(sink).Connect("pooled-drain-source", "pooled-drain-sink").Build(8);
-    ASSERT_NE(pipeline, nullptr);
-    pipeline->GetContext()->WithThreadPoolSize(2);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-
-    EXPECT_EQ(pipeline->Start(), ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED);
-    EXPECT_EQ(source->drainCalls.load(), 0);
-    EXPECT_EQ(source->cancelCalls.load(), 0);
-
-    // A rejected start must not retain a pointer to the destroyed pool.
-    pipeline->GetContext()->WithThreadPoolSize(0);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_EQ(source->drainCalls.load(), 1);
-    EXPECT_EQ(sink->Values(), std::vector<int>({source->tailValue}));
-}
-
-TEST(ModuleHooksTest, NamedDropRetainsTargetForProcessAndStopCallbacks) {
-    for (bool tail : {false, true}) {
-        for (const auto reason : {DropReason::kQueueFull, DropReason::kEvicted, DropReason::kQueueClosed}) {
-            SCOPED_TRACE(tail ? "OnStop" : "Process");
-            SCOPED_TRACE(static_cast<int>(reason));
-            auto source = std::make_shared<NamedDropSource>(tail);
-            auto context = std::make_shared<PipelineContext>("named-drop");
-            context->WithQueueFullPolicy(reason == DropReason::kEvicted ? QueueFullPolicy::kDropOldest
-                                        : reason == DropReason::kQueueFull ? QueueFullPolicy::kDropCurrent
-                                                                          : QueueFullPolicy::kBlock);
-            Config config;
-            MessageQueue queue(1);
-            queue.SetOverwriteOldest(reason == DropReason::kEvicted);
-            ASSERT_TRUE(queue.push(MakeMessage(1)));
-            if (reason == DropReason::kQueueClosed) {
-                queue.shutdown();
-            }
-            ModuleActor actor(source, config, context);
-            actor.AddOutputQueue("named-source -> sink", makeViewPtr(&queue));
-            ASSERT_EQ(actor.Init(), ErrorCode::SUCCESS);
-            ASSERT_EQ(actor.Start(), ErrorCode::SUCCESS);
-            if (tail) {
-                actor.RequestStopWithDrain();
-            } else {
-                // No consumer: the prefilled queue deterministically causes the
-                // requested refusal/eviction, without depending on sink speed.
-                EXPECT_TRUE(WaitFor([&] { return source->notices.load() == 1; },
-                                    std::chrono::milliseconds(2000)));
-                actor.RequestStopWithCancel();
-            }
-            EXPECT_EQ(actor.Stop(), ErrorCode::SUCCESS);
-            EXPECT_EQ(source->notices.load(), 1);
-            EXPECT_EQ(source->lastDrop.from, "named-source");
-            EXPECT_EQ(source->lastDrop.to, "named-source -> sink");
-            EXPECT_EQ(source->lastDrop.reason, reason);
-            EXPECT_EQ(source->lastDrop.count, std::uint64_t(1));
-            EXPECT_EQ(actor.DeInit(), ErrorCode::SUCCESS);
-        }
-    }
-}
-
-TEST(ModuleHooksTest, CancelWhileOnStopRunsIsSerialisedBehindStop) {
-    auto source = std::make_shared<HookSource>("race-source");
-    source->emitInProcess = 0;
-    source->emitInDrain = true;
-    source->tailValue = 7;
-    source->releaseDrain.store(false);
-    auto sink = std::make_shared<ValueCollector>("race-sink");
-
-    auto pipeline =
-        PipelineBuilder().AddModule(source).AddModule(sink).Connect("race-source", "race-sink").Build(8);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-
-    std::atomic<int> stopCode{-1};
-    std::thread stopThread([&] { stopCode.store(static_cast<int>(pipeline->Stop())); });
-    if (!WaitFor([&] { return source->drainEntered.load(); }, std::chrono::milliseconds(2000))) {
-        source->releaseDrain.store(true);
-        stopThread.join();
-        FAIL() << "Stop() never reached OnStop(kNormal)";
-    }
-
-    // Cancel is issued while OnStop(kNormal) is still inside the stop. It has to
-    // wait for the control plane instead of asking the same worker for kCancelled and
-    // joining it a second time.
-    std::atomic<int> cancelCode{-1};
-    std::thread cancelThread([&] { cancelCode.store(static_cast<int>(pipeline->Cancel())); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-    source->releaseDrain.store(true);
-    stopThread.join();
-    cancelThread.join();
-
-    EXPECT_EQ(stopCode.load(), static_cast<int>(ErrorCode::SUCCESS));
-    EXPECT_EQ(cancelCode.load(), static_cast<int>(ErrorCode::FAILED_ALREADY_STOP));
-    EXPECT_EQ(source->drainCalls.load(), 1) << "Stop owns this run; its drain must not be replaced";
-    EXPECT_EQ(source->cancelCalls.load(), 0);
-
-    std::vector<int> values = sink->Values();
-    ASSERT_EQ(values.size(), std::size_t(1));
-    EXPECT_EQ(values[0], 7) << "the drain tail must still be delivered";
-    EXPECT_EQ(pipeline->GetSnapshot().reason, StopReason::kNormal);
-
-    // The losing Cancel must not leave the pipeline unusable.
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Cancel(), ErrorCode::SUCCESS);
-    EXPECT_EQ(source->cancelCalls.load(), 1);
-}

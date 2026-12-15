@@ -59,9 +59,10 @@ public:
 
     /**
      * @brief Destroys whatever is still buffered, counting it as discarded.
-     * @details Only safe while no thread is using the queue: Pipeline::Cancel()
-     * calls it once every worker has been joined. The shut-down state is left
-     * alone, so this throws the backlog away without reopening the queue.
+     * @details Only safe while no thread is using the queue: Pipeline::Stop()
+     * calls it once every worker has been joined. Shutdown keeps buffered
+     * messages until this clear; the shut-down state is left alone, so this
+     * throws the backlog away without reopening the queue.
      *
      * The destroyed items are charged to discardedTotal and to neither m_pushed
      * nor m_popped, which is what keeps
@@ -200,7 +201,9 @@ public:
             // wait_for returned false, meaning it timed out.
             return false;
         }
-        if (m_shutdown && m_queue.empty()) return false;
+        // Shutdown rejects new consumption even when a backlog remains; the
+        // backlog stays for the owner to clear() after workers have exited.
+        if (m_shutdown) return false;
         itemRef = PopLocked();
         return true;
     }
@@ -210,13 +213,14 @@ public:
      * If the queue is empty, this call will block until an item becomes available
      * or the queue is shut down.
      * @param itemRef A reference to store the popped item.
-     * @return true if an item was successfully popped, false if the queue is empty and has been shut down.
+     * @return true if an item was successfully popped, false once the queue is
+     * shut down (backlog is not consumed after shutdown).
      */
     bool waitAndPop(T& itemRef) {
         std::unique_lock<std::mutex> lock(m_mutex);
         m_condNotEmpty.wait(lock, [this] { return m_shutdown || !m_queue.empty(); });
 
-        if (m_shutdown && m_queue.empty()) {
+        if (m_shutdown) {
             return false;
         }
 
@@ -231,7 +235,7 @@ public:
      */
     Optional<T> tryPop() {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_queue.empty()) {
+        if (m_shutdown || m_queue.empty()) {
             return nullOpt;
         }
         return PopLocked();
@@ -244,7 +248,7 @@ public:
      */
     bool tryPop(T& itemRef) {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_queue.empty()) {
+        if (m_shutdown || m_queue.empty()) {
             return false;
         }
         itemRef = PopLocked();

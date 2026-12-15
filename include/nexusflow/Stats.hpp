@@ -40,15 +40,14 @@ struct EdgeSnapshot {
     /// Messages popped out of this edge.
     std::uint64_t poppedTotal = 0;
     /// Messages destroyed before a consumer took them: the backlog a
-    /// Pipeline::Cancel() discards, plus everything evicted by the drop-oldest
+    /// Pipeline::Stop() discards, plus everything evicted by the drop-oldest
     /// queue policy (QueueFullPolicy::kDropOldest).
     ///
     /// Charged to the edge and never to a module's droppedTotal: the producer
     /// counted the message as processed and pushed, and no consumer ever popped
     /// it, so either module would be counting somebody else's loss.
     ///
-    /// pushedTotal == poppedTotal + size + discardedTotal always holds; a Stop()
-    /// drains everything and leaves discardedTotal where it was.
+    /// pushedTotal == poppedTotal + size + discardedTotal always holds.
     std::uint64_t discardedTotal = 0;
 
     /// "from -> to", the name a profile and a log line use.
@@ -65,30 +64,27 @@ struct EdgeSnapshot {
  * module could not hand downstream (a full or closed queue) plus joined groups
  * that expired; joinExpiredTotal is the part of that which expired.
  *
- * The two `*Ms` fields answer "where did the stop go": they are the timing of the
- * most recent Stop()/Cancel(), which is the part of a pipeline's lifetime that a
- * run-time profile cannot show. They are cleared when the pipeline is started
+ * The `exitLoopMs` field answers "where did the stop go": it is the timing of
+ * the most recent Stop(), which is the part of a pipeline's lifetime that a
+ * run-time profile cannot show. It is cleared when the pipeline is started
  * again, so a snapshot taken mid-run never reports how the previous run ended.
  */
 struct ModuleSnapshot {
     std::string name;
     /// Messages the module finished processing.
     std::uint64_t processedTotal = 0;
-    /// Messages lost downstream: push refused, or a joined group expired.
+    /// Messages lost downstream: push refused, or a joined group expired, or
+    /// private join cache discarded on Stop.
     std::uint64_t droppedTotal = 0;
     /// Subset of droppedTotal: joined groups dropped because an input arrived
-    /// after the join timeout.
+    /// after the join timeout. Stop cleanup of cached partial groups is not
+    /// counted here.
     std::uint64_t joinExpiredTotal = 0;
     /// Invocations that threw. Counted per invocation, not per message.
     std::uint64_t failedTotal = 0;
-    /// How long the most recent Stop() waited for this module's inputs to empty.
-    ///
-    /// Zero for a source (it has no inputs) and zero after Cancel(), which never
-    /// drains. A stage that shows a large drainInputsMs held up the rest of the stop:
-    /// nothing downstream of it is joined until it has taken everything.
-    std::uint64_t drainInputsMs = 0;
-    /// How long the most recent stop waited for this module to leave its loop
-    /// once it had been asked to. Large for a stage stuck inside Process().
+    /// How long the most recent stop waited for this module's worker to leave
+    /// its loop once it had been asked to. Large for a stage stuck inside
+    /// Process().
     std::uint64_t exitLoopMs = 0;
 };
 
@@ -104,7 +100,8 @@ struct ModuleSnapshot {
  * are cumulative for the life of the pipeline and never go back; that is what
  * makes differencing two snapshots a rate. A restart does not reset them either,
  * so a second Start() continues the same totals. What a restart does clear is the
- * stop timing (`stopPipelineMs`, and each module's `drainInputsMs`/`exitLoopMs`).
+ * stop timing (`stopPipelineMs` and each module's `exitLoopMs`) together with the
+ * per-run execution result (`code` / `msg`).
  */
 /**
  * @brief Counters of the opt-in thread pool; all zero when no pool is used.
@@ -122,19 +119,6 @@ struct ThreadPoolSnapshot {
     std::uint64_t idleRounds = 0;
 };
 
-/**
- * @brief Why the most recent run ended.
- *
- * kNone before the first stop and after Start(): a snapshot of a running or
- * never-started pipeline does not report how an earlier run ended.
- */
-enum class StopReason {
-    kNone = 0,  ///< no stop has completed for the current run
-    kNormal,    ///< Stop() completed the specified drain without a processing error
-    kCancelled, ///< Cancel(): the queues were closed, nothing was drained
-    kFailed,    ///< Stop() returned, but this run had processing errors or unexpected loss
-};
-
 struct PipelineSnapshot {
     /// Graph name of the pipeline.
     std::string name;
@@ -142,29 +126,22 @@ struct PipelineSnapshot {
     std::vector<EdgeSnapshot> edges;
     /// One entry per module, in the pipeline's module order.
     std::vector<ModuleSnapshot> modules;
-    /// Wall time of the most recent Stop()/Cancel(), in milliseconds.
+    /// Wall time of the most recent Stop(), in milliseconds.
     ///
     /// Zero before the first stop and after Start(): a snapshot taken while the
     /// pipeline runs describes this run, not the one that ended before it. This is
-    /// the number to look at first when a stop felt slow, then the modules' drainInputsMs
-    /// (who held the drain) and exitLoopMs (who was still inside Process()).
+    /// the number to look at first when a stop felt slow, then the modules'
+    /// exitLoopMs (who was still inside Process()).
     std::uint64_t stopPipelineMs = 0;
 
-    /// Whether the most recent stop completed the drain this mode promises. True
-    /// only for a Stop() that returned; Cancel() and a failed stop report false.
-    bool drainComplete = false;
-    /// Whether this run had processing errors or unexpected loss. Computed from
-    /// the difference against the baseline saved by Start(), so a previous run's
-    /// failure cannot make a successful restart look failed. False while the run
-    /// is still going or before it ever started (nothing has been verified yet).
-    bool executionSucceeded = false;
-    /// Why the run ended; kNone while it runs.
-    StopReason reason = StopReason::kNone;
-    /// The first module to report an error this run, empty when none did.
-    std::string errorModule;
-    /// Error code for errorModule. A module invocation that threw is recorded as
-    /// FAILURE; the framework does not carry a more specific per-module code yet.
-    ErrorCode errorCode = ErrorCode::SUCCESS;
+    /// Execution result of this run: SUCCESS unless a module invocation failed
+    /// while this run was executing. Stop's own return code is the stop
+    /// operation's result and is kept separate; a successful Stop does not clear
+    /// an execution error already recorded for this run. Reset by Start().
+    ErrorCode code = ErrorCode::SUCCESS;
+    /// Human-readable description for a failed execution result, including the
+    /// module name when one can be located. Empty for SUCCESS.
+    std::string msg;
 
     /// One-line human readable form, for a log record or a CLI dump.
     std::string ToString() const;

@@ -136,7 +136,11 @@ int main() {
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         LOG_INFO("Push() while full: {} after {:.1f} ms", ResultName(blocked), waitedMs);
 
-        example::StopAndDeInit(*pipeline);
+        if (pipeline->Stop() != ErrorCode::SUCCESS) {
+            LOG_ERROR("Stop() failed");
+            return 1;
+        }
+        LOG_INFO("Snapshot: {}", pipeline->GetSnapshot().ToString());
 
         // A Stop() racing a full-queue TryPush is timing-dependent, so pin the
         // deterministic part of the contract instead: once Stop() returns,
@@ -149,7 +153,10 @@ int main() {
         }
 
         LOG_INFO("Push() after Stop: {}", ResultName(pipeline->Push("Source", MakeMessage(0))));
-        LOG_INFO("Snapshot: {}", pipeline->GetSnapshot().ToString());
+        if (pipeline->DeInit() != ErrorCode::SUCCESS) {
+            LOG_ERROR("DeInit() failed");
+            return 1;
+        }
     } catch (const std::exception& e) {
         LOG_CRITICAL("An exception occurred: {}", e.what());
         return 1;

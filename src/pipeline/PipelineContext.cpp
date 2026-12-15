@@ -79,26 +79,28 @@ const PipelineContext::Metric* PipelineContext::FindMetric(MetricHandle handle) 
     return &m_metrics[static_cast<std::size_t>(handle - 1)];
 }
 
-void PipelineContext::RequestStop() { m_stopRequested.store(true, std::memory_order_relaxed); }
-
-bool PipelineContext::StopRequested() const { return m_stopRequested.load(std::memory_order_relaxed); }
-
-void PipelineContext::RequestInputStop() {
-    m_inputStopRequested.store(true, std::memory_order_relaxed);
+void PipelineContext::ResetRunError() {
+    std::lock_guard<std::mutex> lock(m_runErrorMutex);
+    m_runErrorCode = ErrorCode::SUCCESS;
+    m_runErrorMessage.clear();
 }
 
-bool PipelineContext::InputStopRequested() const {
-    return m_inputStopRequested.load(std::memory_order_relaxed);
+void PipelineContext::RecordRunError(const std::string& moduleName, const std::string& message) {
+    std::lock_guard<std::mutex> lock(m_runErrorMutex);
+    if (m_runErrorCode != ErrorCode::SUCCESS) {
+        // Keep the first failure of the run: later failures may be knock-on effects.
+        return;
+    }
+    m_runErrorCode = ErrorCode::FAILURE;
+    m_runErrorMessage = "module '" + moduleName + "': " + message;
 }
 
-void PipelineContext::RequestCancel() { m_cancelRequested.store(true, std::memory_order_relaxed); }
-
-bool PipelineContext::CancelRequested() const { return m_cancelRequested.load(std::memory_order_relaxed); }
-
-void PipelineContext::ClearStopRequest() {
-    m_stopRequested.store(false, std::memory_order_relaxed);
-    m_inputStopRequested.store(false, std::memory_order_relaxed);
-    m_cancelRequested.store(false, std::memory_order_relaxed);
+PipelineContext::RunErrorState PipelineContext::GetRunError() const {
+    std::lock_guard<std::mutex> lock(m_runErrorMutex);
+    RunErrorState state;
+    state.code = m_runErrorCode;
+    state.message = m_runErrorMessage;
+    return state;
 }
 
 PipelineContext& PipelineContext::EnableModuleTimings(bool enabled) {

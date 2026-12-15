@@ -326,60 +326,105 @@ that left the module but has not reached the edge yet.
 
 ## Stopping a Pipeline
 
-There are two ways to stop, and the difference is what happens to the messages that
-are already in flight between stages. Both are synchronous and both leave the
-pipeline reusable, so a later `Start()` runs it again:
+There is one bidirectional stop operation, `Pipeline::Stop()`, and one mode: stop
+scheduling immediately, without draining. Stop is synchronous and leaves the
+pipeline reusable, so a later `Start()` runs it again.
 
-| Call | Messages still in an edge |
-| --- | --- |
-| `Stop()` | **drained**: sources are joined first, then each stage takes the rest of its input before it leaves, so every edge is empty when `Stop()` returns. |
-| `Cancel()` | **discarded**: every stage is told to stop at once and every edge is closed first (which releases any thread parked in a push or a pull), then whatever was still buffered is destroyed. |
+What `Stop()` does, in order:
+
+1. Closes the external `Push()` / `TryPush()` entry so no new injection enters.
+2. Shuts every edge queue down and wakes blocked Push / Pull calls; shutdown rejects
+   new pushes and new consumption and keeps the backlog for step 5.
+3. Waits for already-admitted `Push()` calls to leave the entry. The gate mutex is
+   not held while waiting.
+4. Calls `ModuleActor::Stop()` in deterministic Source → Sink topological order.
+   Each actor requests its worker to stop and synchronously waits for that worker's
+   loop to exit; independent threads are joined by their actor, and pooled workers
+   publish their exit so the actor can wait without joining a pool thread. A worker
+   that already exited because its queues were shut down is waited on immediately.
+5. After all workers exited, stops and joins the shared thread pool (if any), clears
+   remaining queue backlog and records it in `EdgeSnapshot::discardedTotal`. Join
+   caches owned by a worker are cleared by that worker before it exits and counted
+   as message counts in `ModuleSnapshot::droppedTotal`, never in `joinExpiredTotal`.
 
 ```cpp
-pipeline->Stop();     // graceful: delivers the backlog
+pipeline->Stop();     // synchronous, immediate: backlog is discarded
 pipeline->Start();    // ...and runs again
-
-pipeline->Cancel();   // immediate: drops the backlog
 ```
 
-Discarding is accounted for on the edge, not on a module: `EdgeSnapshot::discardedTotal`
-counts the messages `Cancel()` destroyed, so
+`Stop()` does not interrupt a `Module::Process()` call that has already started: that
+call is allowed to return and `Stop()` waits for it. A permanently blocked `Process()`
+therefore blocks `Stop()` forever; the framework does not kill user threads and has no
+fake timeout. `Module::Process()`, source callbacks and worker threads must not
+synchronously call `Start()`, `Stop()` or `DeInit()` (that would wait for their own
+worker).
+
+Calling `Stop()` when the pipeline is not running is a no-op that returns
+`FAILED_ALREADY_STOP`; repeated calls never join or tear down twice. `Start()`,
+`Stop()` and `DeInit()` are serialised by one non-recursive control mutex, so
+concurrent lifecycle calls from different threads are ordered by lock acquisition.
+
+No module stop callback is invoked and there are no stop tokens on
+`PipelineContext` to poll: `Module::Process()` handles one message per call and the
+worker owns the loop, so the module does not coordinate pipeline shutdown.
+
+### Stopping does not discard silently
+
+Discarding on Stop is accounted for on the edge, not on a module:
+`EdgeSnapshot::discardedTotal` counts what Stop destroyed (plus drop-oldest
+evictions), so
 
 ```
 pushedTotal == poppedTotal + size + discardedTotal
 ```
 
-holds for every edge at all times. `Stop()` drains everything and therefore never
-moves `discardedTotal`. Charging a discard to a module would double-count it — the
-producer already counted it as processed and pushed, while no consumer ever popped it.
+holds for every edge at all times. Charging a Stop discard to a module would
+double-count it — the producer already counted the message as processed and pushed,
+while no consumer ever popped it.
 
-Neither call takes a timeout. After the producers are joined an empty input edge is a
-state each stage reaches by itself, so the only thing that can still block a stop is a
-`Process()` that never returns — and that is a bug in the module, not something a
-deadline should paper over.
+### Return code and run result
 
-Where the stop went is in the next snapshot. `PipelineSnapshot::stopPipelineMs` is the wall
-time of the last `Stop()`/`Cancel()`, and each `ModuleSnapshot` carries the part that
-stage owned: `drainInputsMs` is how long the stop waited for its input edges to empty
-(zero for a source, and zero after `Cancel()`, which never drains) and `exitLoopMs` is how
-long it then waited for the module to leave its loop. Both are cleared by `Start()`, so
-a snapshot taken mid-run never reports the previous run's numbers.
+`Stop()`'s return code reports whether the stop operation itself completed.
+`PipelineSnapshot::code` / `msg` report whether *this run* had a Module execution
+error and give the first failure with its module name. They are separate:
+
+- `Stop()` discarding unprocessed messages is expected and never marks the run failed.
+- A successful `Stop()` does not erase a Module execution error that already happened.
+- `Start()` resets `code` / `msg` (and stop timing), so an earlier run's failure does
+  not condemn a clean restart; cumulative `*Total` counters stay monotonic.
+
+### De-initializing
+
+`DeInit()` does not stop a running pipeline. It returns
+`FAILED_PIPELINE_NOT_STOPPED` and changes nothing when the pipeline is running, a
+worker has not exited, or a previous `Stop()` did not complete. Call `Stop()`, confirm
+it returns `SUCCESS`, then call `DeInit()`. On success `Module::DeInit()` runs in
+reverse topological order (Sink → Source); if a module's `DeInit()` returns an error
+the pipeline stays initialized and already-deinitialized modules are skipped on retry.
+After all modules succeed, the graph/actor/dispatcher/context runtime resources are
+released. Calling `DeInit()` on a never-initialized or already-deinitialized pipeline
+is a no-op returning `SUCCESS`.
+
+### Where the stop went
+
+`PipelineSnapshot::stopPipelineMs` is the wall time of the last `Stop()`, and each
+`ModuleSnapshot::exitLoopMs` is how long that module's actor waited for its worker to
+leave its loop after being asked. Both are cleared by `Start()`, so a snapshot taken
+mid-run never reports the previous run's numbers.
 
 ```cpp
 pipeline->Stop();
 const auto snapshot = pipeline->GetSnapshot();
 LOG_INFO("stop took {} ms", snapshot.stopPipelineMs);
 for (const auto& module : snapshot.modules) {
-    if (module.drainInputsMs > 0 || module.exitLoopMs > 0) {
-        LOG_INFO("{}: drain {} ms, exit {} ms", module.name, module.drainInputsMs, module.exitLoopMs);
+    if (module.exitLoopMs > 0) {
+        LOG_INFO("{}: exit {} ms", module.name, module.exitLoopMs);
     }
 }
 ```
 
-A stage with a large `drainInputsMs` is what made the stop slow: since stages are torn down
-producers-first, everything downstream of it waits for that drain too. A large `exitLoopMs`
-means the stage was still busy when its turn came, usually finishing the batch it had
-already pulled.
+A large `exitLoopMs` means that stage was still inside `Process()` when its turn
+to stop came, and Stop() waited for it.
 
 ## Feeding a Running Pipeline
 
@@ -417,18 +462,21 @@ non-blocking producer loop wants.
 | `kNotSource` | the named module has inputs, so it is not a boundary source |
 | `kNotPassiveSource` | the source produces on its own; use a passive source instead |
 | `kQueueFull` | `TryPush()` only: an output edge is full right now |
-| `kClosed` | an output edge was shut down, i.e. `Stop()`/`Cancel()` is in progress |
+| `kClosed` | the Push entry is closed or an output edge is shut down, e.g. `Stop()` is in progress |
 
 Rules of the road:
 
 - **One producer thread** may call `Push`/`TryPush` at a time. The edges are single-producer
   queues, so a second caller would be a second producer; serialize it externally.
-- A fan-out passive source has several output edges. If a blocking `Push` fails (only
-  possible when the pipeline stops mid-call), some edges may already hold the message; the
-  return code says so, and the caller should treat that frame as partially delivered. A
-  stopping pipeline reporting `kClosed` is the common case.
-- `Stop()` drains what was pushed, exactly like a self-feeding source: after `Stop()` returns,
-  every accepted message has been processed. `Cancel()` discards it.
+- A fan-out passive source has several output edges. Push fan-out is not an atomic
+  broadcast across edges: if a blocking `Push()` races with `Stop()`, some earlier edges
+  may accept the message while a later edge is closed and refuses it. The call returns
+  failure as a whole (never reports overall success when any output failed); already
+  delivered copies are not rolled back and are cleaned up as normal Stop discards. A
+  failed Push must not be interpreted as "no output received the message".
+- `Stop()` discards the remaining queue backlog, including messages accepted from a
+  passive source: after `Stop()` returns, every accepted-but-unprocessed message is
+  counted in `EdgeSnapshot::discardedTotal`.
 - The framework does not attach a timestamp to messages. If an application needs event time,
   it carries it in its own payload; the caller decides what the sink's latency histogram measures.
 
@@ -449,7 +497,6 @@ context->SetSink(customSink);          // logs from this pipeline's module threa
 auto frames = context->Intern("detect.frames");  // resolve the name once
 context->Record(frames, 1.0);          // module-defined metric samples
 const auto metrics = context->GetReportedMetrics();
-const bool stopping = context->StopRequested();
 ```
 
 - `SetSink` routes records produced on this pipeline's module threads to the given
@@ -465,12 +512,13 @@ const bool stopping = context->StopRequested();
 - Metric names are prefixed with the module name (`"detect.frames"`), because the
   context is shared by the whole pipeline and a bare `"latency"` from two modules
   would be indistinguishable.
-- `RequestStop` is called by `Pipeline::Stop()` / `Pipeline::Cancel()` before the queues
-  are shut down, so long-running modules can leave their loop cooperatively.
+- There are no stop tokens on the context: `Stop()` is synchronous and waits for an
+  already-entered `Process()` call to return, so modules do not poll shutdown state.
 - `Profiler()` returns a per-pipeline `nexusflow::profiling::MetricsCollector`, so two
   pipelines that use identical module names no longer merge their timing samples.
 
-The context is created by `Pipeline::Impl` during `Init()`; modules that never call
+The context is created when the pipeline is built; `DeInit()` releases the pipeline's
+runtime resources and `GetContext()` returns null afterwards. Modules that never call
 `GetContext()` behave exactly as before.
 
 ## Profiling a Module

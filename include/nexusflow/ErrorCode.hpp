@@ -15,6 +15,9 @@ enum ErrorCode {
     /// Start() was asked for the strict lifecycle on a topology or queue policy
     /// the strict contract does not cover yet (see PipelineContext).
     FAILED_STRICT_MODE_UNSUPPORTED,
+    /// DeInit() was called while the pipeline was still running or a previous
+    /// Stop() did not complete successfully. Call Stop() first.
+    FAILED_PIPELINE_NOT_STOPPED,
 };
 
 } // namespace nexusflow
