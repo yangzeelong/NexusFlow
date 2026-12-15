@@ -59,10 +59,10 @@ struct EdgeSnapshot {
  *
  * processedTotal and droppedTotal count messages; failedTotal counts invocations
  * that threw (per call, not per message), so the three are NOT a per-message
- * conservation identity -- a throwing invocation adds 1 to failedTotal.
- * droppedTotal covers messages the module could not hand downstream (a full or
- * closed queue) plus joined groups that expired; joinExpiredTotal is the part
- * of that which expired.
+ * conservation identity -- a throwing batch of N adds 1 to failedTotal, and may
+ * have delivered some messages before throwing. droppedTotal covers messages the
+ * module could not hand downstream (a full or closed queue) plus joined groups
+ * that expired; joinExpiredTotal is the part of that which expired.
  *
  * The `exitLoopMs` field answers "where did the stop go": it is the timing of
  * the most recent Stop(), which is the part of a pipeline's lifetime that a

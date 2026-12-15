@@ -95,16 +95,6 @@ public:
     /// Builds a valid "sources first, sinks last" topological actor order.
     void BuildTopologicalOrder(std::vector<std::string>& order) const;
 
-    /// Closes the Push entry, shuts every queue down so blocked Push/Pull calls
-    /// wake up, and waits for admitted Push calls to leave.
-    void ClosePushAndShutdownQueues();
-
-    /// Stops/joins the shared pool (if any) and detaches it from every actor.
-    void ReleaseThreadPool();
-
-    /// Clears every edge backlog, counting the discarded messages on the edge.
-    void ClearQueues();
-
     /// Implements Pipeline::Stop(); the caller holds controlMutex and has
     /// verified running == true. Only Pipeline::Stop() calls this.
     ErrorCode StopInternal();

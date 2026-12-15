@@ -1,12 +1,9 @@
 #ifndef NEXUSFLOW_COMMON_OPTIONAL_HPP_
 #define NEXUSFLOW_COMMON_OPTIONAL_HPP_
 
-#include <functional>
 #include <memory>
-#include <new>
-#include <stdexcept>
 #include <type_traits>
-#include <utility>
+#include <stdexcept>
 
 template <class T>
 struct is_always_false : std::false_type {};

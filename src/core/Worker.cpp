@@ -13,8 +13,8 @@
 
 namespace nexusflow { namespace core {
 
-/// Messages one StepOnce() turn may move before it hands the slot back.
-/// Bounded so a busy module cannot starve its slot mates.
+/// Messages (or batches) one StepOnce() turn may move before it hands the
+/// slot back. Bounded so a busy module cannot starve its slot mates.
 constexpr int kStepTurns = 16;
 
 namespace {
@@ -233,23 +233,6 @@ void Worker::RecordExecutionError(const std::string& message) {
     }
 }
 
-Worker::InvokeResult Worker::InvokeProcess(Message& message, const char* suffix) {
-    try {
-        return m_modulePtr->ProcessTimed(message) ? InvokeResult::kProduced : InvokeResult::kNoOutput;
-    } catch (const std::exception& e) {
-        LOG_ERROR("Module '{}' threw while processing{}: {}", m_modulePtr->GetModuleName(), suffix, e.what());
-        AddFailed();
-        RecordExecutionError(e.what());
-        m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
-    } catch (...) {
-        LOG_ERROR("Module '{}' threw an unknown exception while processing{}.", m_modulePtr->GetModuleName(), suffix);
-        AddFailed();
-        RecordExecutionError("unknown exception");
-        m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
-    }
-    return InvokeResult::kFailed;
-}
-
 void Worker::PublishExit() {
     std::lock_guard<std::mutex> lock(m_loopMutex);
     if (!m_loopExited) {
@@ -308,18 +291,25 @@ void Worker::WorkLoop() {
                 if (isSourceModule) {
                     // Source Module Loop
                     bool produced = false;
-                    {
+                    try {
                         OptionalScopeTimer processTimer(m_profileTimers, Profiler(), m_processTimer, 5000,
                                                         __FILE__, __LINE__);
-                        const InvokeResult result = InvokeProcess(emptyMessage, "");
-                        produced = result == InvokeResult::kProduced;
+                        produced = m_modulePtr->ProcessTimed(emptyMessage);
                         if (produced) {
                             AddProcessed(1);
                         }
                         // Hand the counters to snapshot readers once per iteration.
-                        if (result != InvokeResult::kFailed) {
-                            PublishCounters();
-                        }
+                        PublishCounters();
+                    } catch (const std::exception& e) {
+                        LOG_ERROR("Module '{}' threw while processing: {}", moduleName, e.what());
+                        AddFailed();
+                        RecordExecutionError(e.what());
+                        m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+                    } catch (...) {
+                        LOG_ERROR("Module '{}' threw an unknown exception while processing.", moduleName);
+                        AddFailed();
+                        RecordExecutionError("unknown exception");
+                        m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                     }
                     if (!produced) {
                         // An empty invocation either produced nothing to hand over
@@ -364,8 +354,19 @@ void Worker::WorkLoop() {
                                                 __FILE__, __LINE__);
                         Profiler().IncrementAverage(m_processTimer, 1);
                     }
-                    if (InvokeProcess(inputMessage, "") != InvokeResult::kFailed) {
+                    try {
+                        m_modulePtr->ProcessTimed(inputMessage);
                         AddProcessed(1);
+                    } catch (const std::exception& e) {
+                        LOG_ERROR("Module '{}' threw while processing: {}", moduleName, e.what());
+                        AddFailed();
+                        RecordExecutionError(e.what());
+                        m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+                    } catch (...) {
+                        LOG_ERROR("Module '{}' threw an unknown exception while processing.", moduleName);
+                        AddFailed();
+                        RecordExecutionError("unknown exception");
+                        m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                     }
                     if (m_profileTimers) {
                         Profiler().EndAverage(m_processTimer);
@@ -461,8 +462,21 @@ void Worker::RunJoin() {
             if (messageMap.size() == expectedInputCount) {
                 // One joined group is one Message and one invocation.
                 Message joinedMessage = MakeMessage(std::move(messageMap));
-                if (InvokeProcess(joinedMessage, " a joined message") != InvokeResult::kFailed) {
+                try {
+                    m_modulePtr->ProcessTimed(joinedMessage);
                     AddProcessed(1);
+                } catch (const std::exception& e) {
+                    LOG_ERROR("Module '{}' threw while processing a joined message: {}",
+                              m_modulePtr->GetModuleName(), e.what());
+                    AddFailed();
+                    RecordExecutionError(e.what());
+                    m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+                } catch (...) {
+                    LOG_ERROR("Module '{}' threw an unknown exception while processing a joined message.",
+                              m_modulePtr->GetModuleName());
+                    AddFailed();
+                    RecordExecutionError("unknown exception");
+                    m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                 }
                 cacheArrivalMs.erase(messageId);
                 it = messageCache.erase(it); // remove the message from cache
@@ -584,11 +598,28 @@ bool Worker::StepOnce() {
         }
         if (m_inputQueueMap.empty()) {
             Message emptyMessage;
-            const InvokeResult result = InvokeProcess(emptyMessage, "");
-            if (result != InvokeResult::kProduced) {
+            bool produced = false;
+            try {
+                produced = m_modulePtr->ProcessTimed(emptyMessage);
+                if (produced) {
+                    AddProcessed(1);
+                }
+            } catch (const std::exception& e) {
+                LOG_ERROR("Module '{}' threw while processing: {}", m_modulePtr->GetModuleName(), e.what());
+                AddFailed();
+                RecordExecutionError(e.what());
+                m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+                break;
+            } catch (...) {
+                LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_modulePtr->GetModuleName());
+                AddFailed();
+                RecordExecutionError("unknown exception");
+                m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                 break;
             }
-            AddProcessed(1);
+            if (!produced) {
+                break;
+            }
             --room;
             didWork = true;
             continue;
@@ -601,10 +632,22 @@ bool Worker::StepOnce() {
             stopDuringStep = true;
             break;
         }
-        if (InvokeProcess(inputMessage, "") == InvokeResult::kFailed) {
+        try {
+            m_modulePtr->ProcessTimed(inputMessage);
+            AddProcessed(1);
+        } catch (const std::exception& e) {
+            LOG_ERROR("Module '{}' threw while processing: {}", m_modulePtr->GetModuleName(), e.what());
+            AddFailed();
+            RecordExecutionError(e.what());
+            m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+            break;
+        } catch (...) {
+            LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_modulePtr->GetModuleName());
+            AddFailed();
+            RecordExecutionError("unknown exception");
+            m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
             break;
         }
-        AddProcessed(1);
         --room;
         didWork = true;
     }

@@ -195,19 +195,6 @@ private:
         RecordDropEvent(outputName, DropReason::kQueueFull);
     }
 
-    /// Under kDropCurrent, refuses and counts the whole message when any output
-    /// is full. Returns true when the caller must stop dispatching.
-    bool RefusedByDropPolicy() {
-        if (m_policy != QueueFullPolicy::kDropCurrent) {
-            return false;
-        }
-        if (const std::string* full = FirstFullOutput()) {
-            RecordPolicyDrop(*full);
-            return true;
-        }
-        return false;
-    }
-
     /// Remembers one drop for OnDropped(); allocation-free: `to` is a stable map key.
     void RecordDropEvent(const std::string& outputName, DropReason reason) {
         if (m_pendingDrop.count == 0) {
