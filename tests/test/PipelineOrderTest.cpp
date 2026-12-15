@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -60,6 +61,40 @@ TEST(PipelineOrderTest, InitFollowsGraphEdgesAndDeInitReversesThem) {
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
     const std::vector<std::string> expectedAfterDeInit{"first", "second", "third", "third", "second", "first"};
     EXPECT_EQ(order, expectedAfterDeInit);
+}
+
+TEST(PipelineOrderTest, DeInitFollowsReverseTopologyOnADiamondGraph) {
+    std::vector<std::string> order;
+    auto source = std::make_shared<OrderRecordingModule>("source", &order);
+    auto left = std::make_shared<OrderRecordingModule>("left", &order);
+    auto right = std::make_shared<OrderRecordingModule>("right", &order);
+    auto sink = std::make_shared<OrderRecordingModule>("sink", &order);
+
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(left)
+                        .AddModule(right)
+                        .AddModule(sink)
+                        .Connect("source", "left")
+                        .Connect("source", "right")
+                        .Connect("left", "sink")
+                        .Connect("right", "sink")
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    const std::size_t afterInit = order.size();
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+    ASSERT_EQ(order.size(), afterInit + 4u);
+    const std::vector<std::string> deinit(order.begin() + static_cast<std::ptrdiff_t>(afterInit), order.end());
+    EXPECT_EQ(deinit.front(), "sink") << "the sink must be deinitialized first (reverse topological order)";
+    EXPECT_EQ(deinit.back(), "source") << "the source must be deinitialized last";
+    const auto pos = [&](const std::string& name) {
+        return std::find(deinit.begin(), deinit.end(), name) - deinit.begin();
+    };
+    EXPECT_LT(pos("sink"), pos("left"));
+    EXPECT_LT(pos("sink"), pos("right"));
+    EXPECT_LT(pos("left"), pos("source"));
+    EXPECT_LT(pos("right"), pos("source"));
 }
 
 // A module whose Configure() rejects its configuration.

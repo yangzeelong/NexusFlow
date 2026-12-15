@@ -221,12 +221,33 @@ void Worker::LoadConfig() {
 }
 
 ErrorCode Worker::Stop() {
-    // Idempotent by design: the pipeline and the owning ModuleActor can both
-    // request a stop (for example from ~Pipeline after an explicit Stop).
+    // Idempotent by design: it only publishes the stop request and wakes the
+    // execution path; the owning thread owner waits for the actual exit.
     LOG_TRACE("Stopping worker for module: {}", m_modulePtr->GetModuleName());
-    m_stopFlag.store(true);
+    m_stopFlag.store(true, std::memory_order_release);
     return ErrorCode::SUCCESS;
 }
+
+void Worker::RecordExecutionError(const std::string& message) {
+    if (m_context && m_modulePtr) {
+        m_context->RecordRunError(m_modulePtr->GetModuleName(), message);
+    }
+}
+
+void Worker::PublishExit() {
+    std::lock_guard<std::mutex> lock(m_loopMutex);
+    if (!m_loopExited) {
+        m_loopExited = true;
+        m_loopCv.notify_all();
+    }
+}
+
+void Worker::WaitUntilExited() {
+    std::unique_lock<std::mutex> lock(m_loopMutex);
+    m_loopCv.wait(lock, [this] { return m_loopExited; });
+}
+
+void Worker::MarkExited() { PublishExit(); }
 
 void Worker::WorkLoop() {
     LOG_DEBUG("Worker for module '{}' started", m_modulePtr->GetModuleName());
@@ -264,7 +285,7 @@ void Worker::WorkLoop() {
         Message emptyMessage;
         Message inputMessage;
 
-        while (!m_stopFlag.load()) {
+        while (!StopObserved()) {
             // Queue plumbing sits outside the module calls; a stray exception here
             // must not take the worker thread (and with it the process) down.
             try {
@@ -283,10 +304,12 @@ void Worker::WorkLoop() {
                     } catch (const std::exception& e) {
                         LOG_ERROR("Module '{}' threw while processing: {}", moduleName, e.what());
                         AddFailed();
+                        RecordExecutionError(e.what());
                         m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
                     } catch (...) {
                         LOG_ERROR("Module '{}' threw an unknown exception while processing.", moduleName);
                         AddFailed();
+                        RecordExecutionError("unknown exception");
                         m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                     }
                     if (!produced) {
@@ -315,7 +338,16 @@ void Worker::WorkLoop() {
                                                      __FILE__, __LINE__);
                         hasMessage = PullMessage(inputMessage, m_inputWait);
                     }
-                    if (!hasMessage) continue;
+                    if (!hasMessage) {
+                        if (StopObserved()) {
+                            break;
+                        }
+                        continue;
+                    }
+                    if (DropPulledMessageIfStopping()) {
+                        inputMessage = Message();
+                        break;
+                    }
 
                     if (m_profileTimers) {
                         Profiler().StartAverage(m_processTimer,
@@ -329,10 +361,12 @@ void Worker::WorkLoop() {
                     } catch (const std::exception& e) {
                         LOG_ERROR("Module '{}' threw while processing: {}", moduleName, e.what());
                         AddFailed();
+                        RecordExecutionError(e.what());
                         m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
                     } catch (...) {
                         LOG_ERROR("Module '{}' threw an unknown exception while processing.", moduleName);
                         AddFailed();
+                        RecordExecutionError("unknown exception");
                         m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                     }
                     if (m_profileTimers) {
@@ -351,53 +385,16 @@ void Worker::WorkLoop() {
         }
     }
 
-    // One final callback on the worker thread. Stop() joins before it closes the
-    // outputs, so a tail message staged by OnStop(kNormal) still reaches a live edge.
-    RunFinalCallback();
-
     ::nexusflow::log::detail::ResetThreadSink();
     // The loop is done writing, so a snapshot taken while we join still sees
     // every message this run recorded.
     PublishCounters();
-    // Published last: a joiner that sees this true also sees everything above.
-    {
-        std::lock_guard<std::mutex> lock(m_loopMutex);
-        m_loopExited = true;
-    }
+    // Published last: a waiter that sees this true also sees everything above.
+    PublishExit();
     LOG_DEBUG("Worker for module '{}' finished.", m_modulePtr->GetModuleName());
 }
 
-void Worker::RunFinalCallback() {
-    if (!m_modulePtr) {
-        return;
-    }
-    const StopMode mode = static_cast<StopMode>(m_stopMode.load(std::memory_order_relaxed));
-    if (mode == StopMode::kPlain) {
-        return;
-    }
-    // One opt-in for the whole callback: a module that does not declare stop
-    // work is never called, whether the run ended normally or was cancelled.
-    if (!m_modulePtr->HasStopWork()) {
-        return;
-    }
-    const ModuleStopKind kind =
-        mode == StopMode::kDrain ? ModuleStopKind::kNormal : ModuleStopKind::kCancelled;
-    try {
-        m_modulePtr->RunOnStop(kind);
-    } catch (const std::exception& e) {
-        LOG_ERROR("Module '{}' threw from its OnStop callback: {}", m_modulePtr->GetModuleName(), e.what());
-        AddFailed();
-        m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
-    } catch (...) {
-        LOG_ERROR("Module '{}' threw an unknown exception from its OnStop callback.", m_modulePtr->GetModuleName());
-        AddFailed();
-        m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
-    }
-}
-
 void Worker::RunJoin() {
-    // TODO: 如何优化呢，现在只有单Batch, 并且需要测试下内存占用.
-
     // Key: message id, value: map of source module name and message.
     // Keyed by the full 64-bit message id (this used to be int and truncated it).
     std::unordered_map<uint64_t, std::unordered_map<std::string, Message>> messageCache;
@@ -414,7 +411,7 @@ void Worker::RunJoin() {
     messageCache.reserve(std::max<std::size_t>(expectedInputCount, 8));
     cacheArrivalMs.reserve(std::max<std::size_t>(expectedInputCount, 8));
 
-    while (!m_stopFlag.load()) {
+    while (!StopObserved()) {
         uint64_t currentTimeMs = static_cast<uint64_t>(
             std::chrono::duration_cast<time::Ms>(time::Now().time_since_epoch()).count());
         // A join pass can abandon several groups; OnDropped() is opt-in and the
@@ -443,8 +440,20 @@ void Worker::RunJoin() {
             }
         }
 
+        // A stop request or closed inputs mean no new work unit may start: leave
+        // the cache for the stop cleanup below instead of invoking Process().
+        if (StopObserved()) {
+            PublishCounters();
+            break;
+        }
+
         // check message is already in cache
+        bool stopDuringPass = false;
         for (auto it = messageCache.begin(); it != messageCache.end();) {
+            if (StopObserved()) {
+                stopDuringPass = true;
+                break;
+            }
             auto messageId = it->first;
             auto& messageMap = it->second;
 
@@ -461,11 +470,13 @@ void Worker::RunJoin() {
                     LOG_ERROR("Module '{}' threw while processing a joined message: {}",
                               m_modulePtr->GetModuleName(), e.what());
                     AddFailed();
+                    RecordExecutionError(e.what());
                     m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
                 } catch (...) {
                     LOG_ERROR("Module '{}' threw an unknown exception while processing a joined message.",
                               m_modulePtr->GetModuleName());
                     AddFailed();
+                    RecordExecutionError("unknown exception");
                     m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                 }
                 cacheArrivalMs.erase(messageId);
@@ -473,60 +484,19 @@ void Worker::RunJoin() {
             } else {
                 const auto arrivalIt = cacheArrivalMs.find(messageId);
                 const bool joinTimedOut = arrivalIt != cacheArrivalMs.end() && currentTimeMs - arrivalIt->second >= timeoutMs;
-                // A drain only means "stop waiting for inputs that cannot arrive".
-                // As long as this stage reads from an open input it keeps converting
-                // them, so the decision to forward an incomplete join group belongs
-                // to the iteration that sees every input closed, not to every
-                // iteration while draining. Deciding earlier counts the missing side
-                // as dropped on each pass and leaves the producer's messages unread
-                // for the whole stop timeout.
-                bool nextIterationPlanned = false;
-                for (auto& queuePair : m_inputQueueMap) {
-                    if (!queuePair.second->isShutdown()) {
-                        nextIterationPlanned = true;
-                        break;
+                if (joinTimedOut) {
+                    // A timeout is a high-frequency event under overload: count
+                    // it, do not log one WARN per message (a log flood would
+                    // itself throttle the loop). Every partial in the cache is
+                    // one joined message that never reaches the module, so it
+                    // counts as dropped output and join expiry.
+                    const std::size_t present = messageMap.size();
+                    AddDropped(present);
+                    AddJoinExpired(present);
+                    joinDroppedThisPass += present;
+                    if (arrivalIt != cacheArrivalMs.end()) {
+                        cacheArrivalMs.erase(arrivalIt);
                     }
-                }
-                const bool drainGaveUp = m_drainRequested.load() && !nextIterationPlanned;
-                const bool timedOut = joinTimedOut || drainGaveUp;
-                if (timedOut) {
-                    if (drainGaveUp && !joinTimedOut) {
-                        LOG_DEBUG("Drain requested; forwarding incomplete message {} without waiting for the missing inputs",
-                                  messageId);
-                        // Count the members before the move: a moved-from map is
-                        // empty, so reading its size afterwards would report every
-                        // input as missing instead of only the absent ones.
-                        const std::size_t present = messageMap.size();
-                        Message joinedMessage = MakeMessage(std::move(messageMap));
-                        const std::size_t missing = expectedInputCount > present ? expectedInputCount - present : 0;
-                        try {
-                            m_modulePtr->ProcessTimed(joinedMessage);
-                            AddProcessed(1);
-                        } catch (const std::exception& e) {
-                            LOG_ERROR("Module '{}' threw while processing a partially joined batch: {}",
-                                      m_modulePtr->GetModuleName(), e.what());
-                            AddFailed();
-                            m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
-                        } catch (...) {
-                            LOG_ERROR("Module '{}' threw an unknown exception while processing a partially joined batch.",
-                                      m_modulePtr->GetModuleName());
-                            AddFailed();
-                            m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
-                        }
-                        AddDropped(missing);
-                        AddJoinExpired(missing);
-                        joinDroppedThisPass += missing;
-                    } else {
-                        // A timeout is a high-frequency event under overload: count
-                        // it, do not log one WARN per message (a log flood would
-                        // itself throttle the loop). Every partial in the cache is
-                        // one joined message that never reaches the module, so it
-                        // counts as dropped output.
-                        AddDropped(messageMap.size());
-                        AddJoinExpired(messageMap.size());
-                        joinDroppedThisPass += messageMap.size();
-                    }
-                    cacheArrivalMs.erase(arrivalIt);
                     it = messageCache.erase(it);
                 } else {
                     ++it;
@@ -543,65 +513,28 @@ void Worker::RunJoin() {
             m_modulePtr->NotifyDropped(info);
         }
 
-#if 0
-        // Print the current state of the message cache.
-        LOG_TRACE("Message cache state:");
-        for (auto& pair : messageCache) {
-            LOG_TRACE("Message ID: {}", pair.first);
-            for (auto& innerPair : pair.second) {
-                LOG_TRACE("Source module: {}", innerPair.first);
-            }
-        }
-#endif
-
         // One iteration is one snapshot boundary. RunJoin() reaches here
         // once per pass whatever happened inside it, including the paths that
         // only drop or only forward, so readers see every recorded number.
         PublishCounters();
+        if (stopDuringPass) {
+            break;
+        }
     }
 
-    // The loop returns as soon as the stop flag is set, which can happen before
-    // the pass that would have seen every input closed. A normal drain must not
-    // lose a cached incomplete group just because the worker was between passes
-    // at that moment, so flush whatever is left here. Cancel and a plain stop
-    // leave the cache alone: only a drain forwards partial groups.
-    if (m_drainRequested.load()) {
-        std::uint64_t joinDroppedAtExit = 0;
-        for (auto it = messageCache.begin(); it != messageCache.end();) {
-            auto& messageMap = it->second;
-            const std::size_t present = messageMap.size();
-            Message joinedMessage = MakeMessage(std::move(messageMap));
-            const std::size_t missing = expectedInputCount > present ? expectedInputCount - present : 0;
-            try {
-                m_modulePtr->ProcessTimed(joinedMessage);
-                AddProcessed(1);
-            } catch (const std::exception& e) {
-                LOG_ERROR("Module '{}' threw while processing a partially joined batch: {}",
-                          m_modulePtr->GetModuleName(), e.what());
-                AddFailed();
-                m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
-            } catch (...) {
-                LOG_ERROR("Module '{}' threw an unknown exception while processing a partially joined batch.",
-                          m_modulePtr->GetModuleName());
-                AddFailed();
-                m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
-            }
-            AddDropped(missing);
-            AddJoinExpired(missing);
-            joinDroppedAtExit += missing;
-            it = messageCache.erase(it);
-        }
-        cacheArrivalMs.clear();
-        if (joinDroppedAtExit > 0 && m_modulePtr->m_dropEventsEnabled) {
-            DropInfo info;
-            info.from = m_modulePtr->GetModuleName();
-            // No single target edge: the group as a whole was abandoned.
-            info.reason = DropReason::kJoinTimeout;
-            info.count = joinDroppedAtExit;
-            m_modulePtr->NotifyDropped(info);
-        }
-        PublishCounters();
+    // Stop cleanup: private cached messages are discarded by their owner before
+    // the worker exits. They are counted by message count under droppedTotal and
+    // are NOT join expiries; no incomplete group is flushed or processed.
+    std::uint64_t cachedMessages = 0;
+    for (const auto& entry : messageCache) {
+        cachedMessages += entry.second.size();
     }
+    if (cachedMessages > 0) {
+        AddDropped(cachedMessages);
+    }
+    messageCache.clear();
+    cacheArrivalMs.clear();
+    PublishCounters();
 }
 
 std::size_t Worker::OutputRoom() const {
@@ -655,7 +588,7 @@ bool Worker::OutputsHaveRoom() const {
 }
 
 bool Worker::StepOnce() {
-    if (m_stopFlag.load(std::memory_order_relaxed)) {
+    if (StopObserved()) {
         MarkExited();
         return false;
     }
@@ -677,7 +610,12 @@ bool Worker::StepOnce() {
     // Process() emits at most one logical output, so counting the room down by
     // one per invocation is exact.
     std::size_t room = OutputRoom();
+    bool stopDuringStep = false;
     for (int turn = 0; turn < kStepTurns && room > 0; ++turn) {
+        if (StopObserved()) {
+            stopDuringStep = true;
+            break;
+        }
         if (m_inputQueueMap.empty()) {
             Message emptyMessage;
             bool produced = false;
@@ -689,11 +627,13 @@ bool Worker::StepOnce() {
             } catch (const std::exception& e) {
                 LOG_ERROR("Module '{}' threw while processing: {}", m_modulePtr->GetModuleName(), e.what());
                 AddFailed();
+                RecordExecutionError(e.what());
                 m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
                 break;
             } catch (...) {
                 LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_modulePtr->GetModuleName());
                 AddFailed();
+                RecordExecutionError("unknown exception");
                 m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                 break;
             }
@@ -708,17 +648,23 @@ bool Worker::StepOnce() {
         if (!TryPullMessage(inputMessage)) {
             break;
         }
+        if (DropPulledMessageIfStopping()) {
+            stopDuringStep = true;
+            break;
+        }
         try {
             m_modulePtr->ProcessTimed(inputMessage);
             AddProcessed(1);
         } catch (const std::exception& e) {
             LOG_ERROR("Module '{}' threw while processing: {}", m_modulePtr->GetModuleName(), e.what());
             AddFailed();
+            RecordExecutionError(e.what());
             m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
             break;
         } catch (...) {
             LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_modulePtr->GetModuleName());
             AddFailed();
+            RecordExecutionError("unknown exception");
             m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
             break;
         }
@@ -732,12 +678,22 @@ bool Worker::StepOnce() {
     if (didWork) {
         PublishCounters();
     }
+    if (stopDuringStep) {
+        MarkExited();
+    }
     return didWork;
 }
 
-void Worker::MarkExited() {
-    std::lock_guard<std::mutex> lock(m_loopMutex);
-    m_loopExited = true;
+bool Worker::DropPulledMessageIfStopping() {
+    if (!StopObserved()) {
+        return false;
+    }
+    // A message pulled concurrently with Stop() must be accounted as dropped,
+    // not started in a new Process() call after stopping was observed. This is
+    // a re-check only; no Process gate, lock, or extra state is added.
+    AddDropped(1);
+    PublishCounters();
+    return true;
 }
 
 bool Worker::TryPullMessage(Message& out) {
@@ -774,13 +730,7 @@ bool Worker::PullMessage(Message& out, std::chrono::milliseconds timeout) {
         return false;
     }
     const auto startTime = time::Now();
-    while (!m_stopFlag.load()) {
-        // Every input edge is closed, so nothing can arrive again: a stage with
-        // nothing left to receive returns immediately instead of idling out the
-        // whole wait.
-        if (AllInputsShutdown()) {
-            return false;
-        }
+    while (!StopObserved()) {
         if (time::Now() - startTime >= timeout) {
             return false;
         }

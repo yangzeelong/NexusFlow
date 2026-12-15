@@ -8,7 +8,7 @@
 - `PipelineContext::WithThreadPoolSize(n)`（链式）→ `Pipeline::Init()` 前设置。
   `0` = 关闭；`n` = 池线程数。
 - `Pipeline::Start()` 建池 → 把每个 `ModuleActor` 挂到池上（`AttachThreadPool`）→
-  启动线程；`Stop()`/`Cancel()` 在 actor 收尾之后 `StopAndJoin()` 并清空池。
+  启动线程；`Stop()` 在按拓扑顺序等待全部 actor 的 Worker 退出之后 `StopAndJoin()` 并清空池。
 - 融合（join）模块**不进池**，仍独占线程：`Worker::HasJoinInputs()` 为真时走原有
   `m_workThread`。
 - 计数契约不变：每个模块仍固定由**同一条**宿主线程 `StepOnce()`，所以

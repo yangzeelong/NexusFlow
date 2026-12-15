@@ -127,9 +127,13 @@ int main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
 
-        example::StopAndDeInit(*pipeline);
-
+        if (pipeline->Stop() != ErrorCode::SUCCESS) {
+            throw std::runtime_error("Stop() failed");
+        }
         LOG_INFO("Snapshot: {}", pipeline->GetSnapshot().ToString());
+        if (pipeline->DeInit() != ErrorCode::SUCCESS) {
+            throw std::runtime_error("DeInit() failed");
+        }
         for (const auto& metric : context->GetReportedMetrics()) {
             LOG_INFO("metric {}: samples={} avg={:.3f} ms", metric.name, metric.samples, metric.Average());
         }

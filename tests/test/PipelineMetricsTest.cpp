@@ -172,25 +172,27 @@ private:
 };
 
 // Gives the stream source a downstream edge that stops consuming on purpose.
-// Holding the first message until the pipeline asks to stop is what makes the
-// test deterministic: with a capacity-1 edge the source fills the queue and then
-// parks inside its next push, so the stop is guaranteed to refuse that push and
-// count a dropped message. A sleeping consumer (the previous version) only made
-// that likely, and it lost the race on a slow CI runner.
+// Holding the first message until the test releases it keeps the capacity-1 edge
+// full deterministically, so Stop() closes the edge while the source is parked
+// inside a Broadcast() attempt.
 class MetricsIdleSinkModule : public Module {
 public:
     explicit MetricsIdleSinkModule(const std::string& name) : Module(name) {}
 
+    void Release() { m_release.store(true, std::memory_order_release); }
+    bool Entered() const { return m_entered.load(std::memory_order_acquire); }
+
 protected:
     void Process(Message&) override {
-        for (;;) {
-            const std::shared_ptr<PipelineContext> context = GetContext();
-            if (context != nullptr && context->StopRequested()) {
-                return;
-            }
+        m_entered.store(true, std::memory_order_release);
+        while (!m_release.load(std::memory_order_acquire)) {
             std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
     }
+
+private:
+    std::atomic<bool> m_entered{false};
+    std::atomic<bool> m_release{false};
 };
 
 NEXUSFLOW_REGISTER_MODULE(MetricsStreamSourceModule);
@@ -215,20 +217,41 @@ TEST(PipelineMetricsTest, StopLeavesEveryEmittedMessageAccountedFor) {
 
     // Wait until the source is actually parked instead of sleeping for a fixed
     // window: the sink holds the first message, so the capacity-1 edge fills and
-    // the source's third push cannot complete. Once three pushes have been
-    // started and the edge is full, a stop has to refuse the push in flight.
+    // the source's third push cannot complete.
     constexpr int kParkWaitMs = 5000;
     bool parked = false;
     for (int waited = 0; waited < kParkWaitMs && !parked; ++waited) {
         const PipelineSnapshot snapshot = pipeline->GetSnapshot();
-        parked = source->Emitted() >= 3 && !snapshot.edges.empty() && snapshot.edges.front().size > 0;
+        parked = sink->Entered() && source->Emitted() >= 3 && !snapshot.edges.empty() &&
+                 snapshot.edges.front().size > 0;
         if (!parked) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
     ASSERT_TRUE(parked) << "source emitted " << source->Emitted() << " messages but the edge never filled";
 
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    std::atomic<int> stopCode{-1};
+    std::thread stopper([&]() { stopCode.store(static_cast<int>(pipeline->Stop()), std::memory_order_release); });
+
+    // Stop() shuts the edge down and wakes the source's parked Broadcast; wait
+    // for that refusal before releasing the sink, so Stop() is still waiting on
+    // the already-entered Process() call here.
+    bool sourceWoken = false;
+    for (int waited = 0; waited < kParkWaitMs && !sourceWoken; ++waited) {
+        const PipelineSnapshot snapshot = pipeline->GetSnapshot();
+        for (const ModuleSnapshot& module : snapshot.modules) {
+            if (module.name.find("stream-source") != std::string::npos && module.droppedTotal > 0) {
+                sourceWoken = true;
+            }
+        }
+        if (!sourceWoken) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    EXPECT_TRUE(sourceWoken);
+    sink->Release();
+    stopper.join();
+    ASSERT_EQ(stopCode.load(std::memory_order_acquire), static_cast<int>(ErrorCode::SUCCESS));
 
     const PipelineSnapshot metrics = pipeline->GetSnapshot();
     std::uint64_t sinkProcessed = 0;
@@ -242,14 +265,15 @@ TEST(PipelineMetricsTest, StopLeavesEveryEmittedMessageAccountedFor) {
         }
     }
 
-    // The drain hands the parked message to the sink, so the usual outcome is
-    // zero drops. What must hold every time is that no message disappears: each
-    // message the source started to emit was either processed by the sink or
-    // charged to the sender as dropped. Asserting a non-zero drop count instead
-    // made this a race -- it needed Stop() to catch a push in flight before the
-    // drain freed the slot, which a slow CI runner kept losing.
+    // Every message the source started to emit ended in exactly one place: the
+    // sink processed it, the sender could not push it (droppedTotal), or Stop()
+    // discarded it from the edge backlog (EdgeSnapshot::discardedTotal).
+    ASSERT_EQ(metrics.edges.size(), std::size_t(1));
+    const std::uint64_t edgeDiscarded = metrics.edges[0].discardedTotal;
     EXPECT_GT(sinkProcessed, std::uint64_t(0));
-    EXPECT_EQ(sinkProcessed + sourceDropped, static_cast<std::uint64_t>(source->Emitted()));
+    EXPECT_EQ(sinkProcessed + sourceDropped + edgeDiscarded, static_cast<std::uint64_t>(source->Emitted()));
+    EXPECT_EQ(metrics.edges[0].pushedTotal,
+              metrics.edges[0].poppedTotal + static_cast<std::uint64_t>(metrics.edges[0].size) + edgeDiscarded);
 
     // Drops are charged to the module that tried to send; the idle sink never
     // tried to send anything, so it must stay at zero.
@@ -260,11 +284,6 @@ TEST(PipelineMetricsTest, StopLeavesEveryEmittedMessageAccountedFor) {
         }
     }
 
-    // Accounting is per message: a processed message was popped from the edge
-    // queue, a dropped one was refused by it, so both are visible and neither is
-    // double counted. pushed can only grow by the messages the source emitted,
-    // so it is at least the sink's processed count.
-    ASSERT_EQ(metrics.edges.size(), std::size_t(1));
     EXPECT_GE(metrics.edges[0].pushedTotal, metrics.modules[1].processedTotal);
     EXPECT_GE(metrics.edges[0].poppedTotal, metrics.modules[1].processedTotal);
 }
@@ -298,22 +317,18 @@ TEST(PipelineMetricsTest, EdgeCountersReconcileWithBothEnds) {
     const ModuleSnapshot& sourceSnapshot = snapshot.modules[0];
     const ModuleSnapshot& sinkSnapshot = snapshot.modules[1];
 
-    // Producer side: an accepted push or a drop, nothing else.
-    EXPECT_EQ(sourceSnapshot.processedTotal + sourceSnapshot.droppedTotal, edge.pushedTotal)
+    // Producer side: each processed output either reached the edge or was
+    // refused as a drop during Stop().
+    EXPECT_EQ(sourceSnapshot.processedTotal, edge.pushedTotal + sourceSnapshot.droppedTotal)
         << sourceSnapshot.name;
-    // Both directions of the edge agree, including what is still queued.
-    EXPECT_EQ(edge.pushedTotal, edge.poppedTotal + edge.size) << edge.Name();
-    // Consumer side, where the ordering matters. The sink takes a batch off the
-    // edge and only then counts each message it processed, so a snapshot taken
-    // while it works can see poppedTotal ahead of the sink's counters but never
-    // behind them. Stopping the pipeline does not wait for a sink that is
-    // already inside a batch, so the run can legitimately end with messages in
-    // that gap -- the snapshot is not a quiesced one. Read the module first and
-    // the edge second is what keeps this direction sound.
-    ASSERT_GE(edge.poppedTotal, sinkSnapshot.processedTotal + sinkSnapshot.failedTotal) << sinkSnapshot.name;
-    // A clean run drops nothing on either side.
-    EXPECT_EQ(sourceSnapshot.droppedTotal, std::uint64_t(0)) << sourceSnapshot.name;
-    EXPECT_EQ(sinkSnapshot.droppedTotal, std::uint64_t(0)) << sinkSnapshot.name;
+    // Both directions of the edge agree, including backlog cleared by Stop().
+    EXPECT_EQ(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size) + edge.discardedTotal)
+        << edge.Name();
+    // Consumer side: after Stop() returns every popped message was processed,
+    // failed, or dropped because Stop was observed between Pull and Process.
+    EXPECT_EQ(sinkSnapshot.processedTotal + sinkSnapshot.failedTotal + sinkSnapshot.droppedTotal,
+              edge.poppedTotal)
+        << sinkSnapshot.name;
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -345,14 +360,18 @@ TEST(PipelineMetricsTest, ProcessedDroppedAndFailedAccountForEveryMessage) {
     const ModuleSnapshot& sourceSnapshot = snapshot.modules[0];
     EXPECT_EQ(sourceSnapshot.failedTotal, std::uint64_t(0)) << sourceSnapshot.name;
     EXPECT_LE(sourceSnapshot.joinExpiredTotal, sourceSnapshot.droppedTotal) << sourceSnapshot.name;
-    EXPECT_EQ(sourceSnapshot.processedTotal + sourceSnapshot.droppedTotal, snapshot.edges[0].pushedTotal)
+    EXPECT_EQ(sourceSnapshot.processedTotal, snapshot.edges[0].pushedTotal + sourceSnapshot.droppedTotal)
         << sourceSnapshot.name;
 
-    // The sink is the consumer: everything it popped was processed or failed.
+    // The sink is the consumer: everything it popped was processed, failed, or
+    // dropped after Stop was observed between Pull and Process.
     const ModuleSnapshot& sinkSnapshot = snapshot.modules[1];
-    EXPECT_EQ(sinkSnapshot.droppedTotal, std::uint64_t(0)) << sinkSnapshot.name;
-    EXPECT_LE(sinkSnapshot.processedTotal + sinkSnapshot.failedTotal, snapshot.edges[0].poppedTotal)
+    EXPECT_EQ(sinkSnapshot.processedTotal + sinkSnapshot.failedTotal + sinkSnapshot.droppedTotal,
+              snapshot.edges[0].poppedTotal)
         << sinkSnapshot.name;
+    EXPECT_EQ(snapshot.edges[0].pushedTotal,
+              snapshot.edges[0].poppedTotal + static_cast<std::uint64_t>(snapshot.edges[0].size) +
+                  snapshot.edges[0].discardedTotal);
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -377,6 +396,8 @@ TEST(PipelineMetricsTest, ThrowingProcessIsCountedAsFailed) {
     ASSERT_EQ(snapshot.modules.size(), std::size_t(2));
     EXPECT_GT(snapshot.modules[1].failedTotal, std::uint64_t(0)) << snapshot.modules[1].name;
     EXPECT_EQ(snapshot.modules[1].processedTotal, std::uint64_t(0)) << snapshot.modules[1].name;
+    EXPECT_EQ(snapshot.code, ErrorCode::FAILURE);
+    EXPECT_NE(snapshot.msg.find("throw-sink"), std::string::npos) << snapshot.msg;
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -516,7 +537,9 @@ TEST(PipelineMetricsTest, SnapshotCountersNeverRegressWhileThePipelineRuns) {
         }
     }
     EXPECT_GT(sinkProcessed, std::uint64_t(0));
-    EXPECT_EQ(sinkProcessed + sourceDropped, static_cast<std::uint64_t>(source->Emitted()));
+    const std::uint64_t edgeDiscarded =
+        finalSnapshot.edges.empty() ? 0 : finalSnapshot.edges.front().discardedTotal;
+    EXPECT_EQ(sinkProcessed + sourceDropped + edgeDiscarded, static_cast<std::uint64_t>(source->Emitted()));
 }
 
 } // namespace

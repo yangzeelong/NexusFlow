@@ -140,7 +140,7 @@ cmake --build build --config Release --parallel 16
 | 后缀/形式 | 含义 | 例子 |
 | --- | --- | --- |
 | `*Total` | **累计计数**："发生了几次"，只增不减；两次快照相减才有意义 | `pushedTotal`、`poppedTotal`、`discardedTotal`、`processedTotal`、`droppedTotal`、`joinExpiredTotal`、`failedTotal` |
-| `*Ms` | 毫秒值；**不要**在毫秒值上用 `*Total`——"total 多少毫秒"在 `items` 旁边读起来像计数 | `sumMs`（样本耗时之和）、`avgMs`、`p95Ms`、`p99Ms`、`minMs`、`maxMs`、`windowSpanMs`、`drainInputsMs`、`exitLoopMs`、`stopPipelineMs` |
+| `*Ms` | 毫秒值；**不要**在毫秒值上用 `*Total`——"total 多少毫秒"在 `items` 旁边读起来像计数 | `sumMs`（样本耗时之和）、`avgMs`、`p95Ms`、`p99Ms`、`minMs`、`maxMs`、`windowSpanMs`、`exitLoopMs`、`stopPipelineMs` |
 | 无后缀名词 | 此刻的瞬时值（gauge） | `size`、`capacity` |
 | `max*` | 自上次 `ResetMetrics()` 以来的极值（water mark） | `maxSize` |
 
@@ -175,13 +175,18 @@ cmake --build build --config Release --parallel 16
   本身已经是原子的。
 - `Pipeline::ResetMetrics()` **只清 water mark**（`maxSize`）；`*Total` 在流水线生命周期内
   永不回退，重新 `Start()` 也不清零。写新字段时别打破这条。
-- 停机计时（`PipelineSnapshot::stopPipelineMs`、`ModuleSnapshot::drainInputsMs`/`exitLoopMs`）是"最近一次停机"
+- 停机计时（`PipelineSnapshot::stopPipelineMs`、`ModuleSnapshot::exitLoopMs`）是"最近一次停机"
   的描述，**由 `Start()` 清零**：一次运行中的快照不该报上一轮是怎么结束的。它们不是 `*Total`，
   不受上一条约束。
-- 停止报告（`PipelineSnapshot::reason`/`drainComplete`/`executionSucceeded`/`errorModule`/`errorCode`）
-  是**本轮**结论，不是生命周期累计：`Start()` 记录各模块 `failedTotal`/`droppedTotal` 与各边 `discardedTotal`
-  的基线并清空报告，`Stop()`/`Cancel()` 用差值发布。因此上一轮的失败不会让干净重启被判失败，
-  累计计数仍单调。运行中 `reason == kNone`；`Cancel()` 恒为 `kCancelled` 且 `drainComplete == false`。
+- 执行结果（`PipelineSnapshot::code`/`msg`）是**本轮**结论，不是生命周期累计，也不使用
+  per-run counter baseline 差分：`Start()` 清空该结果与停机计时，Worker 捕获第一个模块调用失败时
+  记录 `code=FAILURE` 与包含模块名/原因的 `msg`，`Stop()` 只返回停止操作本身的结果，不因丢弃
+  backlog 判定失败，也不抹掉已记录的执行错误。累计 `*Total` 仍单调；上一轮的失败不会让干净
+  重启被判失败。
+- 立即停止下，`Stop()` 先把队列 shutdown（唤醒阻塞 Push/Pull），再等待 Push 退出并按 Source→Sink
+  逐个同步停止 Actor；`ConcurrentQueue`/`SpscQueue` shutdown 后拒绝新的 Push/Pull 并保留 backlog
+  到 `clear()` 计入 `discardedTotal`。已进入 `Process()` 的调用允许返回；`Pull` 成功但尚未进入
+  `Process()` 时若观察到停止/队列关闭，计入对应 Worker 的 `droppedTotal`。
 
 ---
 

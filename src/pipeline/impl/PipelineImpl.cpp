@@ -1,10 +1,14 @@
 #include "PipelineImpl.hpp"
 #include "base/Graph.hpp"
 #include <nexusflow/ModuleFactory.hpp>
+#include <algorithm>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace nexusflow {
 
@@ -45,9 +49,6 @@ std::shared_ptr<ActorNode> Pipeline::Impl::GetOrCreateActorNode(const std::share
 
     // 2. 创建 ActiveNode 并存入 map
     auto actorNode = std::make_shared<ActorNode>(module, config, context);
-    // Expected losses during the graceful drain are routed through the pipeline
-    // flag instead of each producer warning once per message.
-    actorNode->SetShutdownFlag(&drainInProgress);
     actorModuleMap.emplace(nodeName, actorNode);
 
     return actorNode;
@@ -60,7 +61,7 @@ ErrorCode Pipeline::Impl::Init() {
     }
     LOG_TRACE("Try init pipeline with graph, [graphName={}]", graph->getName());
 
-    // One context per pipeline instance; rebuilt when Init() runs again.
+    // One context per pipeline instance; rebuilt for a new pipeline build.
     context = std::make_shared<PipelineContext>(graph->getName().empty() ? std::string("pipeline")
                                                                         : graph->getName());
 
@@ -101,10 +102,7 @@ ErrorCode Pipeline::Impl::Init() {
         queues.push_back(std::move(queue));
 
         // Store actors in the order the graph exposes them. The edge list comes
-        // from a BFS over the DAG, so producers are recorded before consumers;
-        // Pipeline::Init/Start walk this order forward and DeInit reverses it.
-        // (A std::set here used to order actors by shared_ptr address, which is
-        // arbitrary and made init/start/teardown order nondeterministic.)
+        // from a BFS over the DAG, so producers are recorded before consumers.
         if (seenActors.insert(srcActorNode.get()).second) {
             actorOrderedNodes.push_back(srcActorNode);
         }
@@ -116,112 +114,94 @@ ErrorCode Pipeline::Impl::Init() {
     CHECK(actorModuleMap.size() == actorOrderedNodes.size(), "actorModuleMap size != actorOrderedNodes size, [{} != {}]",
           actorModuleMap.size(), actorOrderedNodes.size());
 
-    graphReady = true;
     return ErrorCode::SUCCESS;
 }
 
-void Pipeline::Impl::CaptureRunBaseline() {
-    std::vector<ModuleBaseline> baseline;
-    baseline.reserve(actorOrderedNodes.size());
-    for (const auto& actor : actorOrderedNodes) {
-        if (!actor) {
-            continue;
-        }
-        ModuleBaseline entry;
-        entry.name = actor->GetModuleName();
-        entry.failedTotal = actor->FailedCount();
-        entry.droppedTotal = actor->DroppedCount();
-        baseline.push_back(std::move(entry));
-    }
-    std::uint64_t discarded = 0;
-    for (const auto& queue : queues) {
-        if (queue) {
-            discarded += queue->GetStats().discardedTotal;
-        }
-    }
-    std::lock_guard<std::mutex> lock(stopReportMutex);
-    runBaseline = std::move(baseline);
-    runBaselineDiscarded = discarded;
-    // A new run has not been verified yet: the verdict belongs to the stop.
-    stopReport = StopReport();
-}
-
-void Pipeline::Impl::PublishStopReport(bool normalStop) {
-    StopReport report;
-    report.drainComplete = normalStop;
-    if (!normalStop) {
-        report.reason = StopReason::kCancelled;
-        std::lock_guard<std::mutex> lock(stopReportMutex);
-        stopReport = std::move(report);
+void Pipeline::Impl::BuildTopologicalOrder(std::vector<std::string>& order) const {
+    order.clear();
+    if (!graph) {
         return;
     }
+    std::unordered_map<std::string, std::size_t> rank;
+    rank.reserve(actorOrderedNodes.size());
+    for (std::size_t i = 0; i < actorOrderedNodes.size(); ++i) {
+        if (actorOrderedNodes[i]) {
+            rank[actorOrderedNodes[i]->GetModuleName()] = i;
+        }
+    }
 
-    // Compare this run's counters against the baseline captured by Start(), so a
-    // failure from an earlier run cannot condemn a clean restart. Counters are
-    // stable here: Stop() only publishes after every worker has been joined.
-    bool lost = false;
-    std::string firstFailed;
-    std::string firstDropped;
-    for (const auto& base : runBaseline) {
-        const auto actorIt = actorModuleMap.find(base.name);
-        if (actorIt == actorModuleMap.end() || !actorIt->second) {
+    std::unordered_map<std::string, std::vector<std::string>> downstream;
+    std::unordered_map<std::string, std::size_t> indegree;
+    for (const auto& name : rank) {
+        indegree[name.first] = 0;
+    }
+    for (const auto& edge : graph->toEdgeListBFS()) {
+        const auto src = edge.srcNodePtr.lock();
+        const auto dst = edge.dstNodePtr.lock();
+        if (!src || !dst || src->name == dst->name) {
             continue;
         }
-        const std::shared_ptr<ActorNode>& actor = actorIt->second;
-        const std::uint64_t failed = actor->FailedCount();
-        const std::uint64_t dropped = actor->DroppedCount();
-        if (failed > base.failedTotal) {
-            lost = true;
-            if (firstFailed.empty()) {
-                firstFailed = base.name;
+        if (rank.find(src->name) == rank.end() || rank.find(dst->name) == rank.end()) {
+            continue;
+        }
+        downstream[src->name].push_back(dst->name);
+        ++indegree[dst->name];
+    }
+
+    // Stable Kahn: ready nodes are emitted in graph/BFS actor order so repeated
+    // runs produce the exact same Source -> Sink sequence.
+    std::set<std::pair<std::size_t, std::string>> ready;
+    for (const auto& name : rank) {
+        if (indegree[name.first] == 0) {
+            ready.emplace(name.second, name.first);
+        }
+    }
+    while (!ready.empty()) {
+        const std::string name = ready.begin()->second;
+        ready.erase(ready.begin());
+        order.push_back(name);
+        const auto it = downstream.find(name);
+        if (it == downstream.end()) {
+            continue;
+        }
+        for (const auto& dst : it->second) {
+            const auto degreeIt = indegree.find(dst);
+            if (degreeIt == indegree.end()) {
+                continue;
+            }
+            if (degreeIt->second > 0) {
+                --degreeIt->second;
+            }
+            if (degreeIt->second == 0) {
+                ready.emplace(rank[dst], dst);
             }
         }
-        // Any delivered-loss this run is unexpected for a lossless drain. A
-        // deliberately dropping policy would report its refused messages here, but
-        // strict mode forbids such a policy (see PipelineContext).
-        if (dropped > base.droppedTotal) {
-            lost = true;
-            if (firstDropped.empty()) {
-                firstDropped = base.name;
+    }
+}
+
+PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Message& msg, bool blocking) {
+    // Gate registration: check that the entry is open and register this call in
+    // the SAME critical section, so Stop() cannot close the entry between them.
+    {
+        std::lock_guard<std::mutex> lock(pushMutex);
+        if (!acceptingPushes) {
+            return running.load(std::memory_order_acquire) ? PushResult::kClosed : PushResult::kNotRunning;
+        }
+        ++pushesInProgress;
+    }
+    // Every exit/exception path below leaves the gate and wakes a Stop waiter;
+    // the possibly-blocking send runs OUTSIDE pushMutex so a full edge never
+    // holds the gate against Stop().
+    struct PushGuard {
+        Pipeline::Impl* self;
+        ~PushGuard() {
+            std::lock_guard<std::mutex> lock(self->pushMutex);
+            --self->pushesInProgress;
+            if (self->pushesInProgress == 0) {
+                self->pushCv.notify_all();
             }
         }
-    }
-    // A Cancel() clears the backlog and charges those messages to the edge, so
-    // discardedTotal is only a reliable "unexpected" signal for a normal drain.
-    std::uint64_t discarded = 0;
-    for (const auto& queue : queues) {
-        if (queue) {
-            discarded += queue->GetStats().discardedTotal;
-        }
-    }
-    if (discarded > runBaselineDiscarded) {
-        lost = true;
-    }
-
-    report.executionSucceeded = !lost;
-    report.reason = lost ? StopReason::kFailed : StopReason::kNormal;
-    if (!firstFailed.empty()) {
-        report.errorModule = firstFailed;
-        report.errorCode = ErrorCode::FAILURE;
-    } else if (!firstDropped.empty()) {
-        // Loss without a throwing invocation: charge it to the module that
-        // could not hand a message on, which is where the loss happened.
-        report.errorModule = firstDropped;
-        report.errorCode = ErrorCode::FAILURE;
-    }
-
-    std::lock_guard<std::mutex> lock(stopReportMutex);
-    stopReport = std::move(report);
-}
-
-Pipeline::Impl::StopReport Pipeline::Impl::GetStopReport() const {
-    std::lock_guard<std::mutex> lock(stopReportMutex);
-    return stopReport;
-}
-
-PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Message& msg, bool blocking) {    if (!started) {
-        return PushResult::kNotRunning;
-    }
+    } guard{this};
 
     const auto actorIt = actorModuleMap.find(sourceName);
     if (actorIt == actorModuleMap.end() || !actorIt->second) {
@@ -234,30 +214,6 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
     if (!actor->GetModule() || !actor->GetModule()->IsPassiveSource()) {
         return PushResult::kNotPassiveSource;
     }
-
-    // Admission: check the entry is open and register this commit in the SAME
-    // critical section, so Stop()/Cancel() cannot close the entry between the check
-    // and the registration (a loose atomic flag + counter would leave that window).
-    {
-        std::lock_guard<std::mutex> lock(admissionMutex);
-        if (!entryOpen) {
-            return PushResult::kClosed;
-        }
-        ++inFlight;
-    }
-    // Every exit/exception path below decrements the count and wakes a stop waiter;
-    // the possibly-blocking send runs OUTSIDE the admission mutex so a full edge
-    // never holds the gate against Stop().
-    struct InFlightGuard {
-        Pipeline::Impl* self;
-        ~InFlightGuard() {
-            std::lock_guard<std::mutex> lock(self->admissionMutex);
-            --self->inFlight;
-            if (self->inFlight == 0) {
-                self->admissionCv.notify_all();
-            }
-        }
-    } guard{this};
 
     // Same edges Module::Broadcast() writes from inside Process(): the caller is
     // the only producer of a passive source, so the SPSC contract still holds.

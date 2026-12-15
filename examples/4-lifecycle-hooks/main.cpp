@@ -1,10 +1,12 @@
-// Demonstrates the module lifecycle hooks:
-//   OnStop(kNormal)     - Stop() drained the inputs; one tail message may be sent
-//   OnStop(kCancelled)  - Cancel() discarded the backlog; sending throws
-//   OnError             - Process() threw; the worker keeps running
-//   OnDropped           - a message never reached its consumer (queue full here)
+// Demonstrates the module lifecycle hooks that remain:
+//   OnError    - Process() threw; the worker keeps running
+//   OnDropped  - a message never reached its consumer (queue full here)
 //
-// Run:   nexusflow_lifecycle_hooks [--cancel] [--queue-full block|drop|drop-oldest]
+// Stop() is now the single synchronous stop operation. It shuts the queues
+// down, waits for entered Process() calls to return, discards the backlog
+// (EdgeSnapshot::discardedTotal) and calls no module stop callback.
+//
+// Run:   nexusflow_lifecycle_hooks [--queue-full block|drop|drop-oldest]
 //
 // --queue-full selects what a stage does when its output queue is full:
 //   block        wait for room (the default; no message is lost)
@@ -34,8 +36,6 @@ class SourceModule : public Module {
 public:
     explicit SourceModule(const std::string& name) : Module(name) {}
 
-    bool HasStopWork() const override { return true; }
-
 protected:
     void Process(Message& inputMessage) override {
         if (inputMessage.HasData()) {
@@ -44,16 +44,6 @@ protected:
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         Broadcast(MakeMessage(m_next++));
-    }
-
-    void OnStop(ModuleStopKind kind) override {
-        if (kind == ModuleStopKind::kNormal) {
-            // Outputs are still open under kNormal, so one tail message is allowed.
-            LOG_INFO("[{}] OnStop(kNormal): flushing one tail message", GetModuleName());
-            Broadcast(MakeMessage(-1));
-        } else {
-            LOG_INFO("[{}] OnStop(kCancelled): discarding buffered work", GetModuleName());
-        }
     }
 
 private:
@@ -66,7 +56,6 @@ class FlakyModule : public Module {
 public:
     explicit FlakyModule(const std::string& name) : Module(name) {}
 
-    bool HasStopWork() const override { return true; }
     bool HasDropEvents() const override { return true; }
 
 protected:
@@ -92,10 +81,6 @@ protected:
                  info.ReasonName(), info.count);
     }
 
-    void OnStop(ModuleStopKind kind) override {
-        LOG_INFO("[{}] OnStop({})", GetModuleName(), kind == ModuleStopKind::kNormal ? "kNormal" : "kCancelled");
-    }
-
 private:
     int m_seen = 0;
 };
@@ -106,8 +91,6 @@ class SlowSinkModule : public Module {
 public:
     explicit SlowSinkModule(const std::string& name) : Module(name) {}
 
-    bool HasStopWork() const override { return true; }
-
 protected:
     void Process(Message& inputMessage) override {
         if (!inputMessage.HasData()) {
@@ -116,11 +99,6 @@ protected:
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         ++m_count;
         LOG_EVERY_N(INFO, 10, "[{}] consumed {} messages", GetModuleName(), m_count);
-    }
-
-    void OnStop(ModuleStopKind kind) override {
-        LOG_INFO("[{}] OnStop({}): consumed {} messages", GetModuleName(),
-                 kind == ModuleStopKind::kNormal ? "kNormal" : "kCancelled", m_count);
     }
 
 private:
@@ -156,7 +134,7 @@ bool ParsePolicy(const std::string& value, QueueFullPolicy& policy) {
 }
 
 void PrintUsage(const char* program) {
-    LOG_ERROR("Usage: {} [--cancel] [--queue-full block|drop|drop-oldest]", program);
+    LOG_ERROR("Usage: {} [--queue-full block|drop|drop-oldest]", program);
 }
 
 } // namespace
@@ -164,14 +142,11 @@ void PrintUsage(const char* program) {
 int main(int argc, char* argv[]) {
     example::InitLogging();
 
-    bool cancel = false;
     // Match the historical default: dropping is what makes OnDropped observable.
     QueueFullPolicy policy = QueueFullPolicy::kDropCurrent;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--cancel") {
-            cancel = true;
-        } else if (arg == "--queue-full") {
+        if (arg == "--queue-full") {
             if (i + 1 >= argc || !ParsePolicy(argv[++i], policy)) {
                 PrintUsage(argv[0]);
                 return -1;
@@ -212,15 +187,10 @@ int main(int argc, char* argv[]) {
         LOG_INFO("Queue-full policy: {}", PolicyName(policy));
 
         example::StartOrThrow(*pipeline);
-        example::RunFor(cancel ? 1 : 3);
+        example::RunFor(3);
 
-        if (cancel) {
-            LOG_INFO("Cancelling the pipeline (OnStop(kCancelled))...");
-            pipeline->Cancel();
-        } else {
-            LOG_INFO("Stopping the pipeline (OnStop(kNormal))...");
-            pipeline->Stop();
-        }
+        LOG_INFO("Stopping the pipeline synchronously (the edge backlog is discarded)...");
+        pipeline->Stop();
 
         LOG_INFO("Snapshot: {}", pipeline->GetSnapshot().ToString());
         pipeline->DeInit();

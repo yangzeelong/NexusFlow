@@ -90,10 +90,22 @@ TEST(ConcurrentQueueTest, ShutdownRejectsPushAndWakesBlockedProducer) {
     EXPECT_FALSE(pushResult.load());
     EXPECT_FALSE(queue.push(3));
 
-    // Items that were already queued can still be drained after shutdown.
+    // Shutdown rejects new consumption; the backlog stays until clear().
     int value = 0;
-    EXPECT_TRUE(queue.tryPop(value));
-    EXPECT_EQ(value, 1);
+    EXPECT_FALSE(queue.tryPop(value));
+    EXPECT_FALSE(queue.waitAndPop(value));
+    const auto optionalItem = queue.tryPop();
+    EXPECT_FALSE(optionalItem.hasValue());
+    EXPECT_EQ(queue.getSize(), std::size_t(1));
+    EXPECT_EQ(queue.GetStats().discardedTotal, std::uint64_t(0));
+
+    queue.clear();
+    const auto counters = queue.GetStats();
+    EXPECT_EQ(counters.size, std::size_t(0));
+    EXPECT_EQ(counters.pushed, std::uint64_t(1));
+    EXPECT_EQ(counters.popped, std::uint64_t(0));
+    EXPECT_EQ(counters.discardedTotal, std::uint64_t(1));
+    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.discardedTotal);
 }
 
 TEST(ConcurrentQueueTest, TryPopOnEmptyReturnsEmptyOptional) {

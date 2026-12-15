@@ -65,58 +65,63 @@ public:
      * nothing and returns SUCCESS. Fails only when the pipeline is not initialized
      * or a worker cannot start.
      *
+     * External Push()/TryPush() is opened only after every actor and worker is
+     * ready, as the last visible step of a successful Start(). A failed Start()
+     * leaves the entry closed and rolls back through the same worker exit path
+     * used by Stop().
+     *
      * When PipelineContext::EnableStrictLifecycle() is on, this also refuses a run
      * the strict contract does not cover (a shared thread pool, a join, a fan-out,
      * or a non-blocking queue policy) with FAILED_STRICT_MODE_UNSUPPORTED, before
-     * any queue or worker is touched. It also records the per-run baseline for
-     * the stop report.
+     * any queue or worker is touched.
      */
     ErrorCode Start();
 
     /**
-     * @brief Stops the pipeline and delivers whatever is still queued.
+     * @brief Stops the pipeline synchronously and discards whatever is still queued.
      *
-     * @details The stages are torn down producers-first: a stage is joined once
-     * every stage that feeds it is joined and its output edges are closed, so it
-     * gets to process the whole backlog it was handed before its own stop
-     * request arrives. Every edge is empty when this returns, and
-     * EdgeSnapshot::discardedTotal does not move.
+     * @details This is the single stop API. It closes the external Push entry,
+     * shuts every edge queue down to wake blocked Push/Pull calls, waits for
+     * already-admitted Push calls to leave the entry, then stops every actor in
+     * deterministic Source -> Sink topological order and waits for its worker
+     * loop to exit. After all workers have exited the shared thread pool (if
+     * any) is stopped and joined, and remaining queue backlog is cleared and
+     * counted in EdgeSnapshot::discardedTotal. Join caches owned by a worker are
+     * cleared by that worker before it exits (counted in ModuleSnapshot::droppedTotal,
+     * not in joinExpiredTotal). No module stop callback is called.
      *
-     * Blocking, with no budget: it returns when every worker thread has exited.
-     * A module whose Process() does not return therefore hangs it -- a module
-     * owns its own call, and a framework that guessed a deadline for it would be
-     * reporting a timeout it cannot act on.
+     * Blocking, with no budget: it returns only when every worker loop has exited,
+     * its thread or pool slot has been released, and cleanup is complete. A call
+     * already inside Module::Process() is allowed to return and is waited for; a
+     * module whose Process() never returns therefore hangs Stop() -- the framework
+     * does not kill user code and has no fake timeout. Module::Process()/source
+     * callback/worker threads must not synchronously call Start(), Stop() or
+     * DeInit() (that would wait for their own worker).
      *
-     * The pipeline stays usable: Start() runs it again. Where the time went is in
-     * the next snapshot: PipelineSnapshot::stopPipelineMs is the whole call and each
-     * ModuleSnapshot carries the drainInputsMs (waiting for its inputs to empty) and
-     * exitLoopMs (waiting for it to leave its loop) that stage owned.
+     * Stop is idempotent in effect no-op: calling it on a pipeline that is not
+     * running returns FAILED_ALREADY_STOP without touching any worker or resource.
+     * The pipeline stays reusable: Start() runs it again. The next snapshot reports
+     * PipelineSnapshot::stopPipelineMs and each ModuleSnapshot::exitLoopMs.
      *
-     * The same snapshot reports this run's verdict (reason/drainComplete/
-     * executionSucceeded/errorModule/errorCode). SUCCESS only means the stop itself
-     * ran; executionSucceeded is what says this run had no processing error or
-     * unexpected loss. The verdict is scoped to this run via a baseline Start()
-     * recorded, so an earlier run's failure does not mark a clean restart failed.
+     * The Stop return value reports only whether the stop operation completed.
+     * Execution errors of this run stay in PipelineSnapshot::code/msg (controlled
+     * by Start()) and are not cleared by a successful Stop; messages discarded by
+     * Stop are expected and do not mark the run failed.
      */
     ErrorCode Stop();
 
     /**
-     * @brief Stops the pipeline now, discarding whatever is still queued.
-     *
-     * @details The counterpart of Stop(). Every stage is told to stop at once and
-     * every edge is closed, so a worker parked in a blocking push or pull returns
-     * immediately instead of waiting for the backlog to drain. What was still
-     * buffered is destroyed and counted in EdgeSnapshot::discardedTotal; no
-     * module counter is charged for it.
-     *
-     * Blocking on the same terms as Stop(): it returns when every worker thread
-     * has exited. The pipeline stays usable: Start() runs it again. The snapshot
-     * reports PipelineSnapshot::stopPipelineMs and each ModuleSnapshot::exitLoopMs, but every
-     * drainInputsMs stays zero: a cancel never drains. The stop report says
-     * reason == kCancelled and drainComplete == false.
+     * @brief De-initializes modules and releases initialization resources.
+     * @details Must only be called when the pipeline is not running (never
+     * started, or Stop() completed successfully). If it is still running or a
+     * previous Stop() did not complete, this returns FAILED_PIPELINE_NOT_STOPPED,
+     * logs a prompt to Stop() first, and calls no Module::DeInit(). If the pipeline
+     * was never initialized (or is already DeInitialized), this is a no-op
+     * returning SUCCESS. Otherwise Module::DeInit() runs in reverse topological
+     * order (Sink -> Source); a failing Module::DeInit() leaves initialized state
+     * intact and completed modules are not re-run on retry. After all modules
+     * succeed, graph/actor/dispatcher runtime resources are released.
      */
-    ErrorCode Cancel();
-
     ErrorCode DeInit();
 
     /**
@@ -151,7 +156,7 @@ public:
      * @brief Hands one message to a passive source module, as if that module had
      *        produced it itself.
      *
-     * @details The message is written to every edge leaving `sourceName`, which
+     * @details The message is copied to every edge leaving `sourceName`, which
      * is exactly what Module::Broadcast() does from inside Process(). The target
      * must be a source (no input edges) and must report
      * Module::IsPassiveSource(), so the caller is the only producer those edges
@@ -160,18 +165,31 @@ public:
      * The call blocks while an output edge is full, which is how the pipeline's
      * backpressure reaches the caller: while the queue is full the caller waits
      * in the same place the source's Broadcast() would. It returns as soon as
-     * the pipeline is not running any more.
+     * the pipeline is not running any more. Stop() closes the entry and shuts
+     * the edges down to wake a blocked Push; Stop() waits for admitted Push calls
+     * to leave before completing.
      *
-     * Contract: only one thread may call Push()/TryPush() at a time. The edge
-     * queues are single-producer, so concurrent callers would be a data race --
-     * a caller that needs several producers must feed a lock-protected queue of
-     * its own and inject from one thread.
+     * Fan-out is not an atomic broadcast across edges: with more than one output
+     * edge, a Stop() racing with this call can let some earlier edges accept the
+     * message while a later edge is closed and refuses it. The call then returns
+     * failure as a whole; already-delivered copies are not rolled back and are
+     * cleaned up as normal Stop discards. A failed Push must not be interpreted
+     * as "no output received the message". QueueFullPolicy still governs each
+     * individual edge and does not change this non-transactional contract.
+     *
+     * Contract: only one thread may call Push()/TryPush() at a time, while other
+     * threads may call Stop()/Start()/DeInit(). The edge queues are single-producer,
+     * so concurrent producers would be a data race -- a caller that needs several
+     * producers must feed a lock-protected queue of its own and inject from one
+     * thread.
      *
      * @param sourceName Name of the passive source module (GetModuleName()).
      * @param msg Message to hand downstream. A copy is made per output edge.
      * @return kOk when every edge accepted it; kNotRunning before Start() and
-     * after Stop(); kUnknownModule / kNotSource / kNotPassiveSource when the
-     * target is not an injectable boundary; kClosed when an edge is shut down.
+     * after Stop() has finished; kClosed when the entry is closed or an edge is
+     * shut down (including a Stop in progress); kUnknownModule / kNotSource /
+     * kNotPassiveSource when the target is not an injectable boundary;
+     * kQueueFull only from TryPush (and kDropCurrent).
      */
     PushResult Push(const std::string& sourceName, const Message& msg);
 
@@ -180,7 +198,7 @@ public:
      * @details Returns kQueueFull instead of waiting when an output edge is
      * full. With more than one output edge a failure can leave the message
      * delivered to the edges visited before it, so treat a multi-output source
-     * as best-effort under full backpressure.
+     * as best-effort under full backpressure or a concurrent Stop; see Push().
      * @param sourceName Name of the passive source module.
      * @param msg Message to hand downstream.
      * @return Same values as Push(), plus kQueueFull.
@@ -189,7 +207,8 @@ public:
 
     /**
      * @brief Returns this pipeline's context: per-pipeline log sink, profiler,
-     * stop token and metrics reported by modules. Null before Init().
+     * timing switches and metrics reported by modules. Available once the
+     * pipeline is built; null after DeInit() released runtime resources.
      */
     std::shared_ptr<PipelineContext> GetContext() const;
 
@@ -201,9 +220,6 @@ private:
     Pipeline();
 
     ErrorCode InitWithGraph(std::unique_ptr<Graph> graph);
-
-    // Fills `order` with one valid "sinks first, sources last" stage order.
-    void BuildStopOrder(std::vector<std::string>& order) const;
 
     class Impl;
     std::unique_ptr<Impl> m_pImpl;

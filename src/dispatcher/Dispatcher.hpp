@@ -216,9 +216,8 @@ private:
     }
 
     bool PushTo(const std::string& outputName, ViewPtr<MessageQueue> queue, const Message& msg) {
-        // Normal drain keeps backpressure: the downstream is still running, so a
-        // blocking push completes instead of refusing the message. Cancel() shuts the
-        // queues down first, which makes every push path below fail fast on its own.
+        // Stop shuts the queues down before workers are joined, so every push
+        // path below fails fast on its own once the edge is closed.
         if (m_policy == QueueFullPolicy::kDropOldest) {
             // Evict the oldest buffered message instead of blocking; the edge's
             // discardedTotal records the eviction. During a drain the push above
@@ -260,8 +259,13 @@ private:
         m_droppedCount.fetch_add(1, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);
         RecordDropEvent(outputName, DropReason::kQueueClosed);
-        if (m_shuttingDown && m_shuttingDown->load(std::memory_order_relaxed)) {
-            LOG_DEBUG("Broadcast to output queue {} failed during shutdown: the queue is already closed", outputName);
+        bool closedQueue = m_shuttingDown && m_shuttingDown->load(std::memory_order_relaxed);
+        if (!closedQueue) {
+            const auto it = m_subscriberMap.find(outputName);
+            closedQueue = it != m_subscriberMap.end() && it->second && it->second->isShutdown();
+        }
+        if (closedQueue) {
+            LOG_DEBUG("Broadcast to output queue {} failed: the queue is already closed", outputName);
             return;
         }
         LOG_WARN("Broadcast to output queue {} failed: the queue is shut down", outputName);

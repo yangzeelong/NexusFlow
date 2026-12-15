@@ -7,11 +7,27 @@
 
 ## [Unreleased]
 
+Pipeline 生命周期收敛为单一同步、立即停止语义（ADR-006）：删除 `Cancel()`、Graceful
+Drain、`OnStop` 模块回调与 `PipelineContext` 停止 token，统计快照改用 `code`/`msg` 表达
+本轮执行结果。
+
 Message 不再承担 Copy-on-Write（ADR-005）：复制共享 Payload Holder，可变访问直接写共享
 Payload，独立副本只能通过显式 `Clone()` 取得。
 
 ### Removed
 
+- **breaking**（ADR-006）：删除 `Pipeline::Cancel()` 与 Graceful Stop/Drain 语义；唯一公开
+  停止入口 `Pipeline::Stop()` 采用立即停止语义：关闭 Push 入口、全局 shutdown 队列并等待
+  已进入的 Push 退出，按 Source → Sink 拓扑顺序同步停止 Actor/Worker，最后停止并 join
+  ThreadPool、清理队列 backlog（计入 `EdgeSnapshot::discardedTotal`）。
+- **breaking**（ADR-006）：删除 `Module::OnStop()`、`Module::HasStopWork()`、`ModuleStopKind`
+  与 `Worker` 的停止回调路径；停止过程不调用任何模块停止回调。
+- **breaking**（ADR-006）：删除 `PipelineContext::RequestStop()` / `StopRequested()` /
+  `RequestInputStop()` / `InputStopRequested()` / `RequestCancel()` / `CancelRequested()`；
+  不提供 `IsStopping()` / `StopToken()` 替代接口。
+- **breaking**（ADR-006）：删除 `PipelineSnapshot::drainComplete` / `reason` /
+  `executionSucceeded` / `errorModule` / `errorCode` 与 `ModuleSnapshot::drainInputsMs`、
+  `StopReason`、内部 `StopReport` 与 per-run baseline 差分。
 - **breaking**：移除 `Message` 的隐式 Copy-on-Write。`Mut<T>()` / `MutPtr<T>()` 不再在 Holder
   被共享时 detach 或复制 Payload，它们直接修改当前共享 Payload；所有共享同一 Holder 的
   Message 别名都能观察到修改。需要独立数据时先调用 `Message::Clone()`。
@@ -20,6 +36,12 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 
 ### Added
 
+- 新增 `ErrorCode::FAILED_PIPELINE_NOT_STOPPED`：`DeInit()` 在 Pipeline 仍在运行、Worker
+  未退出或上次 `Stop()` 未成功完成时返回该错误，不隐式 Stop、不调用 `Module::DeInit()`、
+  不释放初始化资源；成功时按反拓扑顺序 Sink → Source 执行 `Module::DeInit()` 并释放运行时资源。
+- 新增 `PipelineSnapshot::code` / `msg` 表达本轮执行结果（`Start()` 重置，首个失败的
+  Module 调用记录模块名与原因）；`Stop()` 返回值只表示停止操作本身是否完成，Stop 丢弃
+  backlog 不判定执行失败。
 - 新增公开扩展点 `nexusflow::CloneAble<T>`：copy-constructible 类型默认以拷贝构造实现
   `Clone`，不可复制类型默认不支持；特殊资源类型通过显式特化提供
   `static T Clone(const T&)`。
@@ -54,6 +76,15 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 
 ### Changed
 
+- （ADR-006）`ConcurrentQueue` 与 `SpscQueue` 的 `shutdown()` 现在拒绝新的消费：shutdown 后
+  `waitAndPop` / `waitAndPopFor` / `tryPop` 不再弹出 backlog，未消费消息保留至 `clear()`
+  计入 `discardedTotal`；阻塞中的 Push/Pull 仍会被唤醒。
+- （ADR-006）`Stop()`/`Start()`/`DeInit()` 由同一把非递归 `controlMutex` 完整串行化；
+  `ModuleActor::Stop()` 在 ThreadPool 模式下等待 Worker 退出状态而不 join 池线程；
+  Worker 观察到停止标记或负责队列关闭后统一退出。
+- （ADR-006）示例 `13-stop-token` 重命名为 `13-stop-waits-for-process` 并重写；
+  `4-lifecycle-hooks`、`10-payload-lifetime`、`11-restart-semantics`、`12-strict-lifecycle`、
+  `14-try-push` 与 README/示例文档同步迁移。
 - `README`、`AGENTS.md`、`benchmarks/README.md` 与性能博客不再把 `Message` 描述为 COW 容器。
   `MessageMeta::moduleTimingMs` 的 map-level COW 保持不变，与本变更无关。
 - 示例 1（`1-basic-graph`，原 `1-how-to-use`）与示例 3（`3-vision-join`，原
@@ -71,6 +102,20 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   示例改用 `Build(64)`；`PipelineBuilder::Build(int)` 的注释不再声称无参重载是编译错误。
 - 仅初始化、未启动的 pipeline 在析构时不再误报 `Worker ... is still running` WARN；
   YAML 标量解析不再把裸 `+`/`-` 当作整数。
+
+### Migration
+
+- `Pipeline::Cancel()` → `Pipeline::Stop()`（立即停止，不再 Drain；未处理消息计入边
+  `discardedTotal`，Join 私有缓存计入对应模块 `droppedTotal`）。
+- `Pipeline::DeInit()` 前必须先调用 `Stop()` 并确认返回 `SUCCESS`；否则返回
+  `FAILED_PIPELINE_NOT_STOPPED`。
+- 删除 `OnStop()` / `HasStopWork()` / `ModuleStopKind`：业务模块不再有停止回调，需要释放的
+  自有资源由模块所有者或析构路径负责（示例 10 改为显式 `ReleaseHeld()`）。
+- 删除 `PipelineContext::StopRequested()` 等停止 token：`Process()` 不轮询停止状态；
+  `Stop()` 会等待已进入的 `Process()` 返回。
+- 快照执行结果：`reason/drainComplete/executionSucceeded/errorModule/errorCode` →
+  `PipelineSnapshot::code` / `msg`；`drainInputsMs` 已删除，保留 `stopPipelineMs` /
+  `ModuleSnapshot::exitLoopMs`。
 
 ## [2.0.0-preview.1] - 2026-12-04
 

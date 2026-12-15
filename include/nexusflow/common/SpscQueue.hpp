@@ -163,8 +163,11 @@ public:
         // The item is still alive here: PutIfSpace() only moves once it takes a
         // free slot. The producer therefore retries the very same object after
         // every wake-up instead of re-publishing a moved-from one.
-        const int spun = SpinAttempt([this, &item](int tick) { return PutIfSpace(item, (tick & kSpinRefreshMask) == 0); },
-                                     [this]() { return m_head.load(std::memory_order_acquire); }, m_producerSpinBudgetMicros);
+        const int spun = SpinAttempt(
+            [this, &item](int tick) {
+                return !m_shutdown.load(std::memory_order_acquire) && PutIfSpace(item, (tick & kSpinRefreshMask) == 0);
+            },
+            [this]() { return m_head.load(std::memory_order_acquire); }, m_producerSpinBudgetMicros);
         if (spun > 0) {
             WakeConsumer();
             return true;
@@ -177,16 +180,16 @@ public:
         // last PutIfSpace() below reads the tail, see the class comment.
         m_producerWaiting.store(true, std::memory_order_seq_cst);
         for (;;) {
+            if (m_shutdown.load(std::memory_order_acquire)) {
+                m_producerWaiting.store(false, std::memory_order_relaxed);
+                return false;
+            }
             if (PutIfSpace(item)) {
                 m_producerWaiting.store(false, std::memory_order_relaxed);
                 // The consumer may be asleep on this very lock; notify while
                 // holding it, the waiter re-checks after it acquires the lock.
                 m_condNotEmpty.notify_one();
                 return true;
-            }
-            if (m_shutdown.load(std::memory_order_relaxed)) {
-                m_producerWaiting.store(false, std::memory_order_relaxed);
-                return false;
             }
             // Bounded, not a plain wait(): a producer parked on a full queue has
             // to come back regularly. A consumer that stopped without notifying
@@ -311,8 +314,12 @@ public:
         // short timeout is never stretched into a long busy wait.
         const int spun = timeout < std::chrono::microseconds(m_producerSpinBudgetMicros)
                              ? 0
-                             : SpinAttempt([this, &item](int tick) { return PutIfSpace(item, (tick & kSpinRefreshMask) == 0); },
-                                           [this]() { return m_head.load(std::memory_order_acquire); }, m_producerSpinBudgetMicros);
+                             : SpinAttempt(
+                                   [this, &item](int tick) {
+                                       return !m_shutdown.load(std::memory_order_acquire) &&
+                                              PutIfSpace(item, (tick & kSpinRefreshMask) == 0);
+                                   },
+                                   [this]() { return m_head.load(std::memory_order_acquire); }, m_producerSpinBudgetMicros);
         if (spun > 0) {
             WakeConsumer();
             return true;
@@ -325,16 +332,20 @@ public:
         // last PutIfSpace() below reads the tail, see the class comment.
         m_producerWaiting.store(true, std::memory_order_seq_cst);
         for (;;) {
+            if (m_shutdown.load(std::memory_order_acquire)) {
+                m_producerWaiting.store(false, std::memory_order_relaxed);
+                return false;
+            }
             if (PutIfSpace(item)) {
                 m_producerWaiting.store(false, std::memory_order_relaxed);
                 m_condNotEmpty.notify_one();
                 return true;
             }
-            if (m_shutdown.load(std::memory_order_relaxed)) {
-                m_producerWaiting.store(false, std::memory_order_relaxed);
-                return false;
-            }
             if (m_condNotFull.wait_until(lock, deadline) == std::cv_status::timeout) {
+                if (m_shutdown.load(std::memory_order_acquire)) {
+                    m_producerWaiting.store(false, std::memory_order_relaxed);
+                    return false;
+                }
                 const bool pushed = PutIfSpace(item);
                 m_producerWaiting.store(false, std::memory_order_relaxed);
                 if (pushed) {
@@ -376,19 +387,24 @@ public:
 
     /**
      * @brief Waits for and pops an item (blocking while the queue is empty).
-     * Items already queued are still popped after shutdown; false is returned
-     * once the queue is empty and shut down.
+     * Shutdown rejects new consumption: a call that starts after shutdown
+     * returns false even when a backlog remains (the backlog is kept for the
+     * owner's clear()). A pull already in progress may complete.
      */
     bool waitAndPop(T& itemRef) {
         if (m_fallback) {
             return m_fallback->waitAndPop(itemRef);
         }
+        if (m_shutdown.load(std::memory_order_acquire)) {
+            return false;
+        }
         if (PopIfAvailable(itemRef)) {
             WakeProducer();
             return true;
         }
-        const int spun = SpinAttempt([this, &itemRef](int) { return PopIfAvailable(itemRef); },
-                                     [this]() { return m_tail.load(std::memory_order_acquire); }, m_consumerSpinBudgetMicros);
+        const int spun = SpinAttempt([this, &itemRef](int) {
+            return !m_shutdown.load(std::memory_order_acquire) && PopIfAvailable(itemRef);
+        }, [this]() { return m_tail.load(std::memory_order_acquire); }, m_consumerSpinBudgetMicros);
         if (spun > 0) {
             WakeProducer();
             return true;
@@ -401,14 +417,14 @@ public:
         // last PopIfAvailable() below reads the tail, see the class comment.
         m_consumerWaiting.store(true, std::memory_order_seq_cst);
         for (;;) {
+            if (m_shutdown.load(std::memory_order_acquire)) {
+                m_consumerWaiting.store(false, std::memory_order_relaxed);
+                return false;
+            }
             if (PopIfAvailable(itemRef)) {
                 m_consumerWaiting.store(false, std::memory_order_relaxed);
                 m_condNotFull.notify_one();
                 return true;
-            }
-            if (m_shutdown.load(std::memory_order_acquire)) {
-                m_consumerWaiting.store(false, std::memory_order_relaxed);
-                return false;
             }
             // Bounded, not a plain wait(): a consumer that parks here must still
             // come back regularly. Otherwise a lost wake-up (or a producer that
@@ -421,12 +437,15 @@ public:
 
     /**
      * @brief Waits for and pops an item, up to the given timeout.
-     * @return false on timeout, or when the queue is empty and shut down.
+     * @return false on timeout, or once the queue is shut down.
      */
     template <class Rep, class Per>
     bool waitAndPopFor(T& itemRef, const std::chrono::duration<Rep, Per>& timeout) {
         if (m_fallback) {
             return m_fallback->waitAndPopFor(itemRef, timeout);
+        }
+        if (m_shutdown.load(std::memory_order_acquire)) {
+            return false;
         }
         if (PopIfAvailable(itemRef)) {
             WakeProducer();
@@ -437,7 +456,9 @@ public:
         // skipped entirely when the timeout is shorter than the spin budget.
         const int spun = timeout < std::chrono::microseconds(m_consumerSpinBudgetMicros)
                              ? 0
-                             : SpinAttempt([this, &itemRef](int) { return PopIfAvailable(itemRef); },
+                             : SpinAttempt([this, &itemRef](int) {
+                                   return !m_shutdown.load(std::memory_order_acquire) && PopIfAvailable(itemRef);
+                               },
                                            [this]() { return m_tail.load(std::memory_order_acquire); }, m_consumerSpinBudgetMicros);
         if (spun > 0) {
             WakeProducer();
@@ -451,16 +472,20 @@ public:
         // last PopIfAvailable() below reads the tail, see the class comment.
         m_consumerWaiting.store(true, std::memory_order_seq_cst);
         for (;;) {
+            if (m_shutdown.load(std::memory_order_acquire)) {
+                m_consumerWaiting.store(false, std::memory_order_relaxed);
+                return false;
+            }
             if (PopIfAvailable(itemRef)) {
                 m_consumerWaiting.store(false, std::memory_order_relaxed);
                 m_condNotFull.notify_one();
                 return true;
             }
-            if (m_shutdown.load(std::memory_order_acquire)) {
-                m_consumerWaiting.store(false, std::memory_order_relaxed);
-                return false;
-            }
             if (m_condNotEmpty.wait_until(lock, deadline) == std::cv_status::timeout) {
+                if (m_shutdown.load(std::memory_order_acquire)) {
+                    m_consumerWaiting.store(false, std::memory_order_relaxed);
+                    return false;
+                }
                 const bool popped = PopIfAvailable(itemRef);
                 m_consumerWaiting.store(false, std::memory_order_relaxed);
                 if (popped) {
@@ -473,11 +498,15 @@ public:
 
     /**
      * @brief Tries to pop an item without blocking.
-     * @return An Optional holding the item, or nullOpt when the queue is empty.
+     * @return An Optional holding the item, or nullOpt when the queue is empty
+     *         or has been shut down.
      */
     Optional<T> tryPop() {
         if (m_fallback) {
             return m_fallback->tryPop();
+        }
+        if (m_shutdown.load(std::memory_order_acquire)) {
+            return nullOpt;
         }
         T item;
         if (!PopIfAvailable(item)) {
@@ -489,10 +518,14 @@ public:
 
     /**
      * @brief Tries to pop an item without blocking.
+     * @return false when empty or shut down.
      */
     bool tryPop(T& itemRef) {
         if (m_fallback) {
             return m_fallback->tryPop(itemRef);
+        }
+        if (m_shutdown.load(std::memory_order_acquire)) {
+            return false;
         }
         if (!PopIfAvailable(itemRef)) {
             return false;
@@ -526,9 +559,10 @@ public:
 
     /**
      * @brief Destroys whatever is still buffered, counting it as discarded.
-     * @details Only safe while no thread is using the queue: Pipeline::Cancel()
-     * calls it once every worker has been joined. The shut-down state is left
-     * alone, so this throws the backlog away without reopening the queue.
+     * @details Only safe while no thread is using the queue: Pipeline::Stop()
+     * calls it once every worker has been joined. Shutdown keeps buffered
+     * messages until this clear; the shut-down state is left alone, so this
+     * throws the backlog away without reopening the queue.
      *
      * The destroyed messages are charged to discardedTotal and to neither
      * pushedTotal nor poppedTotal, which is what keeps
@@ -572,9 +606,9 @@ public:
 
     /**
      * @brief Checks whether the queue was shut down.
-     * @details A shut-down queue rejects pushes but still hands out what it
-     * already holds, so a consumer uses this to tell "nothing will ever arrive
-     * again" from "temporarily empty".
+     * @details A shut-down queue rejects pushes and new consumption, but keeps
+     * its backlog until the owner calls clear(). Consumers use this to tell
+     * "nothing will ever arrive again" from "temporarily empty".
      */
     bool isShutdown() const {
         if (m_fallback) {
@@ -609,35 +643,6 @@ public:
     }
 
     /**
-     * @brief Waits until the consumer has taken everything that was pushed.
-     * @details The caller must already have joined every producer of this edge,
-     * so an empty queue is the only state this can end in; the wait has no
-     * deadline on purpose, because a deadline would turn "the consumer is slow"
-     * into "the drain gave up and left work behind". It reports as soon as the
-     * queue is empty, so the usual use is "stop the producer, then wait for the
-     * consumer to catch up". A shut-down queue is still waited on: shutdown()
-     * only rejects further pushes, and the consumer keeps popping what is
-     * buffered.
-     */
-    void waitUntilEmpty() {
-        if (m_fallback) {
-            while (!m_fallback->isEmpty()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            return;
-        }
-        for (;;) {
-            if (getSize() == 0) {
-                return;
-            }
-            // The consumer holds the wake-up lock while it checks for work, so a
-            // short wait here either sees the next pop or simply re-checks.
-            std::unique_lock<std::mutex> lock(m_waitMutex);
-            m_condNotFull.wait_for(lock, std::chrono::milliseconds(1));
-        }
-    }
-
-    /**
      * @brief Whether a consumer is currently blocked inside waitAndPop().
      * @details Callers that would otherwise sleep and poll the queue (a source
      * module that produced nothing waits for its edge to get room) use this to
@@ -654,8 +659,8 @@ public:
 
     /**
      * @brief Waits until the queue has room for another item, or the timeout ends.
-     * @details The producer-side counterpart of waitUntilEmpty(): it is for a
-     * thread that is neither pushing nor popping but only wants to know when it
+     * @details A producer-side helper for a thread that is neither pushing nor
+     * popping but only wants to know when it
      * may produce again. It spins while the consumer is making progress, parks on
      * the consumer's wake-up path, and re-checks the shutdown flag on every poll,
      * so a queued wait never outlives teardown.

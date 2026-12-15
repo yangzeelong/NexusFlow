@@ -245,6 +245,14 @@ TEST(PipelineEdgeModeTest, ReliableParametersDeliverEverySequenceExactlyOnce) {
         for (int i = 0; i < kMessages; ++i) {
             ASSERT_EQ(pipeline->Push("rel-source", MakeMessage(i)), PushResult::kOk) << "capacity " << capacity;
         }
+        // Stop() is immediate and does not drain; wait until the sink has consumed
+        // every pushed message before stopping so this test checks reliable delivery.
+        const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < drainDeadline &&
+               sink->Received().size() < static_cast<std::size_t>(kMessages)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_EQ(sink->Received().size(), static_cast<std::size_t>(kMessages)) << "capacity " << capacity;
         ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS) << "capacity " << capacity;
 
         std::vector<int> received = sink->Received();
@@ -255,8 +263,8 @@ TEST(PipelineEdgeModeTest, ReliableParametersDeliverEverySequenceExactlyOnce) {
         }
 
         const PipelineSnapshot after = pipeline->GetSnapshot();
-        EXPECT_TRUE(after.executionSucceeded) << "capacity " << capacity;
-        EXPECT_EQ(after.reason, StopReason::kNormal) << "capacity " << capacity;
+        EXPECT_EQ(after.code, ErrorCode::SUCCESS) << "capacity " << capacity;
+        EXPECT_TRUE(after.msg.empty()) << "capacity " << capacity;
         ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
     }
 }
@@ -347,8 +355,8 @@ TEST(PipelineEdgeModeTest, OneBroadcastToTwoEdgesIsOneOutput) {
     EXPECT_EQ(first->Received().size(), std::size_t(1));
     EXPECT_EQ(second->Received().size(), std::size_t(1));
     const PipelineSnapshot after = pipeline->GetSnapshot();
-    EXPECT_TRUE(after.executionSucceeded) << "one Broadcast is one output, even to two edges";
-    EXPECT_EQ(after.reason, StopReason::kNormal);
+    EXPECT_EQ(after.code, ErrorCode::SUCCESS) << "one Broadcast is one output, even to two edges";
+    EXPECT_TRUE(after.msg.empty());
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -380,9 +388,8 @@ TEST(PipelineEdgeModeTest, BroadcastThenSendToFailsTheInvocation) {
     EXPECT_TRUE(first->Received().empty()) << "the first staged output must not be delivered";
     EXPECT_TRUE(second->Received().empty());
     const PipelineSnapshot after = pipeline->GetSnapshot();
-    EXPECT_FALSE(after.executionSucceeded);
-    EXPECT_EQ(after.reason, StopReason::kFailed);
-    EXPECT_EQ(after.errorModule, "bs-emitter");
+    EXPECT_EQ(after.code, ErrorCode::FAILURE);
+    EXPECT_NE(after.msg.find("bs-emitter"), std::string::npos) << after.msg;
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -414,8 +421,8 @@ TEST(PipelineEdgeModeTest, CaughtSecondOutputStillFailsTheInvocation) {
     EXPECT_TRUE(first->Received().empty());
     EXPECT_TRUE(second->Received().empty());
     const PipelineSnapshot after = pipeline->GetSnapshot();
-    EXPECT_FALSE(after.executionSucceeded);
-    EXPECT_EQ(after.reason, StopReason::kFailed);
+    EXPECT_EQ(after.code, ErrorCode::FAILURE);
+    EXPECT_NE(after.msg.find("catch-emitter"), std::string::npos) << after.msg;
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -442,8 +449,8 @@ TEST(PipelineEdgeModeTest, StagedOutputIsDroppedWhenProcessThrows) {
 
     EXPECT_TRUE(sink->Received().empty()) << "a throwing invocation must deliver nothing";
     const PipelineSnapshot after = pipeline->GetSnapshot();
-    EXPECT_FALSE(after.executionSucceeded);
-    EXPECT_EQ(after.reason, StopReason::kFailed);
+    EXPECT_EQ(after.code, ErrorCode::FAILURE);
+    EXPECT_NE(after.msg.find("throw-emitter"), std::string::npos) << after.msg;
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -494,9 +501,8 @@ TEST(PipelineEdgeModeTest, SecondOutputFailsTheInvocationWithNoDelivery) {
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 
     const PipelineSnapshot after = pipeline->GetSnapshot();
-    EXPECT_FALSE(after.executionSucceeded) << "a second output must fail the run";
-    EXPECT_EQ(after.reason, StopReason::kFailed);
-    EXPECT_EQ(after.errorModule, "limit-emitter");
+    EXPECT_EQ(after.code, ErrorCode::FAILURE) << "a second output must fail the run";
+    EXPECT_NE(after.msg.find("limit-emitter"), std::string::npos) << after.msg;
     EXPECT_TRUE(sink->Received().empty()) << "the invalid invocation must not deliver its first output";
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);

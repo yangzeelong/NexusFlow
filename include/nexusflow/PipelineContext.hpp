@@ -1,6 +1,7 @@
 #ifndef NEXUSFLOW_PIPELINE_CONTEXT_HPP
 #define NEXUSFLOW_PIPELINE_CONTEXT_HPP
 
+#include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/QueueFullPolicy.hpp>
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/MetricsCollector.hpp>
@@ -17,7 +18,8 @@
 
 namespace nexusflow {
 
-class Pipeline;  // lifecycle owner; resets the stop token when a new run starts
+class Pipeline;  // lifecycle owner
+namespace core { class Worker; }
 
 /**
  * @class PipelineContext
@@ -118,27 +120,6 @@ public:
         }
     }
 
-    /// Set by both Pipeline::Stop() and Pipeline::Cancel() before the queues and
-    /// workers are torn down, so a module in a long call can notice the pipeline
-    /// is going away. Kept as the historical compatibility token: it cannot tell
-    /// the two apart. A module that must not lose work already handed to it should
-    /// check InputStopRequested(), and one that must abort should check
-    /// CancelRequested().
-    void RequestStop();
-    bool StopRequested() const;
-
-    /// Set by Pipeline::Stop() when a normal drain begins: stop producing new
-    /// work, but finish the input the framework already delivered. A module that
-    /// returns early on StopRequested() may leave that input behind; this token
-    /// is the one that makes "finish what you have" the contract.
-    void RequestInputStop();
-    bool InputStopRequested() const;
-
-    /// Set by Pipeline::Cancel(): abort now. Cancel also shuts the edge queues
-    /// down, so a cooperative module should return as soon as it can.
-    void RequestCancel();
-    bool CancelRequested() const;
-
     /**
      * @brief Enables or disables the per-hop stage timing chain for this pipeline.
      *
@@ -199,26 +180,31 @@ public:
     QueueFullPolicy GetQueueFullPolicy() const;
 
     /**
-     * @brief Opts this pipeline into the strict lifecycle (default off).
-     * @details Strict mode makes Stop() a checked drain: the external entry is
-     * closed, in-flight injection is waited for, every module finishes the input
-     * already delivered, and outputs are closed only after that. The contract is
-     * certified only for a single-threaded, linear graph with one output per
-     * stage, so Start() refuses a strict run that uses the thread pool, a
-     * multi-input (join) module, a fan-out, or a non-blocking queue policy.
-     *
-     * Off by default: a pipeline that never calls this keeps the historical
-     * best-effort Stop() it had before strict mode existed. Must be set before
-     * Start().
+     * @brief Opts this pipeline into strict topology/policy preflight (default off).
+     * @details Strict mode makes Start() refuse a run it is not certified for
+     * (a shared thread pool, a multi-input join, a fan-out, or a non-blocking
+     * queue policy) with FAILED_STRICT_MODE_UNSUPPORTED before any queue or
+     * worker is touched. It is certified only for a single-threaded, linear graph
+     * with one output per stage. Must be set before Start().
      */
     PipelineContext& EnableStrictLifecycle(bool enabled = true);
     bool StrictLifecycleEnabled() const;
 
 private:
     friend class Pipeline;
-    /// Lifecycle-only reset of the stop tokens, called by Pipeline::Start() when a
-    /// genuinely new run begins. Private so a module cannot clear a pending cancel.
-    void ClearStopRequest();
+    friend class core::Worker;
+
+    /// Per-run execution result: reset by Pipeline::Start(), updated by the
+    /// first module invocation that fails during the run, and exposed through
+    /// PipelineSnapshot::code/msg.
+    void ResetRunError();
+    void RecordRunError(const std::string& moduleName, const std::string& message);
+
+    struct RunErrorState {
+        ErrorCode code = ErrorCode::SUCCESS;
+        std::string message;
+    };
+    RunErrorState GetRunError() const;
 
     std::string m_name;
 
@@ -233,11 +219,10 @@ private:
     std::vector<Metric> m_metrics;
     std::unordered_map<std::string, MetricHandle> m_metricNames;
 
-    std::atomic<bool> m_stopRequested{false};
-    /// Normal Stop() asked modules to stop producing but finish delivered input.
-    std::atomic<bool> m_inputStopRequested{false};
-    /// Cancel() asked modules to abort; the queues are shut down as well.
-    std::atomic<bool> m_cancelRequested{false};
+    /// Guards the per-run execution result below.
+    mutable std::mutex m_runErrorMutex;
+    ErrorCode m_runErrorCode = ErrorCode::SUCCESS;
+    std::string m_runErrorMessage;
     /// See EnableModuleTimings(): pressing this switch is the only pipeline-wide
     /// reason to pay for the per-hop timing map.
     std::atomic<bool> m_moduleTimingsEnabled{false};
@@ -247,7 +232,7 @@ private:
     std::atomic<int> m_threadPoolMapping{static_cast<int>(ThreadPoolMapping::kContiguous)};
     /// Stored as int because every trivially copyable enum works that way.
     std::atomic<int> m_queueFullPolicy{static_cast<int>(QueueFullPolicy::kBlock)};
-    /// See EnableStrictLifecycle(): off means the historical best-effort stop.
+    /// See EnableStrictLifecycle(): off means no preflight certification.
     std::atomic<bool> m_strictLifecycle{false};
 };
 
