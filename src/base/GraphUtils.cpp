@@ -4,12 +4,11 @@
 #include <nexusflow/common/Any.hpp>
 #include "nexusflow/Config.hpp"
 #include "nexusflow/Logging.hpp"
-#include "yaml-cpp/node/node.h"
 #include "yaml-cpp/yaml.h"
 
 #include <cctype>
 #include <memory>
-#include <regex>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -204,35 +203,6 @@ std::unique_ptr<Graph> CreateGraphFromYaml(const std::string& configPath) {
                 return nullptr;
             }
         }
-
-        // TODO:
-        // // 4. 验证图的拓扑结构 (这是关键步骤！)
-        // // 尽管 Graph 不再存储输入/输出节点，但我们必须验证它们是否存在且唯一
-        // std::vector<std::shared_ptr<Node>> sourceNodes;
-        // for (const auto& pair : tempNodeMap) {
-        //     if (inDegree.at(pair.first) == 0) {
-        //         sourceNodes.push_back(pair.second);
-        //     }
-        // }
-
-        // if (sourceNodes.size() != 1) {
-        //     LOG_ERROR("Graph must have exactly one source node (in-degree 0). Found {}.", sourceNodes.size());
-        //     return nullptr;
-        // }
-        // LOG_INFO("Graph validation passed: Found a single source node '{}'.", sourceNodes[0]->name);
-
-        // // 可选：同样可以验证汇节点（输出）
-        // // std::vector<std::shared_ptr<Node>> sinkNodes;
-        // // for (const auto& pair : tempNodeMap) {
-        // //     if (outDegree.at(pair.first) == 0) {
-        // //         sinkNodes.push_back(pair.second);
-        // //     }
-        // // }
-        // // if (sinkNodes.size() != 1) {
-        // //     LOG_ERROR("Graph must have exactly one sink node (out-degree 0). Found {}.", sinkNodes.size());
-        // //     return nullptr;
-        // // }
-        // // LOG_INFO("Graph validation passed: Found a single sink node '{}'.", sinkNodes[0]->name);
 
         // 5. 最终校验
         if (graph->hasCycle()) {

@@ -209,14 +209,13 @@ void Worker::LoadConfig() {
     m_syncInputs = m_configPtr->GetValueOrDefault<bool>("syncInputs", m_syncInputs);
     m_profileTimers = m_configPtr->GetValueOrDefault<bool>("profileTimers", m_profileTimers);
 
-    // Timer labels are built once here instead of on every loop iteration.
-    m_processTimerName = "Worker.Process." + moduleName;
-    m_waitTimerName = "Worker.Wait." + moduleName;
     // Interning resolves each label to a handle once, so a profiled iteration
     // only touches the clock and the aggregate, never the name.
     if (m_profileTimers) {
-        m_processTimer = Profiler().Intern(m_processTimerName);
-        m_waitTimer = Profiler().Intern(m_waitTimerName);
+        const std::string processTimerName = "Worker.Process." + moduleName;
+        const std::string waitTimerName = "Worker.Wait." + moduleName;
+        m_processTimer = Profiler().Intern(processTimerName);
+        m_waitTimer = Profiler().Intern(waitTimerName);
     }
 }
 
@@ -566,25 +565,6 @@ std::size_t Worker::OutputRoom() const {
         }
     }
     return room;
-}
-
-bool Worker::OutputsHaveRoom() const {
-    if (m_context) {
-        const QueueFullPolicy policy = m_context->GetQueueFullPolicy();
-        if (policy == QueueFullPolicy::kDropOldest || policy == QueueFullPolicy::kDropCurrent) {
-            return true;    // a full edge evicts or refuses instead of blocking, see OutputRoom()
-        }
-    }
-    for (const auto& queue : m_outputQueues) {
-        if (!queue) {
-            continue;
-        }
-        const int edgeCapacity = queue->capacity();
-        if (edgeCapacity > 0 && queue->getSize() >= static_cast<std::size_t>(edgeCapacity)) {
-            return false;
-        }
-    }
-    return true;
 }
 
 bool Worker::StepOnce() {

@@ -75,9 +75,6 @@ public:
         m_inputQueueMap[name] = std::move(queue);
         m_inputQueuesFlat.push_back(m_inputQueueMap[name]);
     }
-    // ViewPtr<MessageQueue> GetQueue(const std::string& name) { return m_inputQueueMap[name]; }
-    // void RemoveQueue(const std::string& name) { m_inputQueueMap.erase(name); }
-    // void ClearQueues() { m_inputQueueMap.clear(); }
 
     void WorkLoop();
 
@@ -97,10 +94,6 @@ public:
     /// True when the last StepOnce() stopped because an output edge was full.
     /// Written and read by the owning slot only, so no atomics are needed.
     bool BlockedOnOutputs() const { return m_outputsBlocked; }
-
-    /// True when every output edge still has room for one more message.
-    /// Pooled workers use it to apply backpressure without blocking.
-    bool OutputsHaveRoom() const;
 
     /// Free slots in the tightest bounded output edge.
     /// SIZE_MAX when every output edge is unbounded (or there is none).
@@ -439,11 +432,8 @@ private:
     // Profiling costs a name copy and a registry lock per measurement; the
     // work loop only pays it for modules that opt in.
     bool m_profileTimers = false;
-    // Timer labels are stable per module; building them once keeps the work loop free
-    // of a string concatenation on every iteration. The handles are interned from
-    // those labels once too, so a profiled iteration measures without name work.
-    std::string m_processTimerName;
-    std::string m_waitTimerName;
+    // Timer handles are interned once per module so a profiled iteration
+    // measures without name work.
     profiling::MetricsCollector::TimerHandle m_processTimer = 0;
     profiling::MetricsCollector::TimerHandle m_waitTimer = 0;
 };

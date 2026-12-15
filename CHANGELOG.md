@@ -33,6 +33,10 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   Message 别名都能观察到修改。需要独立数据时先调用 `Message::Clone()`。
 - 删除仅为 Payload COW 服务的 `detach_if_shared()` 与 `Model<T>` 的 copy-constructible
   `static_assert`。依赖「`Mut` 自动隔离」的代码必须改为显式 `Clone()`。
+- 清理未使用代码：删除公开头文件 `include/nexusflow/TypeTraits.hpp`（`is_any_of`）、
+  `Logging.hpp` 的 `OS_SEP` 兼容宏、`SpscQueue::IsOverwriteOldest()` /
+  `isEventDriven()`，以及未使用的内部接口与注释代码块；`Dispatcher` 构造函数不再接收
+  未使用的 `ViewPtr<Config>` 参数。
 
 ### Added
 

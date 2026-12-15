@@ -48,32 +48,3 @@ std::shared_ptr<Module> ModuleFactory::CreateModule(const std::string& className
 }
 
 } // namespace nexusflow
-
-// /**
-//  * @brief Registers a module with the ModuleFactory.
-//  *
-//  * This macro defines a static boolean variable. The initialization of this variable
-//  * triggers a lambda function that calls the registration method on the factory singleton.
-//  * This ensures the registration happens automatically at program startup.
-//  *
-//  * IMPORTANT: This macro must be called in the .cpp file of the module, NOT the .hpp file, to avoid multiple definition errors.
-//  *
-//  * @param moduleClassName The class name of the module to register (e.g., InputModule).
-//  */
-// #define REGISTER_MODULE(moduleClassName)                                                                              \
-//     static bool registrar_##moduleClassName = []() {                                                                  \
-//         nexusflow::ModuleFactory::getInstance().registerModule(#moduleClassName,                                      \
-//                                                                []() { return std::make_unique<moduleClassName>(); }); \
-//         return true;                                                                                                  \
-//     }();
-
-// /**
-//  * @brief Unregisters a module with the ModuleFactory.
-//  * This macro calls the unregisterModule method on the factory singleton.
-//  * @param moduleClassName The class name of the module to register (e.g., InputModule).
-//  */
-// #define UNREGISTER_MODULE(moduleClassName)                                          \
-//     static bool unregistrar_##moduleClassName = []() {                              \
-//         nexusflow::ModuleFactory::getInstance().unregisterModule(#moduleClassName); \
-//         return true;                                                                \
-//     }();

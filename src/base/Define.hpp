@@ -15,7 +15,6 @@ namespace nexusflow {
 // capacity (unbounded) transparently falls back to ConcurrentQueue.
 // clang-format off
 using MessageQueue     = SpscQueue<Message>;
-using MessageQueuePtr  = std::shared_ptr<MessageQueue>;
 using MessageQueueUPtr = std::unique_ptr<MessageQueue>;
 
 // clang-format on

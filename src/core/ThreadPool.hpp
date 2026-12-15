@@ -58,10 +58,6 @@ public:
 
     bool IsStarted() const { return m_started.load(std::memory_order_acquire); }
 
-    std::size_t Size() const { return m_threadCount; }
-
-    ThreadPoolMapping Mapping() const { return m_mapping; }
-
     /// Counters accumulated since the pool was constructed (relaxed reads).
     ThreadPoolStats Snapshot() const;
 
