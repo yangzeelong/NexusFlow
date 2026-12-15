@@ -4,7 +4,6 @@
 #include "base/Define.hpp"
 #include <nexusflow/common/ViewPtr.hpp>
 #include "nexusflow/QueueFullPolicy.hpp"
-#include "nexusflow/Config.hpp"
 #include "nexusflow/Message.hpp"
 #include "nexusflow/ModuleTypes.hpp"
 #include "nexusflow/Logging.hpp"
@@ -33,7 +32,7 @@ namespace nexusflow { namespace dispatcher {
  */
 class Dispatcher {
 public:
-    Dispatcher(const ViewPtr<Config>& configView);
+    Dispatcher();
 
     ~Dispatcher();
 
@@ -160,13 +159,6 @@ public:
 
 private:
     /**
-     * @brief Whether this dispatcher is inside a pipeline drain right now.
-     */
-    bool ShuttingDown() const {
-        return m_shuttingDown && m_shuttingDown->load(std::memory_order_relaxed);
-    }
-
-    /**
      * @brief Hands a message to one output queue.
      * @details A push is normally blocking, which is what gives a slow stage
      * backpressure. During a drain that backpressure is a deadlock in waiting: the
@@ -180,9 +172,6 @@ private:
         const int capacity = queue->capacity();
         return capacity > 0 && queue->getSize() >= static_cast<std::size_t>(capacity);
     }
-
-    /// True when every output queue has room for one more message.
-    bool OutputsHaveRoom() const { return FirstFullOutput() == nullptr; }
 
     /// Returns the first output edge that is full, or nullptr when every edge
     /// has room. The name matters for a kDropCurrent refusal: the whole message
@@ -271,7 +260,6 @@ private:
         LOG_WARN("Broadcast to output queue {} failed: the queue is shut down", outputName);
     }
 
-    ViewPtr<Config> m_configView;
     std::unordered_map<std::string, ViewPtr<MessageQueue>> m_subscriberMap;
     /// Cached iterator to the single subscriber when m_subscriberMap has exactly
     /// one entry; end() otherwise. Read on the worker hot path, written once at

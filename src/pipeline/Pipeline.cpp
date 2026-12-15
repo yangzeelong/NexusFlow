@@ -338,7 +338,7 @@ ErrorCode Pipeline::Start() {
     // Process(), and before resetting queues or timing of a previous run.
     const std::size_t poolThreads = m_pImpl->context ? m_pImpl->context->GetThreadPoolSize() : 0;
     for (const auto& actorNode : m_pImpl->actorOrderedNodes) {
-        const ErrorCode validation = actorNode->ValidateStart(poolThreads > 0);
+        const ErrorCode validation = actorNode->ValidateStart();
         if (validation != ErrorCode::SUCCESS) {
             return validation;
         }
@@ -417,15 +417,6 @@ ErrorCode Pipeline::Start() {
                 LOG_ERROR("Rollback stop failed for module '{}', code={}", name, static_cast<int>(stopCode));
             }
         }
-        for (auto& actorNode : m_pImpl->actorOrderedNodes) {
-            if (actorNode && actorNode->IsStarted()) {
-                const ErrorCode stopCode = actorNode->Stop();
-                if (stopCode != ErrorCode::SUCCESS) {
-                    LOG_ERROR("Rollback stop failed for module '{}', code={}", actorNode->GetModuleName(),
-                              static_cast<int>(stopCode));
-                }
-            }
-        }
         if (m_pImpl->threadPool) {
             m_pImpl->threadPool->StopAndJoin();
             m_pImpl->threadPool.reset();
@@ -489,18 +480,6 @@ ErrorCode Pipeline::Impl::StopInternal() {
             LOG_ERROR("Stop failed for module '{}', code={}; pipeline remains running.", name,
                       static_cast<int>(code));
             return code;
-        }
-    }
-    // Defensive: any actor not covered by the order (should not happen) still
-    // gets stopped before the pool is torn down.
-    for (const auto& actor : actorOrderedNodes) {
-        if (actor && actor->IsStarted()) {
-            const ErrorCode code = actor->Stop();
-            if (code != ErrorCode::SUCCESS) {
-                LOG_ERROR("Stop failed for module '{}', code={}; pipeline remains running.", actor->GetModuleName(),
-                          static_cast<int>(code));
-                return code;
-            }
         }
     }
 

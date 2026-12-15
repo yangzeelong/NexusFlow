@@ -31,7 +31,6 @@ public:
 
     // — Constructors —
     constexpr ViewPtr() noexcept : m_ptr(nullptr) {}
-    // constexpr ViewPtr(std::nullptr_t) noexcept : m_ptr(nullptr) {}
     explicit constexpr ViewPtr(pointer ptr) noexcept : m_ptr(ptr) {}
 
     // Allow implicit conversion from ViewPtr<Derived> → ViewPtr<Base>

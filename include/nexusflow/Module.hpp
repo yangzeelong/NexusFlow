@@ -5,7 +5,6 @@
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/ModuleTypes.hpp>
-#include <nexusflow/TypeTraits.hpp>
 #include <nexusflow/common/Timer.hpp>
 
 #include <memory>

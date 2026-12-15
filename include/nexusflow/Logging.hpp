@@ -23,16 +23,6 @@
 #include <string>
 #include <type_traits>
 
-// Compatibility macro kept for code that used it to strip paths from __FILE__.
-// FILENAME_ below handles both separators directly, so this is only a leftover.
-#ifndef OS_SEP
-#ifdef _MSC_VER
-#define OS_SEP '\\'
-#else
-#define OS_SEP '/'
-#endif
-#endif
-
 namespace nexusflow {
 namespace log {
 
@@ -334,9 +324,7 @@ public:
           m_enabled(IsLevelEnabled(level)) {}
 
     virtual ~StreamLogger() {
-        if (m_writeOnDestroy) {
-            WriteBuffered();
-        }
+        WriteBuffered();
     }
 
     template <typename T>
@@ -363,7 +351,6 @@ protected:
     int m_line;
     const char* m_function;
     bool m_enabled;
-    bool m_writeOnDestroy = true;
 };
 
 // Stream-style fatal check: writes the buffer and terminates the process.

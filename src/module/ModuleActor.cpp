@@ -16,8 +16,7 @@ ModuleActor::ModuleActor(const std::shared_ptr<Module>& module, const Config& co
     m_module->AttachContext(context);
     m_worker = std::make_shared<core::Worker>(m_module, configView, context);
 
-    ViewPtr<Module> moduleView{m_module.get()};
-    m_dispatcher = std::make_shared<dispatcher::Dispatcher>(configView);
+    m_dispatcher = std::make_shared<dispatcher::Dispatcher>();
 
     m_module->SetDispatcher(m_dispatcher);
 }
@@ -56,8 +55,7 @@ ErrorCode ModuleActor::DeInit() {
     return code;
 }
 
-ErrorCode ModuleActor::ValidateStart(bool pooled) const {
-    (void)pooled;
+ErrorCode ModuleActor::ValidateStart() const {
     if (m_workThread.joinable() || m_poolStarted) {
         LOG_WARN("ModuleActor '{}' is already started.", GetModuleName());
         return ErrorCode::FAILED_ALREADY_START;
@@ -73,7 +71,7 @@ ErrorCode ModuleActor::ValidateStart(bool pooled) const {
 }
 
 ErrorCode ModuleActor::Start() {
-    const ErrorCode validation = ValidateStart(m_pool != nullptr);
+    const ErrorCode validation = ValidateStart();
     if (validation != ErrorCode::SUCCESS) {
         return validation;
     }

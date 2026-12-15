@@ -1,4 +1,3 @@
-#include <nexusflow/Config.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/common/ViewPtr.hpp>
 
@@ -14,9 +13,7 @@ using namespace nexusflow;
 } // namespace
 
 TEST(DispatcherTest, SendToReportsUnknownOutput) {
-    Config config;
-    ViewPtr<Config> configView{&config};
-    dispatcher::Dispatcher dispatcher(configView);
+    dispatcher::Dispatcher dispatcher;
 
     EXPECT_FALSE(dispatcher.SendTo("missing", MakeMessage(1)));
 }
@@ -26,9 +23,7 @@ TEST(DispatcherTest, BroadcastWithNoSubscribersIsANoOp) {
     // single-subscriber iterator must compare against end() even when no
     // AddSubscriber() ever ran; a default-constructed (singular) iterator would
     // be undefined behaviour in that comparison.
-    Config config;
-    ViewPtr<Config> configView{&config};
-    dispatcher::Dispatcher dispatcher(configView);
+    dispatcher::Dispatcher dispatcher;
 
     dispatcher.Broadcast(MakeMessage(1));
 
@@ -36,9 +31,7 @@ TEST(DispatcherTest, BroadcastWithNoSubscribersIsANoOp) {
 }
 
 TEST(DispatcherTest, SendToReportsDeliveredMessage) {
-    Config config;
-    ViewPtr<Config> configView{&config};
-    dispatcher::Dispatcher dispatcher(configView);
+    dispatcher::Dispatcher dispatcher;
 
     MessageQueue queue;
     dispatcher.AddSubscriber("out", ViewPtr<MessageQueue>{&queue});
@@ -49,9 +42,7 @@ TEST(DispatcherTest, SendToReportsDeliveredMessage) {
 }
 
 TEST(DispatcherTest, SendToReportsShutDownQueue) {
-    Config config;
-    ViewPtr<Config> configView{&config};
-    dispatcher::Dispatcher dispatcher(configView);
+    dispatcher::Dispatcher dispatcher;
 
     MessageQueue queue;
     dispatcher.AddSubscriber("out", ViewPtr<MessageQueue>{&queue});
@@ -61,9 +52,7 @@ TEST(DispatcherTest, SendToReportsShutDownQueue) {
 }
 
 TEST(DispatcherTest, BroadcastCopiesToEverySubscriber) {
-    Config config;
-    ViewPtr<Config> configView{&config};
-    dispatcher::Dispatcher dispatcher(configView);
+    dispatcher::Dispatcher dispatcher;
 
     MessageQueue first;
     MessageQueue second;
@@ -77,12 +66,10 @@ TEST(DispatcherTest, BroadcastCopiesToEverySubscriber) {
 }
 
 TEST(DispatcherTest, DropCurrentNamesTheFullOutput) {
-    // With several subscribers, OutputsHaveRoom() refuses the whole message as
+    // With several subscribers, the drop policy refuses the whole message as
     // soon as any one edge is full. The drop notice must name that edge, not an
     // arbitrary subscriber that still has room.
-    Config config;
-    ViewPtr<Config> configView{&config};
-    dispatcher::Dispatcher dispatcher(configView);
+    dispatcher::Dispatcher dispatcher;
 
     MessageQueue roomy(4);
     MessageQueue full(1);
@@ -105,9 +92,7 @@ TEST(DispatcherTest, DropCurrentNamesTheFullOutput) {
 TEST(DispatcherTest, SendToKeepsQueueFullReasonWhileShuttingDown) {
     // During a drain the queue may be full but not yet closed. With kDropCurrent
     // the refusal must stay a kQueueFull policy drop, not become kQueueClosed.
-    Config config;
-    ViewPtr<Config> configView{&config};
-    dispatcher::Dispatcher dispatcher(configView);
+    dispatcher::Dispatcher dispatcher;
 
     MessageQueue queue(1);
     dispatcher.AddSubscriber("out", ViewPtr<MessageQueue>{&queue});

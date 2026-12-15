@@ -231,9 +231,6 @@ public:
      */
     void SetOverwriteOldest(bool enabled) { m_overwriteOldest = enabled; }
 
-    /// Whether overwrite-oldest mode is armed (see SetOverwriteOldest()).
-    bool IsOverwriteOldest() const { return m_overwriteOldest; }
-
     /**
      * @brief Pushes an item, evicting the oldest buffered one when the queue is full.
      *
@@ -640,21 +637,6 @@ public:
             }
         }
         return 0;
-    }
-
-    /**
-     * @brief Whether a consumer is currently blocked inside waitAndPop().
-     * @details Callers that would otherwise sleep and poll the queue (a source
-     * module that produced nothing waits for its edge to get room) use this to
-     * tell an edge whose consumer will wake them from one whose consumer only
-     * looks at the queue now and then -- in the latter case nothing will ever
-     * signal, so the caller has to fall back to a timed wait.
-     */
-    bool isEventDriven() const {
-        if (m_fallback) {
-            return false;
-        }
-        return m_consumerWaiting.load(std::memory_order_seq_cst);
     }
 
     /**

@@ -56,7 +56,7 @@ public:
     ErrorCode Start();
 
     /// Preflight used by Pipeline before starting any module or attaching a pool.
-    ErrorCode ValidateStart(bool pooled) const;
+    ErrorCode ValidateStart() const;
 
     /**
      * @brief Requests the stop of the worker and synchronously waits for the
@@ -120,9 +120,6 @@ public:
     }
 
 private:
-    std::shared_ptr<core::Worker>& GetWorker() { return m_worker; }
-    std::shared_ptr<dispatcher::Dispatcher>& GetDispatcher() { return m_dispatcher; }
-
     std::shared_ptr<Module> m_module;
     std::shared_ptr<core::Worker> m_worker;
     std::shared_ptr<dispatcher::Dispatcher> m_dispatcher;

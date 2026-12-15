@@ -1,13 +1,11 @@
 #include "Dispatcher.hpp"
-#include "nexusflow/Config.hpp"
 
 #include <iterator>
 #include <utility>
 
 namespace nexusflow { namespace dispatcher {
 
-Dispatcher::Dispatcher(const ViewPtr<Config>& configView)
-    : m_configView(configView), m_singleSubscriber(m_subscriberMap.end()) {}
+Dispatcher::Dispatcher() : m_singleSubscriber(m_subscriberMap.end()) {}
 
 Dispatcher::~Dispatcher() = default;
 
