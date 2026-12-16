@@ -22,7 +22,7 @@ std::string PipelineSnapshot::ToString() const {
         if (i > 0) {
             out << ' ' << '|' << ' ';
         }
-        out << module.name << " processed=" << module.processedTotal << " dropped=" << module.droppedTotal
+        out << module.name << " process=" << module.processTotal << " dropped=" << module.droppedTotal
             << " joinExpired=" << module.joinExpiredTotal << " failed=" << module.failedTotal;
     }
     out << "] stop: stopPipelineMs=" << stopPipelineMs << " execution=";

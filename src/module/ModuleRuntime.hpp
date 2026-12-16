@@ -178,12 +178,19 @@ public:
     // --- Counters ---
 
     /**
-     * @brief Messages this runtime has processed so far.
-     * A source invocation that produced output counts one; batches count their size.
+     * @brief Process() calls this runtime has made.
+     * @details Every invocation counts exactly once whether it succeeded or
+     * threw, and a source turn that produced nothing is still one call. The
+     * successful calls are this total minus FailedCount(); because the two are
+     * sampled independently, ModuleSnapshot::SucceededTotal() performs exactly
+     * that subtraction with a clamp, so it cannot underflow. Its value is exact
+     * only on a quiesced snapshot — a successful Stop() and every worker loop
+     * exited — and is an approximation while the run is going, like every other
+     * cross-counter snapshot (AGENTS.md §5).
      */
-    std::uint64_t ProcessedCount() const {
+    std::uint64_t ProcessTotalCount() const {
         ObserveCounters();
-        return m_processedCount.load(std::memory_order_relaxed);
+        return m_processTotal.load(std::memory_order_relaxed);
     }
 
     /**
@@ -222,21 +229,15 @@ public:
     }
 
     /**
-     * @brief Invocations that threw, counted per call, NOT per message. A batch of
-     *        N messages that throws adds 1 here, not N, and it may have delivered
-     *        some messages before throwing. So processed + dropped + failed is NOT
-     *        a per-message conservation identity (processed/dropped count messages,
-     *        failed counts calls); use it to detect that a failure happened, not to
-     *        balance a message ledger.
+     * @brief Calls that threw, always a subset of ProcessTotalCount().
+     * @details Counted per call, never per message: a call that throws is still
+     * one completed Process() invocation, so processTotal and failedTotal stay
+     * consistent by construction and success = processTotal - failedTotal. The
+     * failures are recorded only by the real invocation path, never by hand.
      */
     std::uint64_t FailedCount() const {
         ObserveCounters();
         return m_failedCount.load(std::memory_order_relaxed);
-    }
-
-    void RecordFailed() {
-        EnterMultiWriter();
-        AddFailed();
     }
 
     /// Milliseconds the most recent stop spent waiting for this module's loop to
@@ -362,7 +363,7 @@ private:
                                                        std::memory_order_relaxed);
     }
 
-    void AddProcessed(std::uint64_t count) { m_processedCount.fetch_add(count, std::memory_order_relaxed); }
+    void AddProcessCall() { m_processTotal.fetch_add(1, std::memory_order_relaxed); }
     void AddFailed() { m_failedCount.fetch_add(1, std::memory_order_relaxed); }
     void AddDropped(std::uint64_t count) { m_droppedCount.fetch_add(count, std::memory_order_relaxed); }
     void AddJoinExpired(std::uint64_t count) { m_joinExpiredCount.fetch_add(count, std::memory_order_relaxed); }
@@ -411,22 +412,23 @@ private:
 
     /*
      * Counters. Each is a std::atomic updated with a relaxed fetch_add. The loop
-     * thread is the usual writer, but RecordDropped()/RecordFailed() are public so
-     * a second thread can report too; the atomic read-modify-write is what makes
-     * that legal. A fence-to-fence pair with no atomic object in between
-     * establishes no happens-before, so plain counters read while a second thread
-     * wrote them would be a data race by the letter of the standard.
+     * thread is the usual writer, but RecordDropped() is public so a second
+     * thread can report too; the atomic read-modify-write is what makes that
+     * legal. A fence-to-fence pair with no atomic object in between establishes
+     * no happens-before, so plain counters read while a second thread wrote them
+     * would be a data race by the letter of the standard.
      *
      * A relaxed fetch_add is still a locked RMW on x86 (lock xadd), not a plain
      * add: relaxed ordering drops the surrounding barriers, not the lock prefix.
      */
-    std::atomic<std::uint64_t> m_processedCount{0};
+    std::atomic<std::uint64_t> m_processTotal{0};
     std::atomic<std::uint64_t> m_droppedCount{0};
     /// Subset of m_droppedCount: join groups dropped after the timeout.
     std::atomic<std::uint64_t> m_joinExpiredCount{0};
+    /// Subset of m_processTotal: calls that threw.
     std::atomic<std::uint64_t> m_failedCount{0};
     /// 1 while only the loop thread writes, 0 once a second thread has reported a
-    /// drop or a failure.
+    /// drop.
     std::atomic<unsigned> m_counterWriters{1};
 
     // Guards m_loopExited: IsWorkerRunning() reads it from another thread while

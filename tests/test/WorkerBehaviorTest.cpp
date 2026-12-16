@@ -288,8 +288,8 @@ TEST(WorkerBehaviorTest, SourceThatBlocksDoesNotGetASecondWait) {
 
 namespace {
 
-// The loop thread owns these counters, but RecordDropped()/RecordFailed() exist so
-// a second thread can report too. That has to be both accurate and detectable: the
+// The loop thread owns these counters, but RecordDropped() exists so a second
+// thread can report too. That has to be both accurate and detectable: the
 // counters used to be plain integers incremented behind a fence pair, so a second
 // writer raced the loop and lost updates, and the "a second writer appeared" flag
 // could not flip at all.
@@ -322,31 +322,97 @@ TEST(WorkerBehaviorTest, ConcurrentDropReportsAreCountedAndTheSecondWriterIsDete
         << "a second writer must be reported, not silently tolerated";
 }
 
-TEST(WorkerBehaviorTest, ConcurrentFailureReportsAreCountedAndTheSecondWriterIsDetected) {
+// A source turn that produced nothing is still one Process() call, so the total
+// tracks invocations rather than emitted messages.
+TEST(WorkerBehaviorTest, ProcessTotalCountsSourceTurnsThatProduceNothing) {
     Config config;
-    auto module = std::make_shared<IdleSourceModule>("failure-module");
+    auto module = std::make_shared<ProcessCountingModule>("empty_source_calls");
     ModuleRuntime worker(module, config);
+    worker.PrepareForStart();
 
-    ASSERT_TRUE(worker.CountersAreSingleWriter());
-    ASSERT_EQ(worker.FailedCount(), std::uint64_t(0));
+    // No input queue and no output: the source is invoked once and emits nothing.
+    EXPECT_FALSE(worker.RunStep()) << "an empty source turn is not work";
+    EXPECT_EQ(worker.ProcessTotalCount(), std::uint64_t(1));
+    EXPECT_EQ(worker.FailedCount(), std::uint64_t(0));
+    EXPECT_EQ(module->processed.load(std::memory_order_relaxed), 1);
 
-    constexpr int kThreads = 4;
-    constexpr int kPerThread = 1000;
-    std::vector<std::thread> writers;
-    writers.reserve(kThreads);
-    for (int i = 0; i < kThreads; ++i) {
-        writers.emplace_back([&]() {
-            for (int j = 0; j < kPerThread; ++j) {
-                worker.RecordFailed();
-            }
-        });
+    worker.Stop();
+}
+
+// A successful ordinary Stage invocation is one call and no failure: the normal
+// non-Source path the renamed counter has to cover.
+TEST(WorkerBehaviorTest, SuccessfulStageInvocationCountsOneCallAndNoFailure) {
+    Config config;
+    auto module = std::make_shared<ProcessCountingModule>("stage_calls");
+    MessageQueue input(8);
+    ModuleRuntime worker(module, config);
+    worker.AddInputQueue("in", makeViewPtr(&input));
+    worker.PrepareForStart();
+    ASSERT_TRUE(input.push(MakeMessage(1)));
+
+    EXPECT_TRUE(worker.RunStep());
+    EXPECT_EQ(worker.ProcessTotalCount(), std::uint64_t(1));
+    EXPECT_EQ(worker.FailedCount(), std::uint64_t(0));
+    EXPECT_EQ(worker.ProcessTotalCount() - worker.FailedCount(), std::uint64_t(1))
+        << "a successful stage call is one call and zero failures";
+
+    worker.Stop();
+}
+
+// A call that throws completed its invocation, so it advances both totals and the
+// success count stays at zero.
+TEST(WorkerBehaviorTest, ThrowingProcessAdvancesProcessTotalAndFailedTotal) {
+    const ScopedLogSilencer silenceExpectedError(nexusflow::log::Level::OFF);
+
+    Config config;
+    auto module = std::make_shared<ThrowingSourceModule>("throwing_calls");
+    ModuleRuntime worker(module, config);
+    worker.PrepareForStart();
+
+    EXPECT_FALSE(worker.RunStep()) << "a throwing turn advanced no work";
+    EXPECT_EQ(worker.ProcessTotalCount(), std::uint64_t(1));
+    EXPECT_EQ(worker.FailedCount(), std::uint64_t(1));
+    EXPECT_EQ(worker.ProcessTotalCount() - worker.FailedCount(), std::uint64_t(0));
+
+    worker.Stop();
+}
+
+// A join keeps its own execution path, but its Process() calls are counted the
+// same way: one call per group, and a throw advances both totals.
+TEST(WorkerBehaviorTest, JoinProcessFailuresCountInBothTotals) {
+    const ScopedLogSilencer silenceExpectedError(nexusflow::log::Level::OFF);
+
+    Config config;
+    config.Add<bool>("syncInputs", true);
+    auto module = std::make_shared<ThrowingSourceModule>("throwing_join");
+    MessageQueue left(8);
+    MessageQueue right(8);
+    ModuleRuntime worker(module, config);
+    worker.AddInputQueue("left", makeViewPtr(&left));
+    worker.AddInputQueue("right", makeViewPtr(&right));
+
+    // One message id on both inputs: RunJoin assembles one group and calls
+    // Process() once, which throws.
+    const Message group = MakeMessage(7);
+    ASSERT_TRUE(left.push(group));
+    ASSERT_TRUE(right.push(group));
+
+    worker.PrepareForStart();
+    std::thread loop([&]() { worker.RunLoop(); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (worker.FailedCount() == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    for (auto& writer : writers) {
-        writer.join();
-    }
+    // Closing the inputs is the exit condition available without Start(); a bare
+    // Stop() would only flip a flag the loop is not observing.
+    left.shutdown();
+    right.shutdown();
+    worker.WaitUntilExited();
+    loop.join();
 
-    EXPECT_EQ(worker.FailedCount(), std::uint64_t(kThreads * kPerThread));
-    EXPECT_FALSE(worker.CountersAreSingleWriter());
+    EXPECT_GE(worker.FailedCount(), std::uint64_t(1));
+    EXPECT_EQ(worker.ProcessTotalCount(), worker.FailedCount())
+        << "the group was attempted once and every attempt threw";
 }
 
 

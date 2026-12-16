@@ -484,18 +484,19 @@ void ModuleRuntime::RunLoop() {
                         OptionalScopeTimer processTimer(m_profileTimers, Profiler(), m_processTimer, 5000,
                                                         __FILE__, __LINE__);
                         produced = m_module->ProcessTimed(emptyMessage);
-                        if (produced) {
-                            AddProcessed(1);
-                        }
+                        // One invocation is one Process call, output or not.
+                        AddProcessCall();
                         // Hand the counters to snapshot readers once per iteration.
                         PublishCounters();
                     } catch (const std::exception& e) {
                         LOG_ERROR("Module '{}' threw while processing: {}", moduleName, e.what());
+                        AddProcessCall();
                         AddFailed();
                         RecordExecutionError(e.what());
                         m_module->NotifyError(ErrorCode::FAILURE, e.what());
                     } catch (...) {
                         LOG_ERROR("Module '{}' threw an unknown exception while processing.", moduleName);
+                        AddProcessCall();
                         AddFailed();
                         RecordExecutionError("unknown exception");
                         m_module->NotifyError(ErrorCode::FAILURE, "unknown exception");
@@ -545,14 +546,16 @@ void ModuleRuntime::RunLoop() {
                     }
                     try {
                         m_module->ProcessTimed(inputMessage);
-                        AddProcessed(1);
+                        AddProcessCall();
                     } catch (const std::exception& e) {
                         LOG_ERROR("Module '{}' threw while processing: {}", moduleName, e.what());
+                        AddProcessCall();
                         AddFailed();
                         RecordExecutionError(e.what());
                         m_module->NotifyError(ErrorCode::FAILURE, e.what());
                     } catch (...) {
                         LOG_ERROR("Module '{}' threw an unknown exception while processing.", moduleName);
+                        AddProcessCall();
                         AddFailed();
                         RecordExecutionError("unknown exception");
                         m_module->NotifyError(ErrorCode::FAILURE, "unknown exception");
@@ -680,16 +683,18 @@ void ModuleRuntime::RunJoin() {
                 Message joinedMessage = MakeMessage(std::move(joinedParts));
                 try {
                     m_module->ProcessTimed(joinedMessage);
-                    AddProcessed(1);
+                    AddProcessCall();
                 } catch (const std::exception& e) {
                     LOG_ERROR("Module '{}' threw while processing a joined message: {}",
                               m_module->GetModuleName(), e.what());
+                    AddProcessCall();
                     AddFailed();
                     RecordExecutionError(e.what());
                     m_module->NotifyError(ErrorCode::FAILURE, e.what());
                 } catch (...) {
                     LOG_ERROR("Module '{}' threw an unknown exception while processing a joined message.",
                               m_module->GetModuleName());
+                    AddProcessCall();
                     AddFailed();
                     RecordExecutionError("unknown exception");
                     m_module->NotifyError(ErrorCode::FAILURE, "unknown exception");
@@ -807,17 +812,17 @@ bool ModuleRuntime::RunStep() {
             bool produced = false;
             try {
                 produced = m_module->ProcessTimed(emptyMessage);
-                if (produced) {
-                    AddProcessed(1);
-                }
+                AddProcessCall();
             } catch (const std::exception& e) {
                 LOG_ERROR("Module '{}' threw while processing: {}", m_module->GetModuleName(), e.what());
+                AddProcessCall();
                 AddFailed();
                 RecordExecutionError(e.what());
                 m_module->NotifyError(ErrorCode::FAILURE, e.what());
                 break;
             } catch (...) {
                 LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_module->GetModuleName());
+                AddProcessCall();
                 AddFailed();
                 RecordExecutionError("unknown exception");
                 m_module->NotifyError(ErrorCode::FAILURE, "unknown exception");
@@ -840,15 +845,17 @@ bool ModuleRuntime::RunStep() {
         }
         try {
             m_module->ProcessTimed(inputMessage);
-            AddProcessed(1);
+            AddProcessCall();
         } catch (const std::exception& e) {
             LOG_ERROR("Module '{}' threw while processing: {}", m_module->GetModuleName(), e.what());
+            AddProcessCall();
             AddFailed();
             RecordExecutionError(e.what());
             m_module->NotifyError(ErrorCode::FAILURE, e.what());
             break;
         } catch (...) {
             LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_module->GetModuleName());
+            AddProcessCall();
             AddFailed();
             RecordExecutionError("unknown exception");
             m_module->NotifyError(ErrorCode::FAILURE, "unknown exception");

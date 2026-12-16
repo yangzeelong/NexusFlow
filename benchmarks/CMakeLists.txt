@@ -15,6 +15,9 @@ add_test(NAME nexusflow_benchmarks COMMAND nexusflow_benchmarks)
 #    header-only).
 add_executable(pipeline_benchmark pipeline_benchmark.cpp)
 nexusflow_enable_warnings(pipeline_benchmark)
+# --micro-idle-source drives one internal ModuleRuntime::RunStep() per iteration,
+# so this target sees src/ the same way tests do.
+target_include_directories(pipeline_benchmark PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(pipeline_benchmark PRIVATE nexusflow BB::Core::cli)
 
 # Raw baselines have no framework source, so pacing flags must be rejected
