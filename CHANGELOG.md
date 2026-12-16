@@ -36,9 +36,9 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - **breaking**：清理未使用代码，删除以下公开符号：头文件
   `include/nexusflow/TypeTraits.hpp`（`nexusflow::is_any_of`，也不再由
   `Nexusflow.hpp` / `Module.hpp` 间接包含）、`nexusflow/log::OS_SEP` 宏、
-  `SpscQueue::IsOverwriteOldest()` 与 `SpscQueue::isEventDriven()`；`Dispatcher`
-  构造函数不再接收未使用的 `ViewPtr<Config>` 参数。同时删除未使用的内部接口
-  （`MessageQueuePtr`）与注释代码块。
+  `SpscQueue::IsOverwriteOldest()` 与 `SpscQueue::isEventDriven()`。同时删除
+  未使用的内部接口（`MessageQueuePtr`）与注释代码块；内部类 `Dispatcher` 的
+  构造函数不再接收未使用的 `ViewPtr<Config>` 参数（该类不属于公开 API）。
 
 ### Added
 
@@ -128,8 +128,7 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   保持 C++14 不可用）；`OS_SEP` → 无需路径分隔符宏（日志内部 `FileName()`
   同时处理 `/` 与 `\\`）；`SpscQueue::IsOverwriteOldest()` → 由调用方在自己的
   配置/状态里记录；`SpscQueue::isEventDriven()` → 生产者直接用
-  `waitForRoom()` 做超时等待，不再查询消费者是否阻塞；`Dispatcher(...,
-  ViewPtr<Config>)` → 删除该实参，其余参数不变。
+  `waitForRoom()` 做超时等待，不再查询消费者是否阻塞。
 
 ## [2.0.0-preview.1] - 2026-12-04
 
