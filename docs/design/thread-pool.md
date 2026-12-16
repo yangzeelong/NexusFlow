@@ -87,3 +87,32 @@ else                         { sleep_for(1ms); }
 - 残余 6–8% 是轮询设计本身：每秒约 4 M 次空 `RunStep`，且每批只拿约 2.4 条
   （p0 等满 4 条）。要补上需要唤醒协议，属于重新设计。
 - **非目标**：提高吞吐上限；替代多进程/无锁队列。
+
+## 7. 所有权与生命周期（开发计划 Q8 验证记录）
+
+对应《v2.0.0.preview.2｜开发计划｜ModuleRuntime 合并》Q8：`ThreadPool` 持
+`shared_ptr<ModuleRuntime>` 时，是否会形成 Pipeline / ThreadPool / Module / Context 的强引用环。
+本节只记录核查结论，不改代码。
+
+持有关系（箭头都是 `shared_ptr`）：
+
+```
+Pipeline::Impl ──▶ core::ThreadPool ──▶ ModuleRuntime (m_registered / m_workers)
+      ├──▶ ModuleRuntime (actorOrderedNodes，ActorNode 是它的别名)
+      └──▶ PipelineContext ◀── ModuleRuntime
+
+ModuleRuntime ──▶ Module
+              ──▶ PipelineContext
+```
+
+- `ModuleRuntime` 反向只持裸指针：`core::ThreadPool* m_pool`（`src/module/ModuleRuntime.hpp:394`，
+  `AttachThreadPool()` 在 `:108` 赋值），不参与 pool 的所有权。
+- `Module` 与 `PipelineContext` 都不回指 Pipeline、Impl 或 ThreadPool：`PipelineContext` 的成员
+  只有日志 sink、profiler、自报指标与停止令牌（`include/nexusflow/PipelineContext.hpp:212` 起）。
+- `ThreadPool` 的两个 `shared_ptr` 容器只用于本轮运行；`StopAndJoin()` 先 join 线程，再依次
+  清空 `m_threads`、`m_workers[*]`、`m_registered`（`src/core/ThreadPool.cpp:142-155`）。
+
+结论：所有权图是 DAG，从 `ModuleRuntime` 出发没有任何路径回到 `Pipeline::Impl` 或
+`ThreadPool`，因此不存在强引用环。`Stop()` 的顺序（先按 Source→Sink 停每个 runtime 并等它的
+loop 退出，再 `StopAndJoin()`）也保证 pool 里的 `shared_ptr` 不会在 worker 仍在 `RunStep()`
+时被释放。注册/停止路径由 `ThreadPoolTest` 与 `PipelineStopBehaviorTest` 覆盖。
