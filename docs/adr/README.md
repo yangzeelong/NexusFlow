@@ -49,3 +49,4 @@ PR 描述会过期，ADR 不会——它跟着代码走。
 | [0005](0005-pipeline-level-flow-parameters.md) | 交付参数收敛到 pipeline 级，不引入每边模式枚举 | 已接受 |
 | [0006](0006-module-lifecycle-hooks.md) | 模块生命周期钩子：OnStop / OnError / OnDropped | 已接受（OnStop 后续被移除，OnError/OnDropped 保留） |
 | [0007](0007-message-layout-one-cache-line.md) | Message 布局压到一个 cache line 以内 | 已接受 |
+| [0008](0008-message-control-block-pooling-rejected.md) | 不采用跨线程 Message control block 对象池 | 已废弃（试验后回退） |
