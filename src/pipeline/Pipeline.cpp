@@ -4,7 +4,6 @@
 #include <nexusflow/common/Timer.hpp>
 #include <nexusflow/common/ViewPtr.hpp>
 #include "core/ThreadPool.hpp"
-#include "core/Worker.hpp"
 #include "dispatcher/Dispatcher.hpp"
 #include "nexusflow/Logging.hpp"
 #include <nexusflow/ModuleFactory.hpp>
@@ -32,7 +31,7 @@ namespace {
 // atomic load (after an acquire fence), so this is NOT a mutually consistent set:
 // the loop may advance between loads. Only a quiesced (stopped) pipeline makes the
 // combination exact; see AGENTS.md §5.
-ModuleSnapshot TakeModuleSnapshot(const ModuleActor& actor) {
+ModuleSnapshot TakeModuleSnapshot(const ModuleRuntime& actor) {
     ModuleSnapshot module;
     module.name = actor.GetModuleName();
     module.processedTotal = actor.ProcessedCount();
@@ -210,6 +209,14 @@ ErrorCode Pipeline::Init() {
     if (m_pImpl->initialized) {
         LOG_WARN("Pipeline is already initialized.");
         return ErrorCode::SUCCESS;
+    }
+
+    // Two profiled modules whose names normalize to the same label would share
+    // one aggregate, so the run never starts. Checked before any module Init()
+    // so a rejected pipeline has nothing to roll back.
+    const ErrorCode labelCode = m_pImpl->ValidateProfilerLabels();
+    if (labelCode != ErrorCode::SUCCESS) {
+        return labelCode;
     }
 
     std::vector<std::shared_ptr<ActorNode>> initializedActors;
@@ -472,15 +479,15 @@ ErrorCode Pipeline::Impl::StopInternal() {
     }
     WaitForPushes();
 
-    // ModuleActor::Stop() management call order is deterministic Source -> Sink.
-    // Worker physical exit order is not guaranteed because queue shutdown woke
-    // them all; an already-exited worker makes its actor Stop wait immediate.
+    // ModuleRuntime::Stop() management call order is deterministic Source -> Sink.
+    // Physical loop exit order is not guaranteed because queue shutdown woke
+    // them all; an already-exited module makes its Stop wait immediate.
     for (const auto& name : topologicalOrder) {
         auto actorIt = actorModuleMap.find(name);
         if (actorIt == actorModuleMap.end() || !actorIt->second) {
             continue;
         }
-        const std::shared_ptr<ModuleActor>& actor = actorIt->second;
+        const std::shared_ptr<ModuleRuntime>& actor = actorIt->second;
         if (!actor->IsStarted()) {
             continue;
         }

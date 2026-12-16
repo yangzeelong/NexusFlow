@@ -5,8 +5,7 @@
 #include <nexusflow/common/ViewPtr.hpp>
 
 #include "../../src/base/Define.hpp"
-#include "../../src/core/Worker.hpp"
-#include "../../src/module/ModuleActor.hpp"
+#include "../../src/module/ModuleRuntime.hpp"
 
 #include <gtest/gtest.h>
 
@@ -38,52 +37,45 @@ protected:
 TEST(WorkerStartTest, StartAndStopCanBeRepeated) {
     auto module = std::make_shared<CountingStartStopModule>("start_stop");
     Config config;
-    ViewPtr<Config> configView{&config};
-    core::Worker worker(module, configView);
+    ModuleRuntime runtime(module, config);
 
-    EXPECT_EQ(worker.Start(), ErrorCode::SUCCESS);
-    EXPECT_EQ(worker.Stop(), ErrorCode::SUCCESS);
-    EXPECT_EQ(worker.Start(), ErrorCode::SUCCESS);
-    EXPECT_EQ(worker.Stop(), ErrorCode::SUCCESS);
+    EXPECT_EQ(runtime.Start(), ErrorCode::SUCCESS);
+    EXPECT_EQ(runtime.Stop(), ErrorCode::SUCCESS);
+    EXPECT_EQ(runtime.Start(), ErrorCode::SUCCESS);
+    EXPECT_EQ(runtime.Stop(), ErrorCode::SUCCESS);
 }
 
 TEST(WorkerStartTest, InvalidConfigDoesNotLeaveAnActorMarkedRunning) {
     auto module = std::make_shared<CountingStartStopModule>("invalid_config");
     Config config;
     config.Add("maxBatchSize", 1);
-    ModuleActor actor(module, config);
-    EXPECT_EQ(actor.Start(), ErrorCode::FAILURE);
+    ModuleRuntime runtime(module, config);
+    EXPECT_EQ(runtime.Start(), ErrorCode::FAILURE);
     // No thread was created: retry must still report the configuration error,
     // not FAILED_ALREADY_START from a prematurely published running state.
-    EXPECT_EQ(actor.Start(), ErrorCode::FAILURE);
+    EXPECT_EQ(runtime.Start(), ErrorCode::FAILURE);
     EXPECT_EQ(module->calls.load(), 0);
 }
 
 TEST(WorkerStartTest, RestartRunsTheLoopAgain) {
     auto module = std::make_shared<CountingStartStopModule>("restart");
     Config config;
-    ViewPtr<Config> configView{&config};
-    core::Worker worker(module, configView);
-
     MessageQueue queue(16);
-    worker.AddQueue("in", ViewPtr<MessageQueue>{&queue});
+    ModuleRuntime runtime(module, config);
+    runtime.AddInputQueue("in", ViewPtr<MessageQueue>{&queue});
 
-    ASSERT_EQ(worker.Start(), ErrorCode::SUCCESS);
-    std::thread first([&worker]() { worker.WorkLoop(); });
+    ASSERT_EQ(runtime.Start(), ErrorCode::SUCCESS);
     queue.push(MakeMessage(1));
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    worker.Stop();
-    first.join();
+    ASSERT_EQ(runtime.Stop(), ErrorCode::SUCCESS);
     ASSERT_GE(module->calls.load(), 1);
 
-    // Worker::Start() must clear the stop flag, otherwise the second thread
-    // would exit immediately and process nothing.
-    ASSERT_EQ(worker.Start(), ErrorCode::SUCCESS);
-    std::thread second([&worker]() { worker.WorkLoop(); });
+    // Start() must clear the stop flag, otherwise the second run would exit
+    // immediately and process nothing.
+    ASSERT_EQ(runtime.Start(), ErrorCode::SUCCESS);
     queue.push(MakeMessage(2));
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    worker.Stop();
-    second.join();
+    ASSERT_EQ(runtime.Stop(), ErrorCode::SUCCESS);
 
     EXPECT_GE(module->calls.load(), 2);
 }

@@ -5,7 +5,7 @@
 #include "nexusflow/Message.hpp"
 #include "nexusflow/Logging.hpp"
 #include "nexusflow/PipelineContext.hpp"
-#include "core/Worker.hpp"
+#include "module/ModuleRuntime.hpp"
 
 #include <chrono>
 #include <stdexcept>
@@ -315,8 +315,8 @@ void Module::FlushDroppedEvents() {
 }
 
 void Module::NoteBlockedWait() {
-    if (m_worker) {
-        m_worker->NoteBlockedWait();
+    if (m_runtime) {
+        m_runtime->NoteBlockedWait();
     }
 }
 

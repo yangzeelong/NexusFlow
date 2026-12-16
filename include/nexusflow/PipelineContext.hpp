@@ -19,7 +19,7 @@
 namespace nexusflow {
 
 class Pipeline;  // lifecycle owner
-namespace core { class Worker; }
+class ModuleRuntime;
 
 /**
  * @class PipelineContext
@@ -192,7 +192,7 @@ public:
 
 private:
     friend class Pipeline;
-    friend class core::Worker;
+    friend class ModuleRuntime;
 
     /// Per-run execution result: reset by Pipeline::Start(), updated by the
     /// first module invocation that fails during the run, and exposed through

@@ -1,22 +1,28 @@
-#include "Worker.hpp"
+#include "ModuleRuntime.hpp"
+
 #include "nexusflow/ErrorCode.hpp"
 #include "nexusflow/Message.hpp"
 #include "nexusflow/Logging.hpp"
 #include "nexusflow/PipelineContext.hpp"
 #include "nexusflow/MetricsCollector.hpp"
+#include "nexusflow/QueueFullPolicy.hpp"
+#include "core/ThreadPool.hpp"
+
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-namespace nexusflow { namespace core {
+namespace nexusflow {
 
-/// Messages (or batches) one StepOnce() turn may move before it hands the
-/// slot back. Bounded so a busy module cannot starve its slot mates.
+/// Messages one RunStep() turn may move before it hands the slot back.
+/// Bounded so a busy module cannot starve its slot mates.
 constexpr int kStepTurns = 16;
 
 namespace {
@@ -52,41 +58,125 @@ private:
     ::nexusflow::profiling::MetricsCollector::TimerHandle m_handle = 0;
 };
 
+/**
+ * @brief Bytes of the UTF-8 sequence that starts at `index`.
+ * @details Returns 1 for an ASCII byte, for a malformed lead byte and for a
+ * sequence the string cuts short, so the caller always advances and a corrupt
+ * name can never loop forever. A truncated or invalid sequence therefore
+ * consumes one byte and becomes one '_'.
+ */
+std::size_t Utf8SequenceLength(const std::string& text, std::size_t index) {
+    const unsigned char lead = static_cast<unsigned char>(text[index]);
+    if (lead < 0x80U) {
+        return 1;
+    }
+    std::size_t length = 1;
+    if ((lead & 0xE0U) == 0xC0U) {
+        length = 2;
+    } else if ((lead & 0xF0U) == 0xE0U) {
+        length = 3;
+    } else if ((lead & 0xF8U) == 0xF0U) {
+        length = 4;
+    } else {
+        return 1;  // A continuation byte or an invalid lead byte on its own.
+    }
+    if (index + length > text.size()) {
+        return 1;
+    }
+    for (std::size_t offset = 1; offset < length; ++offset) {
+        if ((static_cast<unsigned char>(text[index + offset]) & 0xC0U) != 0x80U) {
+            return 1;
+        }
+    }
+    return length;
+}
+
 }  // namespace
 
-
-Worker::Worker(const std::shared_ptr<Module>& modulePtr, const ViewPtr<Config>& configPtr,
-               const std::shared_ptr<PipelineContext>& context) {
-    m_modulePtr = modulePtr;
-    m_configPtr = configPtr;
-    m_context = context;
-    m_stopFlag = false;
-    if (m_modulePtr) {
-        // Back channel for NoteBlockedWait(): the module cannot reach the worker
-        // through the public API, and the worker already reaches into the module.
-        m_modulePtr->m_worker = this;
+ModuleRuntime::ModuleRuntime(const std::shared_ptr<Module>& module, const Config& config,
+                             const std::shared_ptr<PipelineContext>& context)
+    : m_module(module),
+      m_config(std::make_unique<Config>(config)),
+      m_context(context) {
+    m_stopFlag.store(false);
+    if (m_module) {
+        m_module->AttachContext(context);
+        // Back channel for NoteBlockedWait(): the module cannot reach the runtime
+        // through the public API, and the runtime already reaches into the module.
+        m_module->m_runtime = this;
         // Resolve the opt-in once: the drop path then reads a bool instead of
         // paying a virtual call per message.
-        m_modulePtr->m_dropEventsEnabled = m_modulePtr->HasDropEvents();
+        m_module->m_dropEventsEnabled = m_module->HasDropEvents();
     }
+
+    m_dispatcher = std::make_shared<dispatcher::Dispatcher>();
+    if (m_module) {
+        m_module->SetDispatcher(m_dispatcher);
+    }
+
     LoadConfig();
 }
 
-profiling::MetricsCollector& Worker::Profiler() {
-    return m_context ? m_context->Profiler() : ::nexusflow::profiling::MetricsCollector::Instance();
-}
-
-Worker::~Worker() {
-    // Signal the worker to stop. Joining the thread is ModuleActor's job; this
-    // only guarantees the loop is asked to exit before the Worker is freed.
-    LOG_TRACE("Destroying worker for module: {}", m_modulePtr->GetModuleName());
-    if (IsRunning()) {
-        LOG_WARN("Worker for module '{}' is still running when destroyed, requesting stop.", m_modulePtr->GetModuleName());
+ModuleRuntime::~ModuleRuntime() {
+    // RAII safety net: this runtime owns a joinable std::thread. Destroying it
+    // without Stop() would call std::terminate from ~std::thread, which is
+    // exactly what happens when a Pipeline is dropped while running.
+    //
+    // The destructor waits rather than detaching: a detached loop would keep
+    // touching this module (and its queues) after the owner is gone, and a hang
+    // here is attributable to the module that caused it rather than looking like
+    // a framework deadlock.
+    LOG_TRACE("Destroying runtime for module: {}", m_module ? m_module->GetModuleName() : std::string("<null>"));
+    if (m_workThread.joinable()) {
+        LOG_WARN("ModuleRuntime '{}' destroyed while its worker thread was still running; stopping it.",
+                 GetModuleName());
         Stop();
     }
 }
 
-ErrorCode Worker::ValidateStart() const {
+void ModuleRuntime::AddInputQueue(const std::string& name, ViewPtr<MessageQueue> queue) {
+    if (m_inputQueueMap.find(name) != m_inputQueueMap.end()) {
+        LOG_ERROR("Input queue with name {} already exists", name);
+        throw std::invalid_argument("Input queue with name " + name + " already exists");
+    }
+    m_inputQueueMap[name] = std::move(queue);
+    m_inputQueuesFlat.push_back(m_inputQueueMap[name]);
+}
+
+void ModuleRuntime::AddOutputQueue(const std::string& name, ViewPtr<MessageQueue> queue) {
+    m_dispatcher->AddSubscriber(name, queue);
+}
+
+ErrorCode ModuleRuntime::Init() {
+    const ErrorCode code = m_module->Init();
+    if (code == ErrorCode::SUCCESS) {
+        m_deinitialized = false;
+    }
+    return code;
+}
+
+ErrorCode ModuleRuntime::DeInit() {
+    if (m_deinitialized) {
+        return ErrorCode::SUCCESS;
+    }
+    const ErrorCode code = m_module->DeInit();
+    if (code == ErrorCode::SUCCESS) {
+        m_deinitialized = true;
+    }
+    return code;
+}
+
+ErrorCode ModuleRuntime::ValidateStart() const {
+    if (m_workThread.joinable() || m_poolStarted) {
+        LOG_WARN("ModuleRuntime '{}' is already started.", GetModuleName());
+        return ErrorCode::FAILED_ALREADY_START;
+    }
+    // A run whose loop has not returned yet must not be started again: two loops
+    // over the same runtime state would interleave in one thread-local pipeline.
+    if (IsWorkerRunning()) {
+        LOG_ERROR("Module '{}' cannot start again while its previous worker loop is still running.", GetModuleName());
+        return ErrorCode::FAILED_ALREADY_START;
+    }
     if (!m_configError.empty()) {
         LOG_ERROR("{}", m_configError);
         return ErrorCode::FAILURE;
@@ -94,37 +184,122 @@ ErrorCode Worker::ValidateStart() const {
     return ErrorCode::SUCCESS;
 }
 
-ErrorCode Worker::Start() {
+ErrorCode ModuleRuntime::Start() {
     const ErrorCode validation = ValidateStart();
     if (validation != ErrorCode::SUCCESS) {
         return validation;
     }
-    m_stopFlag.store(false);
-    if (!m_modulePtr) {
+    if (!m_module) {
         return ErrorCode::SUCCESS;
     }
+    // A source cannot be slowed down by an input queue, so it parks on the edges
+    // it fills instead (see IdleAfterEmptyOutput).
+    SetOutputQueues(GetOutputQueues());
+    // A passive source is fed by Pipeline::Push() from the caller's thread, not
+    // by this runtime, so its output edges must keep blocking.
+    SetExternalProducer(m_module->IsPassiveSource());
+
+    m_stopFlag.store(false);
     // Queued outputs are handed to the dispatcher only when Process() returns,
     // so a run that ended mid-call left them in the module. They would be
-    // broadcast in the middle of the next run, to a pipeline that may already
-    // be somewhere else entirely.
-    m_modulePtr->DiscardPendingOutputs();
+    // broadcast in the middle of the next run, to a pipeline that may already be
+    // somewhere else entirely.
+    m_module->DiscardPendingOutputs();
+    PrepareForStart();
+
+    // The drop policy lives on the pipeline context so one switch covers every
+    // module; the dispatcher is the place where a blocked push would happen.
+    if (m_dispatcher) {
+        m_dispatcher->SetQueueFullPolicy(m_context ? m_context->GetQueueFullPolicy() : QueueFullPolicy::kBlock);
+    }
+    // Sharing a thread only works for a runtime that returns after one unit of
+    // work. A join runtime waits for a whole group, so it keeps its own thread.
+    if (m_pool && !HasJoinInputs()) {
+        m_pool->AddWorker(shared_from_this());
+        m_poolStarted = true;
+        return ErrorCode::SUCCESS;
+    }
+    m_workThread = std::thread([this]() { RunLoop(); });
+
     return ErrorCode::SUCCESS;
 }
 
-bool Worker::IsRunning() const {
+ErrorCode ModuleRuntime::Stop() {
+    if (!m_workThread.joinable() && !m_poolStarted) {
+        LOG_TRACE("ModuleRuntime '{}' is already stopped.", GetModuleName());
+        return ErrorCode::SUCCESS;
+    }
+    const auto stopStart = time::Now();
+    m_stopFlag.store(true, std::memory_order_release);
+    ErrorCode result = ErrorCode::SUCCESS;
+    if (m_poolStarted) {
+        if (m_pool && m_pool->IsStarted()) {
+            // The pool thread finishes the step it is in and then publishes the
+            // exit; wait synchronously for that, never join the pool's thread.
+            WaitUntilExited();
+        } else {
+            // The pool never started (a failed Start() rollback), so nothing
+            // else will ever publish the exit. Mark it exited and publish that
+            // state so the wait is satisfied and the next Start() can run.
+            MarkExited();
+            WaitUntilExited();
+        }
+        m_poolStarted = false;
+    } else {
+        try {
+            m_workThread.join();
+        } catch (const std::system_error& e) {
+            LOG_ERROR("ModuleRuntime '{}' failed to join its worker thread: {}", GetModuleName(), e.what());
+            result = ErrorCode::FAILED_TO_STOP_WORKER;
+        }
+    }
+    const std::uint64_t exitLoopMs =
+        static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - stopStart).count());
+    m_lastExitLoopMs.store(exitLoopMs, std::memory_order_relaxed);
+    return result;
+}
+
+profiling::MetricsCollector& ModuleRuntime::Profiler() {
+    return m_context ? m_context->Profiler() : ::nexusflow::profiling::MetricsCollector::Instance();
+}
+
+bool ModuleRuntime::IsWorkerRunning() const {
     std::lock_guard<std::mutex> lock(m_loopMutex);
     return !m_loopExited;
 }
 
-void Worker::IdleAfterEmptyOutput() {
+void ModuleRuntime::PrepareForStart() {
+    m_stopFlag.store(false);
+    {
+        std::lock_guard<std::mutex> lock(m_loopMutex);
+        m_loopExited = false;
+    }
+}
+
+void ModuleRuntime::PublishExit() {
+    std::lock_guard<std::mutex> lock(m_loopMutex);
+    if (!m_loopExited) {
+        m_loopExited = true;
+        m_loopCv.notify_all();
+    }
+}
+
+void ModuleRuntime::WaitUntilExited() {
+    std::unique_lock<std::mutex> lock(m_loopMutex);
+    m_loopCv.wait(lock, [this] { return m_loopExited; });
+}
+
+void ModuleRuntime::MarkExited() { PublishExit(); }
+
+void ModuleRuntime::IdleAfterEmptyOutput() {
     const auto idleBudget = std::chrono::milliseconds(m_sourceIdleMs);
     if (m_externalProducer) {
         // Pipeline::Push() fills this source's output edges from the caller's
-        // thread. The worker must not touch those queues' producer side:
+        // thread. The runtime must not touch those queues' producer side:
         // waitForRoom() shares the adaptive spin budget and the producer-waiting
         // flag with the real producer, so calling it here is a data race on the
         // budget and can swallow a wake-up. Pace by the idle budget instead; the
-        // input wait inside Process() wakes this worker when work arrives.
+        // input wait inside Process() wakes this loop when work arrives.
         if (idleBudget.count() > 0) {
             std::this_thread::sleep_for(idleBudget);
         } else {
@@ -173,16 +348,48 @@ void Worker::IdleAfterEmptyOutput() {
     }
 }
 
-void Worker::LoadConfig() {
-    if (!m_modulePtr) {
+std::string ModuleRuntime::NormalizeProfilingLabel(const std::string& moduleName) {
+    std::string label;
+    label.reserve(moduleName.size() + 1U);
+    std::size_t index = 0;
+    while (index < moduleName.size()) {
+        const unsigned char value = static_cast<unsigned char>(moduleName[index]);
+        if (value < 0x80U) {
+            if (value >= 'a' && value <= 'z') {
+                label.push_back(static_cast<char>(value - 'a' + 'A'));
+            } else if ((value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9') || value == '_') {
+                label.push_back(static_cast<char>(value));
+            } else {
+                label.push_back('_');
+            }
+            ++index;
+            continue;
+        }
+        // One non-ASCII code point becomes exactly one '_'. Replacing per byte
+        // would give a multibyte character several underscores, which both
+        // breaks the one-character-one-underscore rule and lets a name collide
+        // with a literal run of underscores.
+        label.push_back('_');
+        index += Utf8SequenceLength(moduleName, index);
+    }
+    // An identifier may not start with a digit, and the timer suffix goes after
+    // the name, so the leading character has to be fixed here.
+    if (!label.empty() && label[0] >= '0' && label[0] <= '9') {
+        label.insert(label.begin(), '_');
+    }
+    return label;
+}
+
+void ModuleRuntime::LoadConfig() {
+    if (!m_module) {
         return;
     }
-    const std::string moduleName = m_modulePtr->GetModuleName();
+    const std::string moduleName = m_module->GetModuleName();
 
     // The framework no longer collects batches: one message per Process call.
     // The old batch knobs must not be silently ignored by a pipeline that still
     // configures them, so Start() refuses the run with a migration hint.
-    const auto& configMap = m_configPtr->GetConfigMap();
+    const auto& configMap = m_config->GetConfigMap();
     if (configMap.find("maxBatchSize") != configMap.end() || configMap.find("batchTimeoutMs") != configMap.end()) {
         m_configError = "Module '" + moduleName +
                         "' still configures maxBatchSize/batchTimeoutMs, which this version no longer supports: "
@@ -190,11 +397,11 @@ void Worker::LoadConfig() {
                         "message instead.";
     }
 
-    int joinTimeoutMs = m_configPtr->GetValueOrDefault<int>("joinTimeoutMs", -1);
+    int joinTimeoutMs = m_config->GetValueOrDefault<int>("joinTimeoutMs", -1);
     if (joinTimeoutMs < 0) {
         // v1.0 compatibility: this key was named "fusionTimeoutMs" before the
         // fusion -> join rename. Keep reading the old spelling for one release.
-        joinTimeoutMs = m_configPtr->GetValueOrDefault<int>(
+        joinTimeoutMs = m_config->GetValueOrDefault<int>(
             "fusionTimeoutMs", static_cast<int>(m_joinTimeout.count()));
     }
     if (joinTimeoutMs < 0) {
@@ -202,58 +409,38 @@ void Worker::LoadConfig() {
     }
     m_joinTimeout = std::chrono::milliseconds(joinTimeoutMs);
 
-    int sourceIdleMs = m_configPtr->GetValueOrDefault<int>("sourceIdleMs", m_sourceIdleMs);
+    int sourceIdleMs = m_config->GetValueOrDefault<int>("sourceIdleMs", m_sourceIdleMs);
     if (sourceIdleMs < 0) {
         sourceIdleMs = 0;
     }
     m_sourceIdleMs = sourceIdleMs;
 
-    m_syncInputs = m_configPtr->GetValueOrDefault<bool>("syncInputs", m_syncInputs);
-    m_profileTimers = m_configPtr->GetValueOrDefault<bool>("profileTimers", m_profileTimers);
+    m_syncInputs = m_config->GetValueOrDefault<bool>("syncInputs", m_syncInputs);
+    m_profileTimers = m_config->GetValueOrDefault<bool>("profileTimers", m_profileTimers);
 
     // Interning resolves each label to a handle once, so a profiled iteration
-    // only touches the clock and the aggregate, never the name.
+    // only touches the clock and the aggregate, never the name. The label is
+    // module-first and normalized; Pipeline::Init() rejects two profiled modules
+    // whose labels collide, because they would write into one aggregate.
     if (m_profileTimers) {
-        const std::string processTimerName = "Worker.Process." + moduleName;
-        const std::string waitTimerName = "Worker.Wait." + moduleName;
-        m_processTimer = Profiler().Intern(processTimerName);
-        m_waitTimer = Profiler().Intern(waitTimerName);
+        const std::string labelName = NormalizeProfilingLabel(moduleName);
+        m_processLabel = labelName + "_PROCESS";
+        m_waitLabel = labelName + "_WAIT";
+        m_processTimer = Profiler().Intern(m_processLabel);
+        m_waitTimer = Profiler().Intern(m_waitLabel);
     }
 }
 
-ErrorCode Worker::Stop() {
-    // Idempotent by design: it only publishes the stop request and wakes the
-    // execution path; the owning thread owner waits for the actual exit.
-    LOG_TRACE("Stopping worker for module: {}", m_modulePtr->GetModuleName());
-    m_stopFlag.store(true, std::memory_order_release);
-    return ErrorCode::SUCCESS;
-}
-
-void Worker::RecordExecutionError(const std::string& message) {
-    if (m_context && m_modulePtr) {
-        m_context->RecordRunError(m_modulePtr->GetModuleName(), message);
+void ModuleRuntime::RecordExecutionError(const std::string& message) {
+    if (m_context && m_module) {
+        m_context->RecordRunError(m_module->GetModuleName(), message);
     }
 }
 
-void Worker::PublishExit() {
-    std::lock_guard<std::mutex> lock(m_loopMutex);
-    if (!m_loopExited) {
-        m_loopExited = true;
-        m_loopCv.notify_all();
-    }
-}
+void ModuleRuntime::RunLoop() {
+    LOG_DEBUG("ModuleRuntime for module '{}' started", m_module->GetModuleName());
 
-void Worker::WaitUntilExited() {
-    std::unique_lock<std::mutex> lock(m_loopMutex);
-    m_loopCv.wait(lock, [this] { return m_loopExited; });
-}
-
-void Worker::MarkExited() { PublishExit(); }
-
-void Worker::WorkLoop() {
-    LOG_DEBUG("Worker for module '{}' started", m_modulePtr->GetModuleName());
-
-    // Route this worker's records to the pipeline's sink when it installed one;
+    // Route this runtime's records to the pipeline's sink when it installed one;
     // the thread-local override keeps the hot macro path free of plumbing.
     if (m_context && m_context->HasOwnSink()) {
         ::nexusflow::log::detail::SetThreadSink(m_context->GetSink());
@@ -261,8 +448,8 @@ void Worker::WorkLoop() {
 
     bool isSourceModule = m_inputQueueMap.empty(); // Check if this is a source module.
 
-    LOG_DEBUG("Worker for module '{}' is running. Is source module: {}. Is sync inputs: {}.", m_modulePtr->GetModuleName(),
-              isSourceModule, m_syncInputs);
+    LOG_DEBUG("ModuleRuntime for module '{}' is running. Is source module: {}. Is sync inputs: {}.",
+              m_module->GetModuleName(), isSourceModule, m_syncInputs);
 
     if (m_syncInputs) {
         assert(!isSourceModule);
@@ -273,8 +460,8 @@ void Worker::WorkLoop() {
         // tells a starved stage (waiting on upstream) from a bottleneck stage
         // (busy), which is what pipeline-level throughput tuning needs.
         // Labels carry the driven module so the profile reads
-        // "Worker.Wait.<Module>" / "Worker.Process.<Module>".
-        const std::string moduleName = m_modulePtr->GetModuleName();
+        // "<MODULE>_WAIT" / "<MODULE>_PROCESS".
+        const std::string moduleName = m_module->GetModuleName();
         // A source module never blocks on an input queue. When an invocation
         // produced no output, yield briefly instead of spinning a core at 100%.
         //
@@ -288,7 +475,7 @@ void Worker::WorkLoop() {
 
         while (!StopObserved()) {
             // Queue plumbing sits outside the module calls; a stray exception here
-            // must not take the worker thread (and with it the process) down.
+            // must not take the loop thread (and with it the process) down.
             try {
                 if (isSourceModule) {
                     // Source Module Loop
@@ -296,7 +483,7 @@ void Worker::WorkLoop() {
                     try {
                         OptionalScopeTimer processTimer(m_profileTimers, Profiler(), m_processTimer, 5000,
                                                         __FILE__, __LINE__);
-                        produced = m_modulePtr->ProcessTimed(emptyMessage);
+                        produced = m_module->ProcessTimed(emptyMessage);
                         if (produced) {
                             AddProcessed(1);
                         }
@@ -306,12 +493,12 @@ void Worker::WorkLoop() {
                         LOG_ERROR("Module '{}' threw while processing: {}", moduleName, e.what());
                         AddFailed();
                         RecordExecutionError(e.what());
-                        m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+                        m_module->NotifyError(ErrorCode::FAILURE, e.what());
                     } catch (...) {
                         LOG_ERROR("Module '{}' threw an unknown exception while processing.", moduleName);
                         AddFailed();
                         RecordExecutionError("unknown exception");
-                        m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
+                        m_module->NotifyError(ErrorCode::FAILURE, "unknown exception");
                     }
                     if (!produced) {
                         // An empty invocation either produced nothing to hand over
@@ -357,18 +544,18 @@ void Worker::WorkLoop() {
                         Profiler().IncrementAverage(m_processTimer, 1);
                     }
                     try {
-                        m_modulePtr->ProcessTimed(inputMessage);
+                        m_module->ProcessTimed(inputMessage);
                         AddProcessed(1);
                     } catch (const std::exception& e) {
                         LOG_ERROR("Module '{}' threw while processing: {}", moduleName, e.what());
                         AddFailed();
                         RecordExecutionError(e.what());
-                        m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+                        m_module->NotifyError(ErrorCode::FAILURE, e.what());
                     } catch (...) {
                         LOG_ERROR("Module '{}' threw an unknown exception while processing.", moduleName);
                         AddFailed();
                         RecordExecutionError("unknown exception");
-                        m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
+                        m_module->NotifyError(ErrorCode::FAILURE, "unknown exception");
                     }
                     if (m_profileTimers) {
                         Profiler().EndAverage(m_processTimer);
@@ -379,9 +566,9 @@ void Worker::WorkLoop() {
                     inputMessage = Message();
                 }
             } catch (const std::exception& e) {
-                LOG_ERROR("Worker for module '{}' caught an unexpected exception: {}", moduleName, e.what());
+                LOG_ERROR("ModuleRuntime for module '{}' caught an unexpected exception: {}", moduleName, e.what());
             } catch (...) {
-                LOG_ERROR("Worker for module '{}' caught an unknown unexpected exception.", moduleName);
+                LOG_ERROR("ModuleRuntime for module '{}' caught an unknown unexpected exception.", moduleName);
             }
         }
     }
@@ -392,10 +579,10 @@ void Worker::WorkLoop() {
     PublishCounters();
     // Published last: a waiter that sees this true also sees everything above.
     PublishExit();
-    LOG_DEBUG("Worker for module '{}' finished.", m_modulePtr->GetModuleName());
+    LOG_DEBUG("ModuleRuntime for module '{}' finished.", m_module->GetModuleName());
 }
 
-void Worker::RunJoin() {
+void ModuleRuntime::RunJoin() {
     struct JoinInput {
         std::string name;
         ViewPtr<MessageQueue> queue;
@@ -481,7 +668,7 @@ void Worker::RunJoin() {
             JoinGroup& group = it->second;
             LOG_TRACE("Checking message with ID: {}", messageId);
             LOG_TRACE("Number of inputs received: {}, Expected inputs: {}, module name: {}", group.parts.size(),
-                      expectedInputCount, m_modulePtr->GetModuleName());
+                      expectedInputCount, m_module->GetModuleName());
             if (group.parts.size() == expectedInputCount) {
                 // One joined group is one Message and one invocation. The public
                 // payload shape stays: input edge name -> Message.
@@ -492,20 +679,20 @@ void Worker::RunJoin() {
                 }
                 Message joinedMessage = MakeMessage(std::move(joinedParts));
                 try {
-                    m_modulePtr->ProcessTimed(joinedMessage);
+                    m_module->ProcessTimed(joinedMessage);
                     AddProcessed(1);
                 } catch (const std::exception& e) {
                     LOG_ERROR("Module '{}' threw while processing a joined message: {}",
-                              m_modulePtr->GetModuleName(), e.what());
+                              m_module->GetModuleName(), e.what());
                     AddFailed();
                     RecordExecutionError(e.what());
-                    m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+                    m_module->NotifyError(ErrorCode::FAILURE, e.what());
                 } catch (...) {
                     LOG_ERROR("Module '{}' threw an unknown exception while processing a joined message.",
-                              m_modulePtr->GetModuleName());
+                              m_module->GetModuleName());
                     AddFailed();
                     RecordExecutionError("unknown exception");
-                    m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
+                    m_module->NotifyError(ErrorCode::FAILURE, "unknown exception");
                 }
                 it = groups.erase(it);
             } else if (currentTimeMs - group.arrivalMs >= timeoutMs) {
@@ -523,13 +710,13 @@ void Worker::RunJoin() {
             }
         }
 
-        if (joinDroppedThisPass > 0 && m_modulePtr->m_dropEventsEnabled) {
+        if (joinDroppedThisPass > 0 && m_module->m_dropEventsEnabled) {
             DropInfo info;
-            info.from = m_modulePtr->GetModuleName();
+            info.from = m_module->GetModuleName();
             // No single target edge: the group as a whole was abandoned.
             info.reason = DropReason::kJoinTimeout;
             info.count = joinDroppedThisPass;
-            m_modulePtr->NotifyDropped(info);
+            m_module->NotifyDropped(info);
         }
 
         // One iteration is one snapshot boundary. RunJoin() reaches here
@@ -542,7 +729,7 @@ void Worker::RunJoin() {
     }
 
     // Stop cleanup: private cached messages are discarded by their owner before
-    // the worker exits. They are counted by message count under droppedTotal and
+    // the runtime exits. They are counted by message count under droppedTotal and
     // are NOT join expiries; no incomplete group is flushed or processed.
     std::uint64_t cachedMessages = 0;
     for (const auto& entry : groups) {
@@ -555,10 +742,10 @@ void Worker::RunJoin() {
     PublishCounters();
 }
 
-std::size_t Worker::OutputRoom() const {
+std::size_t ModuleRuntime::OutputRoom() const {
     // Neither drop policy blocks on a full edge: kDropOldest evicts the oldest
     // message, kDropCurrent refuses the new one at the dispatcher. There is no room to
-    // wait for, so the pooled worker must not throttle itself to the edge depth.
+    // wait for, so the pooled runtime must not throttle itself to the edge depth.
     if (m_context) {
         const QueueFullPolicy policy = m_context->GetQueueFullPolicy();
         if (policy == QueueFullPolicy::kDropOldest || policy == QueueFullPolicy::kDropCurrent) {
@@ -586,16 +773,16 @@ std::size_t Worker::OutputRoom() const {
     return room;
 }
 
-bool Worker::StepOnce() {
+bool ModuleRuntime::RunStep() {
     if (StopObserved()) {
         MarkExited();
         return false;
     }
-    if (!m_modulePtr) {
+    if (!m_module) {
         return false;
     }
-    // A join worker parks on inputs that may never arrive, so it never runs
-    // on a shared thread; ModuleActor keeps it on its own.
+    // A join runtime parks on inputs that may never arrive, so it never runs
+    // on a shared thread; the pipeline keeps it on its own.
     if (m_syncInputs) {
         return false;
     }
@@ -605,7 +792,7 @@ bool Worker::StepOnce() {
     bool didWork = false;
     // Room is measured once per call, not once per turn: OutputRoom() walks
     // every output edge and is the single most expensive line in the pooled
-    // hot path. Every edge has exactly one producer (this worker), and one
+    // hot path. Every edge has exactly one producer (this runtime), and one
     // Process() emits at most one logical output, so counting the room down by
     // one per invocation is exact.
     std::size_t room = OutputRoom();
@@ -619,21 +806,21 @@ bool Worker::StepOnce() {
             Message emptyMessage;
             bool produced = false;
             try {
-                produced = m_modulePtr->ProcessTimed(emptyMessage);
+                produced = m_module->ProcessTimed(emptyMessage);
                 if (produced) {
                     AddProcessed(1);
                 }
             } catch (const std::exception& e) {
-                LOG_ERROR("Module '{}' threw while processing: {}", m_modulePtr->GetModuleName(), e.what());
+                LOG_ERROR("Module '{}' threw while processing: {}", m_module->GetModuleName(), e.what());
                 AddFailed();
                 RecordExecutionError(e.what());
-                m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+                m_module->NotifyError(ErrorCode::FAILURE, e.what());
                 break;
             } catch (...) {
-                LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_modulePtr->GetModuleName());
+                LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_module->GetModuleName());
                 AddFailed();
                 RecordExecutionError("unknown exception");
-                m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
+                m_module->NotifyError(ErrorCode::FAILURE, "unknown exception");
                 break;
             }
             if (!produced) {
@@ -652,19 +839,19 @@ bool Worker::StepOnce() {
             break;
         }
         try {
-            m_modulePtr->ProcessTimed(inputMessage);
+            m_module->ProcessTimed(inputMessage);
             AddProcessed(1);
         } catch (const std::exception& e) {
-            LOG_ERROR("Module '{}' threw while processing: {}", m_modulePtr->GetModuleName(), e.what());
+            LOG_ERROR("Module '{}' threw while processing: {}", m_module->GetModuleName(), e.what());
             AddFailed();
             RecordExecutionError(e.what());
-            m_modulePtr->NotifyError(ErrorCode::FAILURE, e.what());
+            m_module->NotifyError(ErrorCode::FAILURE, e.what());
             break;
         } catch (...) {
-            LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_modulePtr->GetModuleName());
+            LOG_ERROR("Module '{}' threw an unknown exception while processing.", m_module->GetModuleName());
             AddFailed();
             RecordExecutionError("unknown exception");
-            m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
+            m_module->NotifyError(ErrorCode::FAILURE, "unknown exception");
             break;
         }
         --room;
@@ -672,7 +859,7 @@ bool Worker::StepOnce() {
     }
     // Remembered for the pool loop: it used to re-scan every edge after the
     // turn loop to decide whether the slot was blocked, duplicating the scan
-    // StepOnce had already paid for.
+    // RunStep had already paid for.
     m_outputsBlocked = (room == 0);
     if (didWork) {
         PublishCounters();
@@ -683,7 +870,7 @@ bool Worker::StepOnce() {
     return didWork;
 }
 
-bool Worker::DropPulledMessageIfStopping() {
+bool ModuleRuntime::DropPulledMessageIfStopping() {
     if (!StopObserved()) {
         return false;
     }
@@ -695,7 +882,7 @@ bool Worker::DropPulledMessageIfStopping() {
     return true;
 }
 
-bool Worker::TryPullMessage(Message& out) {
+bool ModuleRuntime::TryPullMessage(Message& out) {
     // Start at the rotating cursor and wrap, so successive pulls serve different
     // inputs instead of always draining the first one before touching the rest.
     const std::size_t n = m_inputQueuesFlat.size();
@@ -720,7 +907,7 @@ bool Worker::TryPullMessage(Message& out) {
     return false;
 }
 
-bool Worker::PullMessage(Message& out, std::chrono::milliseconds timeout) {
+bool ModuleRuntime::PullMessage(Message& out, std::chrono::milliseconds timeout) {
     if (TryPullMessage(out)) {
         return true;
     }
@@ -761,4 +948,4 @@ bool Worker::PullMessage(Message& out, std::chrono::milliseconds timeout) {
     return false;
 }
 
-}} // namespace nexusflow::core
+} // namespace nexusflow

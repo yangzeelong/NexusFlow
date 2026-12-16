@@ -192,7 +192,7 @@ private:
 
     /// Counts a message the drop policy refused before any push (a full queue under
     /// kDropCurrent). It never reached a queue, but it is lost work all the same; the owning
-    /// module's droppedTotal includes it via ModuleActor::DroppedCount().
+    /// module's droppedTotal includes it via ModuleRuntime::DroppedCount().
     void RecordPolicyDrop(const std::string& outputName) {
         m_policyDroppedCount.fetch_add(1, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);

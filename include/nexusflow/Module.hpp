@@ -21,7 +21,7 @@ class Dispatcher;
 namespace nexusflow {
 class Pipeline;
 class PipelineContext;
-namespace core { class Worker; }
+class ModuleRuntime;
 }
 
 namespace nexusflow {
@@ -216,8 +216,7 @@ protected:
     void NoteBlockedWait();
 
 private:
-    friend class ModuleActor;
-    friend class core::Worker;
+    friend class ModuleRuntime;
 
     /**
      * @brief Framework-internal entry that measures one module invocation.
@@ -265,7 +264,7 @@ private:
 
     std::string m_moduleName;
 
-    // Set by ModuleActor from the owning pipeline; null for standalone modules.
+    // Set by the owning pipeline; null for standalone modules.
     std::shared_ptr<PipelineContext> m_context;
     /// Raw view of m_context for the hot path: CapturesModuleTimings() must not
     /// pay a shared_ptr refcount round trip per message.
@@ -274,8 +273,8 @@ private:
     // The internal dispatcher handle.
     std::shared_ptr<dispatcher::Dispatcher> m_dispatcherPtr;
 
-    // Set by the worker for this module; see NoteBlockedWait().
-    core::Worker* m_worker = nullptr;
+    // Set by the runtime for this module; see NoteBlockedWait().
+    ModuleRuntime* m_runtime = nullptr;
 
     bool m_processing = false;
     bool m_moduleTimingsEnabled = false;  ///< Off by default: see SetModuleTimingsEnabled().
