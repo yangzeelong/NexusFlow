@@ -57,8 +57,11 @@ void Module::DiscardPendingOutputs() {
 
 bool Module::ProcessTimed(Message& inputMessage) {
     // One invocation, one output slot. A previous call that was abandoned must not
-    // leak its output into this one.
-    ClearPendingOutput();
+    // leak its output into this one; normal completions already cleared it, so
+    // skip the reset on the common path.
+    if (m_hasPendingOutput || m_invocationInvalid) {
+        ClearPendingOutput();
+    }
     // Copying the upstream timing map on every message is the single largest cost
     // of the framework hot path (measured at ~2x throughput on a 3-stage
     // pipeline), so it only happens when someone opted in.

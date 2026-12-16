@@ -620,7 +620,7 @@ bool Worker::StepOnce() {
             stopDuringStep = true;
             break;
         }
-        if (m_inputQueueMap.empty()) {
+        if (m_inputQueuesFlat.empty()) {
             Message emptyMessage;
             bool produced = false;
             try {
@@ -734,9 +734,22 @@ bool Worker::PullMessage(Message& out, std::chrono::milliseconds timeout) {
         return false;
     }
     const auto startTime = time::Now();
+    const auto deadline = startTime + timeout;
     while (!StopObserved()) {
-        if (time::Now() - startTime >= timeout) {
+        const auto now = time::Now();
+        if (now >= deadline) {
             return false;
+        }
+        if (n == 1) {
+            // Single-input stages are the common linear case. Wait out the
+            // remaining budget instead of polling in 1 ms slices; queue
+            // shutdown wakes this wait immediately on Pipeline::Stop().
+            Message message;
+            if (m_inputQueuesFlat[0]->waitAndPopFor(message, deadline - now)) {
+                out = std::move(message);
+                return true;
+            }
+            continue;
         }
         // A short wait per input keeps the thread off the CPU while staying
         // responsive to whichever edge produces next.

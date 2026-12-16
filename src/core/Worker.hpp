@@ -119,16 +119,16 @@ public:
     bool ExternalProducer() const { return m_externalProducer; }
 
     /// Whether this worker is a source (has no input queue to pull from).
-    bool IsSource() const { return m_inputQueueMap.empty(); }
+    bool IsSource() const { return m_inputQueuesFlat.empty(); }
 
     /// True when every input edge is closed, so nothing can arrive again.
     /// A stage uses this to tell "temporarily empty" from "finished".
     bool AllInputsShutdown() const {
-        if (m_inputQueueMap.empty()) {
+        if (m_inputQueuesFlat.empty()) {
             return false;
         }
-        for (const auto& item : m_inputQueueMap) {
-            if (item.second && !item.second->isShutdown()) {
+        for (const auto& queue : m_inputQueuesFlat) {
+            if (queue && !queue->isShutdown()) {
                 return false;
             }
         }
@@ -153,7 +153,7 @@ public:
         if (m_stopFlag.load(std::memory_order_acquire)) {
             return true;
         }
-        if (m_inputQueueMap.empty()) {
+        if (m_inputQueuesFlat.empty()) {
             return AllOutputsShutdown();
         }
         return AllInputsShutdown();
