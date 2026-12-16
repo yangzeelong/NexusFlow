@@ -101,6 +101,17 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `My`/`Mock` 前缀（`InputModule`、`ProcessModule`、`FrameDecoderModule`、`PersonDetectorModule`
   等），YAML `class:`、README 同步。示例 1 的 `PipelineMessage` 删除了无用的 mutex 与手写拷贝操作，
   Payload 改为按值持有。
+- 内部执行类合并：`ModuleActor` 与 `core::Worker` 合并为 `ModuleRuntime`
+  （`src/module/ModuleRuntime.{hpp,cpp}`），一个 Module 对应一个 Runtime。Runtime 自己持有
+  专属线程或注册到 `ThreadPool` 槽位，生命周期、停止顺序与执行语义不变；`Module::m_worker`
+  （`core::Worker*`）改为 `m_runtime`（`ModuleRuntime*`），`PipelineContext` 的 friend 同步
+  收敛为 `ModuleRuntime`。两个旧类均为 `src/` 内部实现，不属于公开 API。
+- 执行入口改名并明确返回值语义：`WorkLoop()` → `RunLoop()`（`void`），`StepOnce()` →
+  `RunStep()`（`bool`，`true` 表示本轮至少推进一个工作单元）。`ThreadPool` 直接使用返回值
+  决定是否跳出当前槽的 turn 预算，不新增状态查询接口；`kStepTurns` / `kTurnBudget` 数值不变。
+- 模块级 profiling 标签改为模块名在前的大写形式：`Worker.Process.<module>` →
+  `<MODULE>_PROCESS`、`Worker.Wait.<module>` → `<MODULE>_WAIT`。模块名按 ASCII 标识符规则
+  规范化，`Pipeline::Init()` 预检启用 `profileTimers` 的模块标签冲突。
 
 ### Fixed
 
@@ -122,6 +133,12 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - 快照执行结果：`reason/drainComplete/executionSucceeded/errorModule/errorCode` →
   `PipelineSnapshot::code` / `msg`；`drainInputsMs` 已删除，保留 `stopPipelineMs` /
   `ModuleSnapshot::exitLoopMs`。
+- 模块级 profiling 标签迁移：`Worker.Process.<Module>` → `<MODULE>_PROCESS`、
+  `Worker.Wait.<Module>` → `<MODULE>_WAIT`。模块名规范化规则固定为：仅保留 ASCII 字母、
+  数字与下划线，小写转大写，其余字符逐一替换为 `_`（按 UTF-8 码点计，一个非 ASCII 字符
+  对应一个 `_`），数字开头补 `_`。依赖旧键的看板或脚本需要按新键改名；若两个模块规范化
+  后同名，`Pipeline::Init()` 返回 `FAILURE` 并打印这两个模块名与冲突标签，此时需改名
+  其中一个模块。
 - 删除的公开符号没有等价替代：`#include <nexusflow/TypeTraits.hpp>` 与
   `nexusflow::is_any_of<T, Ts...>` → 在自己的代码里用 `std::is_same` 组合递归特化
   （与删除前的定义相同，可照抄到本地头文件；`std::disjunction` 是 C++17，本项目

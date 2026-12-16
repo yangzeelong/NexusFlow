@@ -7,11 +7,11 @@
 
 - `PipelineContext::WithThreadPoolSize(n)`（链式）→ `Pipeline::Init()` 前设置。
   `0` = 关闭；`n` = 池线程数。
-- `Pipeline::Start()` 建池 → 把每个 `ModuleActor` 挂到池上（`AttachThreadPool`）→
-  启动线程；`Stop()` 在按拓扑顺序等待全部 actor 的 Worker 退出之后 `StopAndJoin()` 并清空池。
-- 融合（join）模块**不进池**，仍独占线程：`Worker::HasJoinInputs()` 为真时走原有
+- `Pipeline::Start()` 建池 → 把每个 `ModuleRuntime` 挂到池上（`AttachThreadPool`）→
+  启动线程；`Stop()` 在按拓扑顺序等待全部模块的 Runtime 退出之后 `StopAndJoin()` 并清空池。
+- 融合（join）模块**不进池**，仍独占线程：`ModuleRuntime::HasJoinInputs()` 为真时走原有
   `m_workThread`。
-- 计数契约不变：每个模块仍固定由**同一条**宿主线程 `StepOnce()`，所以
+- 计数契约不变：每个模块仍固定由**同一条**宿主线程 `RunStep()`，所以
   `AGENTS.md §5` 的“每计数器单写者”成立（plain 自增 + `PublishCounters()` 的
   release/acquire bookend）。
 
@@ -23,13 +23,13 @@
 | `kRoundRobin` | `slot = i % n` | 仅用于对照实验（`--pool-map round-robin`） |
 
 槽内遍历**下游优先**（`rbegin()`）：共享线程里的下游 stage 先把输出发出去，
-上游才不会因为边满而空转。每个 worker 每轮最多 `kTurnBudget = 16` 次
-`StepOnce()`，防止一个热模块把同线程的其它模块饿死。
+上游才不会因为边满而空转。每个模块每轮最多 `kTurnBudget = 16` 次
+`RunStep()`，防止一个热模块把同线程的其它模块饿死。
 
 实测（MSVC，5 s × 3，L16cap8-p4）：连续映射比轮转高 **25%**；跨核次数
 15 → 3 的收益被证实。
 
-## 3. `StepOnce()`：非阻塞单步
+## 3. `RunStep()`：非阻塞单步
 
 ```
 stopFlag  → MarkExited()，返回 false
@@ -70,7 +70,7 @@ else                         { sleep_for(1ms); }
 `Pipeline::GetThreadPoolStats()` → `ThreadPoolStats{rounds, turns, blockedRounds, idleRounds}`，
 基准在 `Stop()` 之前打印 `poolstats,<label>,<rep>,...`。
 
-- `rounds`：一次槽循环；`turns`：一次成功的 `StepOnce`；
+- `rounds`：一次槽循环；`turns`：一次成功的 `RunStep`；
 - `blocked`：所有 worker 都因输出边满而停下（背压）；
 - `idle`：本槽没活干。
 
@@ -84,6 +84,6 @@ else                         { sleep_for(1ms); }
 | L16cap8（MSVC） | 2.221 M | 1.411 M | 64% |
 | L4/L16（WSL2） | — | — | ≈100% / 反超 |
 
-- 残余 6–8% 是轮询设计本身：每秒约 4 M 次空 `StepOnce`，且每批只拿约 2.4 条
+- 残余 6–8% 是轮询设计本身：每秒约 4 M 次空 `RunStep`，且每批只拿约 2.4 条
   （p0 等满 4 条）。要补上需要唤醒协议，属于重新设计。
 - **非目标**：提高吞吐上限；替代多进程/无锁队列。

@@ -136,6 +136,17 @@ TIMER_STOP_AVERAGE("detect.infer");
 
 `AvgItemMs()` = `sumMs / items`；`Where()` = `"file.cpp:123"`。
 
+### 框架内置的模块级计时标签
+
+配置了 `profileTimers: true` 的模块由框架自己计时，标签固定为 `<MODULE>_PROCESS` 与
+`<MODULE>_WAIT`（模块名在前，后缀区分计时区间）。模块名先规范化为 ASCII 标识符：保留
+字母、数字和下划线，小写转大写，其它字符逐一替换为 `_`（按 UTF-8 码点计：一个非 ASCII
+字符对应一个 `_`），数字开头补 `_`。
+
+`Pipeline::Init()` 会预检所有启用 `profileTimers` 的模块，规范化后标签冲突时 Init 直接
+返回失败并报告两个原始模块名与冲突标签，不会把两个模块的样本混进同一个聚合。未启用
+`profileTimers` 的模块不参与该预检。
+
 ### 没有 QPS 字段，自己算
 
 `MetricSamples` 故意不带吞吐：QPS 需要一段墙钟时间跨度，采样统计里没有。
@@ -188,7 +199,7 @@ std::vector<PipelineContext::Metric> all = GetContext()->GetReportedMetrics(); /
 
 | 计数器 | 写者 | 读者 |
 | --- | --- | --- |
-| `Worker::m_processedCount` / `m_droppedCount` / `m_fusionExpiredCount` / `m_failedCount` | 该模块的 worker 线程 | `ModuleActor::*Count()` → `GetSnapshot()` |
+| `ModuleRuntime::m_processedCount` / `m_droppedCount` / `m_fusionExpiredCount` / `m_failedCount` | 该模块的 loop 线程 | `ModuleRuntime::*Count()` → `GetSnapshot()` |
 | `Dispatcher::m_droppedCount` | 该模块的 worker 线程（`Broadcast`/`SendTo` 都在这里跑） | `Dispatcher::DroppedCount()` |
 | `SpscQueue` 的 `pushed`/`popped` | 生产者的 `m_tail`、消费者的 `m_head` | `GetStats()` |
 | `SpscQueue::m_highWaterMark` | 生产者 | `GetStats()` |
@@ -200,7 +211,7 @@ std::vector<PipelineContext::Metric> all = GetContext()->GetReportedMetrics(); /
   所以裸基准只有在有观察点时才可信。
 - 写者每个循环迭代结束 `PublishCounters()`（release fence）发布一次；读者先
   `ObserveCounters()`（acquire fence）再读普通变量。
-- `Worker::RecordDropped()` 这类"对外可写"的入口会被第二个线程调用时，
+- `ModuleRuntime::RecordDropped()` 这类"对外可写"的入口会被第二个线程调用时，
   自动切到 `m_writerMutex` + 原子加的慢路径：写者数量是**检测**出来的，不是约定。
 - 读到的组合可能从未同时成立（见 §2），所以顺序固定为模块 → 边。
 
@@ -249,7 +260,7 @@ Start-Process .\build\tests\Release\nexusflow_tests.exe -PassThru -WindowStyle H
 
 - 动了计数器/快照：必须跑 `PipelineMetricsTest.*`（里面有跨层对账的
   `EdgeCountersReconcileWithBothEnds`）与 `PipelineContextTest.*`。
-- 动了热路径（`Worker.cpp` 的迭代体、`SpscQueue`、`Dispatcher`）：再跑
+- 动了热路径（`ModuleRuntime.cpp` 的迭代体、`SpscQueue`、`Dispatcher`）：再跑
   `build\perf-probe\build\Release\pipeline_benchmark.exe --benchmark_min_time=3s`
   对比吞吐/延迟（当前基线 ~1.837–1.859M msg/s、9.18–9.94 µs）。
 - 改了源码里被变异测试改过的文件，先删对应的 `.obj` 再编译，否则 exe 里还是旧的断言。

@@ -337,7 +337,7 @@ What `Stop()` does, in order:
    new pushes and new consumption and keeps the backlog for step 5.
 3. Waits for already-admitted `Push()` calls to leave the entry. The gate mutex is
    not held while waiting.
-4. Calls `ModuleActor::Stop()` in deterministic Source → Sink topological order.
+4. Calls `ModuleRuntime::Stop()` in deterministic Source → Sink topological order.
    Each actor requests its worker to stop and synchronously waits for that worker's
    loop to exit; independent threads are joined by their actor, and pooled workers
    publish their exit so the actor can wait without joining a pool thread. A worker
