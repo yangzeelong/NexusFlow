@@ -59,6 +59,9 @@ public:
     bool IsStarted() const { return m_started.load(std::memory_order_acquire); }
 
     /// Counters accumulated since the pool was constructed (relaxed reads).
+    /// Each thread buffers its own counts and publishes every
+    /// kStatsPublishRounds rounds (and once on exit), so a snapshot can trail
+    /// the live values by up to that many rounds.
     ThreadPoolStats Snapshot() const;
 
 private:

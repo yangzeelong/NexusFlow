@@ -33,10 +33,12 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   Message 别名都能观察到修改。需要独立数据时先调用 `Message::Clone()`。
 - 删除仅为 Payload COW 服务的 `detach_if_shared()` 与 `Model<T>` 的 copy-constructible
   `static_assert`。依赖「`Mut` 自动隔离」的代码必须改为显式 `Clone()`。
-- 清理未使用代码：删除公开头文件 `include/nexusflow/TypeTraits.hpp`（`is_any_of`）、
-  `Logging.hpp` 的 `OS_SEP` 兼容宏、`SpscQueue::IsOverwriteOldest()` /
-  `isEventDriven()`，以及未使用的内部接口与注释代码块；`Dispatcher` 构造函数不再接收
-  未使用的 `ViewPtr<Config>` 参数。
+- **breaking**：清理未使用代码，删除以下公开符号：头文件
+  `include/nexusflow/TypeTraits.hpp`（`nexusflow::is_any_of`，也不再由
+  `Nexusflow.hpp` / `Module.hpp` 间接包含）、`nexusflow/log::OS_SEP` 宏、
+  `SpscQueue::IsOverwriteOldest()` 与 `SpscQueue::isEventDriven()`；`Dispatcher`
+  构造函数不再接收未使用的 `ViewPtr<Config>` 参数。同时删除未使用的内部接口
+  （`MessageQueuePtr`）与注释代码块。
 
 ### Added
 
@@ -120,6 +122,13 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - 快照执行结果：`reason/drainComplete/executionSucceeded/errorModule/errorCode` →
   `PipelineSnapshot::code` / `msg`；`drainInputsMs` 已删除，保留 `stopPipelineMs` /
   `ModuleSnapshot::exitLoopMs`。
+- 删除的清理项没有等价替代：`#include <nexusflow/TypeTraits.hpp>` 与
+  `nexusflow::is_any_of<T, Ts...>` → 改用标准库 `std::is_same` /
+  `std::disjunction` 组合判断；`OS_SEP` → 无需路径分隔符宏（日志内部
+  `FileName()` 同时处理 `/` 与 `\\`）；`SpscQueue::IsOverwriteOldest()` →
+  由调用方在自己的配置/状态里记录；`SpscQueue::isEventDriven()` → 生产者直接用
+  `waitForSpaceFor()` 做超时等待，不再查询消费者是否阻塞；`Dispatcher(...,
+  ViewPtr<Config>)` → 删除该实参，其余参数不变。
 
 ## [2.0.0-preview.1] - 2026-12-04
 
