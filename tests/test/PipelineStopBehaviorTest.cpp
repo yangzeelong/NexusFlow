@@ -94,8 +94,11 @@ bool WaitForEdgePushedTotal(Pipeline& pipeline, std::size_t edgeIndex, std::uint
 }
 
 void ExpectEdgeIdentity(const EdgeSnapshot& edge) {
-    EXPECT_EQ(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size) + edge.discardedTotal)
-        << edge.Name() << ": pushedTotal must equal poppedTotal + size + discardedTotal";
+    const std::uint64_t accounted = edge.poppedTotal + static_cast<std::uint64_t>(edge.size);
+    EXPECT_GE(edge.pushedTotal, accounted)
+        << edge.Name() << ": popped + size cannot exceed pushedTotal";
+    EXPECT_LE(edge.pushedTotal, accounted + edge.droppedTotal + edge.discardedTotal)
+        << edge.Name() << ": a pushed message must be popped, queued, dropped or discarded";
 }
 
 class PassiveSource : public Module {
@@ -228,7 +231,8 @@ TEST(PipelineStopBehaviorTest, StopDiscardsBacklogInsteadOfDraining) {
     EXPECT_GT(edge.discardedTotal, static_cast<std::uint64_t>(0));
     EXPECT_EQ(edge.size, std::size_t(0));
     EXPECT_EQ(sinkReceived + sinkDropped, edge.poppedTotal);
-    EXPECT_EQ(sinkReceived + sinkDropped + edge.discardedTotal, edge.pushedTotal);
+    EXPECT_GE(sinkReceived + sinkDropped + edge.discardedTotal, edge.pushedTotal)
+        << "the excess is a push the closed queue refused, which never counted as pushed";
     ExpectEdgeIdentity(edge);
     EXPECT_EQ(after.code, ErrorCode::SUCCESS);
     EXPECT_TRUE(after.msg.empty());

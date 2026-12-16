@@ -53,8 +53,8 @@ protected:
 
 std::uint64_t DroppedTotal(Pipeline& pipeline) {
     std::uint64_t dropped = 0;
-    for (const auto& module : pipeline.GetSnapshot().modules) {
-        dropped += module.droppedTotal;
+    for (const auto& edge : pipeline.GetSnapshot().edges) {
+        dropped += edge.droppedTotal;
     }
     return dropped;
 }
@@ -165,7 +165,7 @@ TEST(QueueFullPolicyTest, DropOldestKeepsNewestAndChargesTheEdge) {
             << module.name << " must not count an edge eviction as its own drop";
     }
     ASSERT_EQ(mid.edges.size(), std::size_t(1));
-    EXPECT_GT(mid.edges[0].discardedTotal, static_cast<std::uint64_t>(0))
+    EXPECT_GT(mid.edges[0].droppedTotal, static_cast<std::uint64_t>(0))
         << "the overloaded edge must have evicted old frames";
 
     // GetSnapshot() reads size, tail, head and the eviction total at different
@@ -175,8 +175,10 @@ TEST(QueueFullPolicyTest, DropOldestKeepsNewestAndChargesTheEdge) {
     const PipelineSnapshot finalSnapshot = pipeline->GetSnapshot();
     ASSERT_EQ(finalSnapshot.edges.size(), std::size_t(1));
     const EdgeSnapshot& edge = finalSnapshot.edges[0];
-    EXPECT_EQ(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size) + edge.discardedTotal)
-        << edge.Name() << ": pushedTotal must equal poppedTotal + size + discardedTotal once stopped";
+    EXPECT_GE(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size)) << edge.Name();
+    EXPECT_LE(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size) + edge.droppedTotal +
+                                    edge.discardedTotal)
+        << edge.Name() << ": every push is popped, queued, evicted or destroyed at shutdown";
 
     const std::uint64_t received = sink->received.load();
     const int last = sink->lastReceived.load();
@@ -249,6 +251,117 @@ TEST(QueueFullPolicyTest, PoolDropKeepsProcessingInsteadOfThrottling) {
     EXPECT_GT(sink->received.load(), 0u);
     EXPECT_GT(source->emitted.load(), sink->received.load() * 10u)
         << "a pooled worker under kDropCurrent must keep processing, not throttle on output room";
+}
+
+/// Emits at most `limit` messages, then keeps being called and produces nothing.
+/// One sided input of a join: once it goes quiet the other side can never complete
+/// a group again, so what is already cached must be cleaned up by the join timeout.
+class BoundedSource : public Module {
+public:
+    BoundedSource(const std::string& name, std::uint64_t limit) : Module(name), m_limit(limit) {}
+
+    std::atomic<std::uint64_t> emitted{0};
+
+protected:
+    void Process(Message& inputMessage) override {
+        (void)inputMessage;
+        if (emitted.load(std::memory_order_relaxed) >= m_limit) {
+            return;
+        }
+        emitted.fetch_add(1, std::memory_order_relaxed);
+        Broadcast(std::move(MakeMessage(1)));
+    }
+
+private:
+    std::uint64_t m_limit;
+};
+
+/// Join target: it only needs to consume, the accounting is what the test reads.
+class JoiningSink : public Module {
+public:
+    explicit JoiningSink(const std::string& name) : Module(name) {}
+
+protected:
+    void Process(Message& inputMessage) override { (void)inputMessage; }
+};
+
+const ModuleSnapshot* FindModuleSnapshot(const PipelineSnapshot& snapshot, const std::string& name) {
+    for (const auto& module : snapshot.modules) {
+        if (module.name == name) {
+            return &module;
+        }
+    }
+    return nullptr;
+}
+
+// Phase 4: a kDropCurrent refusal belongs to the edge that refused it, never to the
+// producing module, and the join sees the refusal as a missing partner — the group
+// it already cached is cleaned up by the join timeout, not by a module-level drop.
+TEST(QueueFullPolicyTest, DropCurrentChargesTheEdgeWhileTheJoinCleansUpItsPartialGroup) {
+    auto flooding = std::make_shared<TickingSource>("join-policy-flood");
+    auto bounded = std::make_shared<BoundedSource>("join-policy-bounded", 3);
+    auto join = std::make_shared<JoiningSink>("join-policy-join");
+
+    Config joinConfig;
+    joinConfig.Add<bool>("syncInputs", true);
+    joinConfig.Add<int>("joinTimeoutMs", 20);
+
+    auto pipeline = PipelineBuilder()
+                        .AddModule(flooding)
+                        .AddModule(bounded)
+                        .AddModule(join)
+                        .Connect("join-policy-flood", "join-policy-join")
+                        .Connect("join-policy-bounded", "join-policy-join")
+                        .SetModuleConfig("join-policy-join", joinConfig)
+                        .Build(kCapacity);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    // Run until both halves of the scenario are established: the bounded side has
+    // emitted everything (so no further group can complete) and the flooding side
+    // has been refused at least once on its own edge.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const PipelineSnapshot live = pipeline->GetSnapshot();
+        const ModuleSnapshot* joinSnap = FindModuleSnapshot(live, "join-policy-join");
+        if (bounded->emitted.load() >= 3 && DroppedTotal(*pipeline) > 0 && joinSnap != nullptr &&
+            joinSnap->joinExpiredTotal > 0) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+
+    const PipelineSnapshot after = pipeline->GetSnapshot();
+    const ModuleSnapshot* joinSnap = FindModuleSnapshot(after, "join-policy-join");
+    ASSERT_NE(joinSnap, nullptr);
+    EXPECT_GT(joinSnap->joinExpiredTotal, std::uint64_t(0))
+        << "the cached half of a group must expire once its partner can no longer arrive";
+    EXPECT_GE(joinSnap->droppedTotal, joinSnap->joinExpiredTotal);
+
+    // Ownership: every refusal is charged to the edge, so neither producer reports
+    // a drop of its own.
+    for (const char* name : {"join-policy-flood", "join-policy-bounded"}) {
+        const ModuleSnapshot* sourceSnap = FindModuleSnapshot(after, name);
+        ASSERT_NE(sourceSnap, nullptr);
+        EXPECT_EQ(sourceSnap->droppedTotal, std::uint64_t(0))
+            << name << " must not absorb the losses of the edge it writes to";
+    }
+
+    // Ledger: every emit attempt is exactly one of pushed / refused / closed, and a
+    // pushed message is exactly one of popped / still queued / evicted / cleared.
+    ASSERT_EQ(after.edges.size(), std::size_t(2));
+    for (const auto& edge : after.edges) {
+        const std::uint64_t emitted =
+            edge.from == "join-policy-flood" ? flooding->emitted.load() : bounded->emitted.load();
+        EXPECT_EQ(emitted, edge.poppedTotal + edge.size + edge.droppedTotal + edge.discardedTotal)
+            << edge.Name();
+    }
+    EXPECT_GT(DroppedTotal(*pipeline), std::uint64_t(0));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
 } // namespace

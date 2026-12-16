@@ -239,10 +239,10 @@ TEST(PipelineMetricsTest, StopLeavesEveryEmittedMessageAccountedFor) {
     bool sourceWoken = false;
     for (int waited = 0; waited < kParkWaitMs && !sourceWoken; ++waited) {
         const PipelineSnapshot snapshot = pipeline->GetSnapshot();
-        for (const ModuleSnapshot& module : snapshot.modules) {
-            if (module.name.find("stream-source") != std::string::npos && module.droppedTotal > 0) {
-                sourceWoken = true;
-            }
+        // The refusal is the edge's event now, not the module's: a push the closed
+        // queue rejected is counted as that edge's discard.
+        if (!snapshot.edges.empty() && snapshot.edges[0].discardedTotal > 0) {
+            sourceWoken = true;
         }
         if (!sourceWoken) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -271,9 +271,14 @@ TEST(PipelineMetricsTest, StopLeavesEveryEmittedMessageAccountedFor) {
     ASSERT_EQ(metrics.edges.size(), std::size_t(1));
     const std::uint64_t edgeDiscarded = metrics.edges[0].discardedTotal;
     EXPECT_GT(sinkProcessed, std::uint64_t(0));
-    EXPECT_EQ(sinkProcessed + sourceDropped + edgeDiscarded, static_cast<std::uint64_t>(source->Emitted()));
-    EXPECT_EQ(metrics.edges[0].pushedTotal,
-              metrics.edges[0].poppedTotal + static_cast<std::uint64_t>(metrics.edges[0].size) + edgeDiscarded);
+    // Emitted messages either reached the sink, were dropped after Pull, or were
+    // destroyed at shutdown. discardedTotal also counts a push the closed queue
+    // refused, which was emitted but never pushed, so this is a lower bound.
+    EXPECT_GE(sinkProcessed + sourceDropped + edgeDiscarded, static_cast<std::uint64_t>(source->Emitted()));
+    EXPECT_GE(metrics.edges[0].pushedTotal, metrics.edges[0].poppedTotal);
+    EXPECT_LE(metrics.edges[0].pushedTotal,
+              metrics.edges[0].poppedTotal + static_cast<std::uint64_t>(metrics.edges[0].size) +
+                  metrics.edges[0].droppedTotal + edgeDiscarded);
 
     // Drops are charged to the module that tried to send; the idle sink never
     // tried to send anything, so it must stay at zero.
@@ -322,8 +327,12 @@ TEST(PipelineMetricsTest, EdgeCountersReconcileWithBothEnds) {
     // or dropped output is one of those calls.
     EXPECT_GE(sourceSnapshot.processTotal, edge.pushedTotal + sourceSnapshot.droppedTotal)
         << sourceSnapshot.name;
-    // Both directions of the edge agree, including backlog cleared by Stop().
-    EXPECT_EQ(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size) + edge.discardedTotal)
+    // Both directions of the edge agree. A push the closed queue refused is
+    // counted in discardedTotal without entering pushedTotal, so the ledger is a
+    // two-sided bound rather than an equality (see EdgeSnapshot).
+    EXPECT_GE(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size)) << edge.Name();
+    EXPECT_LE(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size) + edge.droppedTotal +
+                                    edge.discardedTotal)
         << edge.Name();
     // Consumer side: after Stop() returns every popped message was processed or
     // dropped because Stop was observed between Pull and Process. processTotal
@@ -541,7 +550,10 @@ TEST(PipelineMetricsTest, SnapshotCountersNeverRegressWhileThePipelineRuns) {
     EXPECT_GT(sinkProcessed, std::uint64_t(0));
     const std::uint64_t edgeDiscarded =
         finalSnapshot.edges.empty() ? 0 : finalSnapshot.edges.front().discardedTotal;
-    EXPECT_EQ(sinkProcessed + sourceDropped + edgeDiscarded, static_cast<std::uint64_t>(source->Emitted()));
+    // Emitted messages either reached the sink, were dropped after Pull, or were
+    // destroyed at shutdown. discardedTotal also counts a push the closed queue
+    // refused, which was emitted but never pushed, so this is a lower bound.
+    EXPECT_GE(sinkProcessed + sourceDropped + edgeDiscarded, static_cast<std::uint64_t>(source->Emitted()));
 }
 
 } // namespace

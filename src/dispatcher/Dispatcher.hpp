@@ -76,9 +76,18 @@ public:
     /// Sets what Broadcast does when an output queue is full. Default kBlock.
     void SetQueueFullPolicy(QueueFullPolicy policy) { m_policy = policy; }
 
-    /// Messages the drop policy discarded before they reached any queue.
-    std::uint64_t PolicyDroppedCount() const {
-        return m_policyDroppedCount.load(std::memory_order_relaxed);
+    /**
+     * @brief Per-edge kDropCurrent refusals, keyed by the output queue.
+     * @details The edge is the only owner of this event: a refused message never
+     * entered any queue, so the queue cannot count it, and the module does not
+     * report it either. Pipeline::GetSnapshot() derives EdgeSnapshot::droppedTotal
+     * from this plus the queue's own eviction count.
+     */
+    void CollectEdgeDropCounts(std::unordered_map<const MessageQueue*, std::uint64_t>& out) const {
+        std::atomic_thread_fence(std::memory_order_acquire);
+        for (const auto& entry : m_edgeDropCurrent) {
+            out[entry.first] = entry.second->load(std::memory_order_relaxed);
+        }
     }
 
     /**
@@ -114,18 +123,9 @@ public:
         // case is the common linear topology, and fan-out avoids walking the
         // hash map node by node on every message.
         m_subscribers.push_back(Subscriber{&inserted.first->first, queue});
-    }
-
-    /**
-     * @brief Messages this dispatcher could not hand to an output queue.
-     * @details A push only fails when the queue was shut down underneath the
-     * producer, so this counts the messages lost at teardown. It is reported as
-     * the owning module's dropped counter: a queued message that never arrived
-     * belongs to the module that tried to send it.
-     */
-    std::uint64_t DroppedCount() const {
-        std::atomic_thread_fence(std::memory_order_acquire);
-        return m_droppedCount.load(std::memory_order_relaxed);
+        // One refusal counter per edge. Only touched on a refusal and on a
+        // snapshot, never on the successful hot path.
+        m_edgeDropCurrent.emplace(queue.operator->(), std::make_shared<std::atomic<std::uint64_t>>(0U));
     }
 
     /**
@@ -177,24 +177,13 @@ private:
         return capacity > 0 && queue->getSize() >= static_cast<std::size_t>(capacity);
     }
 
-    /// Returns the first output edge that is full, or nullptr when every edge
-    /// has room. The name matters for a kDropCurrent refusal: the whole message
-    /// is dropped, but OnDropped().to must point at a queue that really was
-    /// full, not at an arbitrary subscriber.
-    const std::string* FirstFullOutput() const {
-        for (const auto& subscriber : m_subscribers) {
-            if (QueueFull(subscriber.queue)) {
-                return subscriber.name;
-            }
+    /// Counts a message this edge refused under kDropCurrent. It never reached
+    /// the queue, so the edge is the only owner of the event.
+    void RecordDropCurrent(const std::string& outputName, ViewPtr<MessageQueue> queue) {
+        const auto it = m_edgeDropCurrent.find(queue.operator->());
+        if (it != m_edgeDropCurrent.end()) {
+            it->second->fetch_add(1, std::memory_order_relaxed);
         }
-        return nullptr;
-    }
-
-    /// Counts a message the drop policy refused before any push (a full queue under
-    /// kDropCurrent). It never reached a queue, but it is lost work all the same; the owning
-    /// module's droppedTotal includes it via ModuleRuntime::DroppedCount().
-    void RecordPolicyDrop(const std::string& outputName) {
-        m_policyDroppedCount.fetch_add(1, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);
         RecordDropEvent(outputName, DropReason::kQueueFull);
     }
@@ -245,12 +234,10 @@ private:
         return queue->push(std::move(msg));
     }
 
-    void RecordDroppedPush(const std::string& outputName) {
-        // Atomic rather than plain: Broadcast and SendTo both run on the owning
-        // module's worker thread, but a counter read without an atomic object in
-        // between the fence pair is a data race by the letter of the standard.
-        m_droppedCount.fetch_add(1, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
+    /// Records a push the queue refused because it is closed. The queue counted
+    /// it as closedPushRejectedTotal, which the edge reports as discarded, so this
+    /// only keeps the OnDropped notice and the log line.
+    void RecordClosedPushNotice(const std::string& outputName) {
         RecordDropEvent(outputName, DropReason::kQueueClosed);
         bool closedQueue = m_shuttingDown && m_shuttingDown->load(std::memory_order_relaxed);
         if (!closedQueue) {
@@ -264,15 +251,44 @@ private:
         LOG_WARN("Broadcast to output queue {} failed: the queue is shut down", outputName);
     }
 
+    /**
+     * @brief Hands one message to one edge, applying the drop policy alone.
+     * @details Each edge is decided on its own: under kDropCurrent a full edge is
+     * refused and counted for that edge only, while the remaining edges still
+     * receive the message. A refused group can therefore reach some join inputs
+     * and not others; the join timeout cleans that up, by design.
+     */
+    bool Deliver(const std::string& name, ViewPtr<MessageQueue> queue, const Message& message) {
+        if (m_policy == QueueFullPolicy::kDropCurrent && QueueFull(queue)) {
+            RecordDropCurrent(name, queue);
+            return false;
+        }
+        if (!PushTo(name, queue, message)) {
+            RecordClosedPushNotice(name);
+            return false;
+        }
+        return true;
+    }
+
+    bool Deliver(const std::string& name, ViewPtr<MessageQueue> queue, Message&& message) {
+        if (m_policy == QueueFullPolicy::kDropCurrent && QueueFull(queue)) {
+            RecordDropCurrent(name, queue);
+            return false;
+        }
+        if (!PushTo(name, queue, std::move(message))) {
+            RecordClosedPushNotice(name);
+            return false;
+        }
+        return true;
+    }
+
     std::unordered_map<std::string, ViewPtr<MessageQueue>> m_subscriberMap;
     /// Flat subscriber view for the broadcast hot path. Entries point at the
     /// stable keys of m_subscriberMap and are appended once at setup.
     std::vector<Subscriber> m_subscribers;
-    /// Only the owning module's worker thread writes this (Broadcast and SendTo
-    /// run there), so the add is relaxed; DroppedCount() fences before it loads.
-    std::atomic<std::uint64_t> m_droppedCount{0};
-    /// Messages dropped by m_policy before any push; see PolicyDroppedCount().
-    std::atomic<std::uint64_t> m_policyDroppedCount{0};
+    /// One kDropCurrent refusal counter per output edge, keyed by queue. The
+    /// owning worker thread is the only writer; a snapshot reader fences first.
+    std::unordered_map<const MessageQueue*, std::shared_ptr<std::atomic<std::uint64_t>>> m_edgeDropCurrent;
     /// Pending notice for Module::OnDropped(); only the owning worker thread touches it.
     DropEvent m_pendingDrop;
     QueueFullPolicy m_policy{QueueFullPolicy::kBlock};

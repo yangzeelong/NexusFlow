@@ -32,28 +32,41 @@ public:
 
     /**
      * @brief Snapshot of the queue size and its lifetime counters.
+     * @details Each counter answers one objective fact, so the edge layer can
+     * derive its own totals without a second, duplicated counter:
+     * `evictedTotal` is what the drop-oldest policy removed, and
+     * `closedPushRejectedTotal` is a push refused because the queue was shut
+     * down. Whether a shutdown refusal counts as a runtime drop or as a
+     * shutdown discard is a pipeline question, not a queue one.
      */
-    struct QueueCounters {
+    struct QueueStats {
         std::size_t size = 0;
         std::size_t capacity = 0; // 0 means unbounded
         std::size_t highWaterMark = 0;
         std::uint64_t pushed = 0;
         std::uint64_t popped = 0;
-        std::uint64_t discardedTotal = 0;
+        /// Items evicted by pushEvictOldest() (the kDropOldest policy).
+        std::uint64_t evictedTotal = 0;
+        /// Pushes refused because the queue was already shut down.
+        std::uint64_t closedPushRejectedTotal = 0;
+        /// Items clear()/restart() destroyed, including a previous run's backlog.
+        std::uint64_t clearedTotal = 0;
     };
 
     /**
      * @brief Returns a consistent snapshot, sampled under the queue lock.
      */
-    QueueCounters GetStats() const {
+    QueueStats GetStats() const {
         std::lock_guard<std::mutex> lock(m_mutex);
-        QueueCounters counters;
+        QueueStats counters;
         counters.size = m_queue.size();
         counters.capacity = m_capacity < 0 ? 0 : static_cast<std::size_t>(m_capacity);
         counters.highWaterMark = m_highWaterMark;
         counters.pushed = m_pushed;
         counters.popped = m_popped;
-        counters.discardedTotal = m_discardedTotal;
+        counters.evictedTotal = m_evictedTotal;
+        counters.closedPushRejectedTotal = m_closedPushRejectedTotal;
+        counters.clearedTotal = m_clearedTotal;
         return counters;
     }
 
@@ -64,9 +77,9 @@ public:
      * messages until this clear; the shut-down state is left alone, so this
      * throws the backlog away without reopening the queue.
      *
-     * The destroyed items are charged to discardedTotal and to neither m_pushed
+     * The destroyed items are charged to clearedTotal and to neither m_pushed
      * nor m_popped, which is what keeps
-     * pushed == popped + size + discarded true across any number of clears.
+     * pushed == popped + size + evicted + cleared true across any number of clears.
      */
     void clear() {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -99,6 +112,7 @@ public:
         m_condNotFull.wait(lock, [this] { return m_shutdown || !isFull(); });
 
         if (m_shutdown) {
+            ++m_closedPushRejectedTotal;
             return false;
         }
 
@@ -127,7 +141,10 @@ public:
             // wait_for returned false, meaning it timed out.
             return false;
         }
-        if (m_shutdown) return false;
+        if (m_shutdown) {
+            ++m_closedPushRejectedTotal;
+            return false;
+        }
         PushLocked(std::move(item));
         return true;
     }
@@ -146,7 +163,12 @@ public:
      */
     bool tryPush(T&& item) {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_shutdown || isFull()) {
+        if (m_shutdown) {
+            ++m_closedPushRejectedTotal;
+            return false;
+        }
+        if (isFull()) {
+            // A full queue is a policy refusal, and the policy layer counts it.
             return false;
         }
 
@@ -165,18 +187,19 @@ public:
     /**
      * @brief Pushes an item, evicting the oldest buffered one when full.
      *
-     * @details The evicted item is charged to discardedTotal and to neither
-     * index, so pushed == popped + size + discarded stays exact. Used by the
-     * drop-oldest policy when an edge falls back to this queue (an unbounded
+     * @details The evicted item is charged to evictedTotal and to neither
+     * index, so pushed == popped + size + evicted + cleared stays exact. Used by
+     * the drop-oldest policy when an edge falls back to this queue (an unbounded
      * fallback is never full, so it simply pushes).
      */
     bool pushEvictOldest(T&& item) {
         std::unique_lock<std::mutex> lock(m_mutex);
         if (m_shutdown) {
+            ++m_closedPushRejectedTotal;
             return false;
         }
         if (isFull()) {
-            ++m_discardedTotal;
+            ++m_evictedTotal;
             m_queue.pop();
         }
         PushLocked(std::move(item));
@@ -335,11 +358,11 @@ private:
     }
 
     /**
-     * @brief Drops the buffered items and counts them as discarded.
+     * @brief Drops the buffered items and counts them as cleared.
      * Caller must hold m_mutex. Shared by clear() and restart().
      */
     void DiscardBufferedLocked() {
-        m_discardedTotal += static_cast<std::uint64_t>(m_queue.size());
+        m_clearedTotal += static_cast<std::uint64_t>(m_queue.size());
         std::queue<T> empty;
         m_queue.swap(empty);
     }
@@ -350,9 +373,13 @@ private:
     std::queue<T> m_queue;
     std::uint64_t m_pushed = 0;
     std::uint64_t m_popped = 0;
-    // Items clear()/restart() destroyed. Counted apart from m_pushed/m_popped so
-    // pushed == popped + size + discarded stays exact.
-    std::uint64_t m_discardedTotal = 0;
+    /// Items pushEvictOldest() removed; kept apart from m_pushed/m_popped so
+    /// pushed == popped + size + evicted + cleared stays exact.
+    std::uint64_t m_evictedTotal = 0;
+    /// Pushes refused because the queue was shut down.
+    std::uint64_t m_closedPushRejectedTotal = 0;
+    /// Items clear()/restart() destroyed.
+    std::uint64_t m_clearedTotal = 0;
     std::size_t m_highWaterMark = 0;
     const int m_capacity;
     bool m_shutdown;

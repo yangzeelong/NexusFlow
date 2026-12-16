@@ -14,7 +14,8 @@ std::string PipelineSnapshot::ToString() const {
         }
         out << edge.from << "->" << edge.to << " size=" << edge.size << '/'
             << (edge.capacity == 0 ? std::string("inf") : std::to_string(edge.capacity)) << " max=" << edge.maxSize
-            << " pushed=" << edge.pushedTotal << " popped=" << edge.poppedTotal;
+            << " pushed=" << edge.pushedTotal << " popped=" << edge.poppedTotal
+            << " dropped=" << edge.droppedTotal << " discarded=" << edge.discardedTotal;
     }
     out << "] modules: [";
     for (std::size_t i = 0; i < modules.size(); ++i) {

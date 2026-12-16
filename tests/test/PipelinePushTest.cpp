@@ -389,6 +389,11 @@ TEST(PipelinePushTest, StopWakesBlockedPushAndWaitsForItToExit) {
     const PipelineSnapshot after = pipeline->GetSnapshot();
     ASSERT_EQ(after.edges.size(), std::size_t(1));
     EXPECT_EQ(after.edges[0].size, std::size_t(0));
-    EXPECT_EQ(after.edges[0].pushedTotal,
-              after.edges[0].poppedTotal + after.edges[0].discardedTotal);
+    // Every push is popped, still queued, or destroyed at shutdown. A push the
+    // closed queue refused is counted in discardedTotal without entering
+    // pushedTotal, so the ledger is a bound rather than an equality.
+    EXPECT_GE(after.edges[0].pushedTotal, after.edges[0].poppedTotal);
+    EXPECT_LE(after.edges[0].pushedTotal,
+              after.edges[0].poppedTotal + after.edges[0].size + after.edges[0].droppedTotal +
+                  after.edges[0].discardedTotal);
 }

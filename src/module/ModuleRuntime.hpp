@@ -194,18 +194,23 @@ public:
     }
 
     /**
-     * @brief Messages this module lost: the Dispatcher could not hand them to a
-     * downstream queue, the drop policy refused them, plus partial joined
-     * messages that hit the join timeout and its own internal drops. Messages in
-     * an invocation that threw are counted under failedTotal (per invocation).
+     * @brief Messages this module lost inside itself.
+     * @details Only drops that cannot be attributed to one output edge: partial
+     * joined groups that hit the join timeout, their stop cleanup, and a message
+     * pulled right before Stop was observed. Output-edge losses are counted by the
+     * edge (a kDropCurrent refusal by the dispatcher, an eviction or a shutdown
+     * clear by the queue), so this must not aggregate them.
      */
     std::uint64_t DroppedCount() const {
-        const std::uint64_t dispatcherDrops = m_dispatcher ? m_dispatcher->DroppedCount() : 0;
-        // Work discarded by the drop policy never reached a queue, but it is
-        // lost work all the same and belongs in the same total.
-        const std::uint64_t policyDrops = m_dispatcher ? m_dispatcher->PolicyDroppedCount() : 0;
         ObserveCounters();
-        return dispatcherDrops + policyDrops + m_droppedCount.load(std::memory_order_relaxed);
+        return m_droppedCount.load(std::memory_order_relaxed);
+    }
+
+    /// Collects this module's per-edge kDropCurrent refusals for the snapshot.
+    void CollectEdgeDropCounts(std::unordered_map<const MessageQueue*, std::uint64_t>& out) const {
+        if (m_dispatcher) {
+            m_dispatcher->CollectEdgeDropCounts(out);
+        }
     }
 
     /// Returns false once a second thread recorded a drop or a failure, i.e.

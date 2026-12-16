@@ -107,15 +107,15 @@ TEST(SpscQueueTest, ShutdownWakesBlockedProducer) {
     EXPECT_FALSE(queue.waitAndPop(value));
     EXPECT_FALSE(queue.waitAndPopFor(value, std::chrono::milliseconds(5)));
     EXPECT_EQ(queue.getSize(), std::size_t(1));
-    EXPECT_EQ(queue.GetStats().discardedTotal, std::uint64_t(0));
+    EXPECT_EQ(queue.GetStats().clearedTotal, std::uint64_t(0));
 
     queue.clear();
     const auto counters = queue.GetStats();
     EXPECT_EQ(counters.size, std::size_t(0));
     EXPECT_EQ(counters.pushed, std::uint64_t(1));
     EXPECT_EQ(counters.popped, std::uint64_t(0));
-    EXPECT_EQ(counters.discardedTotal, std::uint64_t(1));
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.discardedTotal);
+    EXPECT_EQ(counters.clearedTotal, std::uint64_t(1));
+    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
 }
 
 TEST(SpscQueueTest, StatsTrackCountersAndCapacity) {
@@ -126,7 +126,7 @@ TEST(SpscQueueTest, StatsTrackCountersAndCapacity) {
     int value = 0;
     ASSERT_TRUE(queue.tryPop(value));
 
-    const SpscQueue<int>::QueueCounters stats = queue.GetStats();
+    const SpscQueue<int>::QueueStats stats = queue.GetStats();
     EXPECT_EQ(stats.size, 2u);
     EXPECT_EQ(stats.capacity, 3u);
     EXPECT_EQ(stats.highWaterMark, 3u);
@@ -169,7 +169,7 @@ TEST(SpscQueueTest, UnboundedCapacityFallsBackToTheLockedQueue) {
         ASSERT_TRUE(queue.tryPop(value));
         EXPECT_EQ(value, i);
     }
-    const SpscQueue<int>::QueueCounters stats = queue.GetStats();
+    const SpscQueue<int>::QueueStats stats = queue.GetStats();
     EXPECT_EQ(stats.capacity, 0u);
     EXPECT_EQ(stats.size, 0u);
 }
@@ -274,8 +274,8 @@ TEST(SpscQueueTest, WaitForRoomWakesWhenConsumerFreesSpace) {
 
 // clear() is the queue-side half of Pipeline::Stop(): the buffered messages stop
 // existing without a module having counted them, so they are charged to
-// discardedTotal and to neither index. That is what keeps the cumulative identity
-// pushed == popped + size + discarded true.
+// clearedTotal and to neither index. That is what keeps the cumulative identity
+// pushed == popped + size + evicted + cleared true.
 TEST(SpscQueueTest, ClearDiscardsBufferedMessagesAndKeepsTheIdentity) {
     LifetimeTracked::live.store(0);
     {
@@ -293,11 +293,11 @@ TEST(SpscQueueTest, ClearDiscardsBufferedMessagesAndKeepsTheIdentity) {
 
         const auto counters = queue.GetStats();
         EXPECT_EQ(counters.size, std::size_t(0));
-        EXPECT_EQ(counters.discardedTotal, static_cast<std::uint64_t>(2));
+        EXPECT_EQ(counters.clearedTotal, static_cast<std::uint64_t>(2));
         // A *Total never moves backwards: the two discarded pushes stay counted.
         EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(3));
         EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(1));
-        EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.discardedTotal);
+        EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
     }
     EXPECT_EQ(LifetimeTracked::live.load(), 0);
 }
@@ -334,12 +334,34 @@ TEST(SpscQueueTest, RepeatedClearsAccumulateInsteadOfRewindingTotals) {
     EXPECT_EQ(counters.size, std::size_t(0));
     EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(3));
     EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(0));
-    EXPECT_EQ(counters.discardedTotal, static_cast<std::uint64_t>(3));
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.discardedTotal);
+    EXPECT_EQ(counters.clearedTotal, static_cast<std::uint64_t>(3));
+    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
+}
+
+// Same split as the locked queue: a full ring is a policy refusal, a shut-down
+// ring is a rejected push. A push that never entered the ring cannot be buffered,
+// so clearedTotal stays out of both.
+TEST(SpscQueueTest, ClosedPushIsCountedSeparatelyFromAFullRefusal) {
+    SpscQueue<int> queue(2);
+    ASSERT_TRUE(queue.push(1));
+    ASSERT_TRUE(queue.push(2));
+
+    EXPECT_FALSE(queue.tryPush(3)) << "a full ring refuses without blocking";
+    auto stats = queue.GetStats();
+    EXPECT_EQ(stats.closedPushRejectedTotal, std::uint64_t(0));
+    EXPECT_EQ(stats.evictedTotal, std::uint64_t(0));
+
+    queue.shutdown();
+    EXPECT_FALSE(queue.push(4));
+    EXPECT_FALSE(queue.tryPush(5));
+    stats = queue.GetStats();
+    EXPECT_EQ(stats.closedPushRejectedTotal, std::uint64_t(2)) << "each closed refusal is counted once";
+    EXPECT_EQ(stats.evictedTotal, std::uint64_t(0));
+    EXPECT_EQ(stats.clearedTotal, std::uint64_t(0));
 }
 
 // Overwrite-oldest: a push on a full ring sacrifices the oldest buffered item
-// and keeps the newest. The eviction is charged to discardedTotal (the item was
+// and keeps the newest. The eviction is charged to evictedTotal (the item was
 // pushed, no consumer popped it) and never to poppedTotal, so the cumulative
 // identity still holds.
 TEST(SpscQueueTest, OverwriteOldestKeepsNewestItemsAndCountsTheEviction) {
@@ -353,8 +375,8 @@ TEST(SpscQueueTest, OverwriteOldestKeepsNewestItemsAndCountsTheEviction) {
     EXPECT_EQ(counters.size, std::size_t(2));
     EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(3));
     EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(0)) << "an eviction is not a delivery";
-    EXPECT_EQ(counters.discardedTotal, static_cast<std::uint64_t>(1));
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.discardedTotal);
+    EXPECT_EQ(counters.evictedTotal, static_cast<std::uint64_t>(1));
+    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
 
     int value = 0;
     ASSERT_TRUE(queue.tryPop(value));
@@ -407,8 +429,8 @@ TEST(SpscQueueTest, OverwriteOldestIsSafeUnderConcurrentPop) {
     EXPECT_GT(popped, 0);
     const auto counters = queue.GetStats();
     EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(kItems));
-    EXPECT_GT(counters.discardedTotal, static_cast<std::uint64_t>(0)) << "the run must have exercised eviction";
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.discardedTotal);
+    EXPECT_GT(counters.evictedTotal, static_cast<std::uint64_t>(0)) << "the run must have exercised eviction";
+    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
     EXPECT_EQ(static_cast<std::uint64_t>(popped), counters.popped);
 }
 
@@ -461,7 +483,7 @@ TEST(SpscQueueTest, SpinWithStaleCachedHeadStillDeliversEveryItemInOrder) {
     const auto counters = queue.GetStats();
     EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(kItems));
     EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(kItems));
-    EXPECT_EQ(counters.discardedTotal, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(counters.clearedTotal, static_cast<std::uint64_t>(0));
 }
 
 TEST(SpscQueueTest, RestartClearsLocalMode) {
@@ -488,6 +510,53 @@ TEST(SpscQueueTest, RestartClearsLocalMode) {
     producer.join();
     // A stale local bit would make the full-queue push refuse instead of park.
     EXPECT_TRUE(pushed.load(std::memory_order_acquire)) << "restart() must clear a stale local mode";
+}
+
+// A shutdown observed by a pop or by a "wait for room" helper is not a rejected
+// push: nothing was enqueued on that call, so closedPushRejectedTotal stays at
+// zero. Only an actual push attempt may charge it.
+TEST(SpscQueueTest, ShutdownOfAConsumerOrRoomWaitIsNotARejectedPush) {
+    {
+        SpscQueue<int> queue(2);
+        std::atomic<bool> popped{true};
+        std::thread consumer([&queue, &popped]() {
+            int value = 0;
+            popped.store(queue.waitAndPop(value));
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        queue.shutdown();
+        consumer.join();
+
+        EXPECT_FALSE(popped.load()) << "shutdown must reject new consumption";
+        EXPECT_EQ(queue.GetStats().closedPushRejectedTotal, std::uint64_t(0))
+            << "waitAndPop() enqueues nothing, so it cannot reject a push";
+    }
+    {
+        SpscQueue<int> queue(1);
+        ASSERT_TRUE(queue.push(1));
+        std::atomic<bool> hasRoom{true};
+        std::thread waiter([&queue, &hasRoom]() { hasRoom.store(queue.waitForRoom(std::chrono::milliseconds(50))); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        queue.shutdown();
+        waiter.join();
+
+        EXPECT_FALSE(hasRoom.load());
+        EXPECT_EQ(queue.GetStats().closedPushRejectedTotal, std::uint64_t(0))
+            << "waitForRoom() only waits, it never pushes";
+    }
+}
+
+// pushFor() is a real push attempt like push() and tryPush(), so a timed push to
+// an already closed ring is charged once and buffers nothing.
+TEST(SpscQueueTest, TimedPushToAClosedQueueIsCountedOnce) {
+    SpscQueue<int> queue(1);
+    ASSERT_TRUE(queue.push(1));
+    queue.shutdown();
+
+    EXPECT_FALSE(queue.pushFor(2, std::chrono::milliseconds(1)));
+    const auto stats = queue.GetStats();
+    EXPECT_EQ(stats.closedPushRejectedTotal, std::uint64_t(1));
+    EXPECT_EQ(stats.pushed, std::uint64_t(1)) << "a refused push never enters the ring";
 }
 
 }    // namespace
