@@ -79,6 +79,21 @@ std::shared_ptr<LogSink> GetSink();
 
 namespace detail {
 
+// The current log level lives here so the hot path can check it inline: a
+// disabled TRACE/DEBUG call costs one relaxed load and a branch instead of a
+// cross-TU call to IsLevelEnabled().
+inline std::atomic<Level>& LevelStorage() {
+    static std::atomic<Level> level{Level::INFO};
+    return level;
+}
+
+inline bool IsLevelEnabledFast(Level level) {
+    if (level == Level::OFF) {
+        return false;
+    }
+    return static_cast<int>(level) >= static_cast<int>(LevelStorage().load(std::memory_order_relaxed));
+}
+
 // Strips directories from a __FILE__ path (handles '/' and '\\').
 inline const char* FileName(const char* path) {
     if (path == nullptr) {
@@ -321,7 +336,7 @@ public:
           m_file(file),
           m_line(line),
           m_function(function),
-          m_enabled(IsLevelEnabled(level)) {}
+          m_enabled(IsLevelEnabledFast(level)) {}
 
     virtual ~StreamLogger() {
         WriteBuffered();
@@ -377,7 +392,7 @@ public:
 
 #define NEXUSFLOW_LOG_AT(level, ...)                                                        \
     do {                                                                                    \
-        if (::nexusflow::log::IsLevelEnabled(level)) {                                      \
+        if (::nexusflow::log::detail::IsLevelEnabledFast(level)) {                          \
             ::nexusflow::log::detail::Write(level, FILENAME_, __LINE__, __FUNCTION__,       \
                                             ::nexusflow::log::detail::Format(__VA_ARGS__)); \
         }                                                                                   \

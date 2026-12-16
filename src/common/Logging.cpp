@@ -33,11 +33,6 @@ namespace {
 
 constexpr std::size_t kLevelWidth = 5;
 
-std::atomic<Level>& CurrentLevel() {
-    static std::atomic<Level> level{Level::INFO};
-    return level;
-}
-
 // Short level tags keep the line narrow: WARN instead of WARNING.
 const char* LevelName(Level level) {
     switch (level) {
@@ -403,16 +398,11 @@ thread_local std::shared_ptr<LogSink> t_threadSink;
 
 }  // namespace
 
-void SetLogLevel(Level level) { CurrentLevel().store(level, std::memory_order_relaxed); }
+void SetLogLevel(Level level) { detail::LevelStorage().store(level, std::memory_order_relaxed); }
 
-Level GetLogLevel() { return CurrentLevel().load(std::memory_order_relaxed); }
+Level GetLogLevel() { return detail::LevelStorage().load(std::memory_order_relaxed); }
 
-bool IsLevelEnabled(Level level) {
-    if (level == Level::OFF) {
-        return false;
-    }
-    return static_cast<int>(level) >= static_cast<int>(GetLogLevel());
-}
+bool IsLevelEnabled(Level level) { return detail::IsLevelEnabledFast(level); }
 
 void InitializeGlobalLogger(LoggerParam param) {
     {

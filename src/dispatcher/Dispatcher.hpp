@@ -31,6 +31,11 @@ namespace nexusflow { namespace dispatcher {
  * This is an implementation detail of the framework and is not part of the public API.
  */
 class Dispatcher {
+    struct Subscriber {
+        const std::string* name;
+        ViewPtr<MessageQueue> queue;
+    };
+
 public:
     Dispatcher();
 
@@ -100,16 +105,15 @@ public:
     }
 
     void AddSubscriber(const std::string& name, ViewPtr<MessageQueue> queue) {
-        if (m_subscriberMap.find(name) != m_subscriberMap.end()) {
+        const auto inserted = m_subscriberMap.emplace(name, queue);
+        if (!inserted.second) {
             LOG_ERROR("Output queue with name {} already exists", name);
             throw std::invalid_argument("Output queue with name " + name + " already exists");
         }
-        m_subscriberMap[name] = queue;
-        // Cache the sole subscriber so Broadcast's hot path skips the
-        // unordered_map iteration. Linear topologies (the benchmark's m6 chain)
-        // have exactly one output edge per module, so this is the common case.
-        m_singleSubscriber = m_subscriberMap.size() == 1 ? m_subscriberMap.begin()
-                                                        : m_subscriberMap.end();
+        // Keep a flat view for the broadcast hot path: the single-subscriber
+        // case is the common linear topology, and fan-out avoids walking the
+        // hash map node by node on every message.
+        m_subscribers.push_back(Subscriber{&inserted.first->first, queue});
     }
 
     /**
@@ -129,9 +133,9 @@ public:
      */
     std::vector<ViewPtr<MessageQueue>> GetOutputQueues() const {
         std::vector<ViewPtr<MessageQueue>> queues;
-        queues.reserve(m_subscriberMap.size());
-        for (const auto& subscriber : m_subscriberMap) {
-            queues.push_back(subscriber.second);
+        queues.reserve(m_subscribers.size());
+        for (const auto& subscriber : m_subscribers) {
+            queues.push_back(subscriber.queue);
         }
         return queues;
     }
@@ -152,8 +156,8 @@ public:
      * downstream stage's pull return instead of blocking out its batch timeout.
      */
     void ShutdownOutputs() {
-        for (const auto& subscriber : m_subscriberMap) {
-            subscriber.second->shutdown();
+        for (const auto& subscriber : m_subscribers) {
+            subscriber.queue->shutdown();
         }
     }
 
@@ -178,9 +182,9 @@ private:
     /// is dropped, but OnDropped().to must point at a queue that really was
     /// full, not at an arbitrary subscriber.
     const std::string* FirstFullOutput() const {
-        for (const auto& pair : m_subscriberMap) {
-            if (QueueFull(pair.second)) {
-                return &pair.first;
+        for (const auto& subscriber : m_subscribers) {
+            if (QueueFull(subscriber.queue)) {
+                return subscriber.name;
             }
         }
         return nullptr;
@@ -261,10 +265,9 @@ private:
     }
 
     std::unordered_map<std::string, ViewPtr<MessageQueue>> m_subscriberMap;
-    /// Cached iterator to the single subscriber when m_subscriberMap has exactly
-    /// one entry; end() otherwise. Read on the worker hot path, written once at
-    /// setup before the loop starts, so no synchronization is needed.
-    decltype(m_subscriberMap)::iterator m_singleSubscriber;
+    /// Flat subscriber view for the broadcast hot path. Entries point at the
+    /// stable keys of m_subscriberMap and are appended once at setup.
+    std::vector<Subscriber> m_subscribers;
     /// Only the owning module's worker thread writes this (Broadcast and SendTo
     /// run there), so the add is relaxed; DroppedCount() fences before it loads.
     std::atomic<std::uint64_t> m_droppedCount{0};

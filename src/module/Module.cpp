@@ -66,8 +66,9 @@ bool Module::ProcessTimed(Message& inputMessage) {
     if (captureTiming) {
         m_activeInputTimingMs = inputMessage.GetMetaData().GetModuleTimings();
     }
-    // No else-clear: the map is emptied at the end of every invocation (and on
-    // the exception path), so it is already empty when timing is off.
+    // No else-clear: the map is emptied at the end of every timing-enabled
+    // invocation (and on its exception paths), so it is already empty when
+    // timing is off.
     m_processing = true;
     if (captureTiming) {
         m_activeStart = time::Now();
@@ -78,7 +79,9 @@ bool Module::ProcessTimed(Message& inputMessage) {
     } catch (...) {
         m_processing = false;
         ClearPendingOutput();
-        m_activeInputTimingMs.clear();
+        if (captureTiming) {
+            m_activeInputTimingMs.clear();
+        }
         throw;
     }
 
@@ -92,7 +95,9 @@ bool Module::ProcessTimed(Message& inputMessage) {
         // output is still staged, but committing it would let a violation look
         // successful: drop it and report the invocation as failed.
         ClearPendingOutput();
-        m_activeInputTimingMs.clear();
+        if (captureTiming) {
+            m_activeInputTimingMs.clear();
+        }
         throw std::logic_error("Module '" + m_moduleName +
                                "' emitted more than one output in a single Process(); "
                                "one input yields at most one logical output.");
@@ -100,23 +105,25 @@ bool Module::ProcessTimed(Message& inputMessage) {
 
     const bool produced = m_hasPendingOutput;
     if (m_hasPendingOutput) {
-        DispatchOutput(m_pendingOutput, elapsedMs);
+        DispatchOutput(m_pendingOutput, elapsedMs, captureTiming);
         // Reset in place: assigning a temporary PendingOutput would construct and
         // destroy a std::string and a Message on every message.
         ClearPendingOutput();
     }
-    m_activeInputTimingMs.clear();
+    if (captureTiming) {
+        m_activeInputTimingMs.clear();
+    }
     FlushDroppedEvents();
 
     LOG_TRACE("ModuleTiming: module='{}' elapsed_ms={:.3f}", m_moduleName, elapsedMs);
     return produced;
 }
 
-void Module::DispatchOutput(PendingOutput& output, double elapsedMs) {
+void Module::DispatchOutput(PendingOutput& output, double elapsedMs, bool captureTiming) {
     // Move, do not copy: the staged message is reset right after this call, and
     // a copy would pay one shared_ptr refcount round trip per hop.
     Message routed = std::move(output.message);
-    if (CapturesModuleTimings()) {
+    if (captureTiming) {
         auto& timings = routed.MetaData().MutableModuleTimings();
         for (const auto& entry : m_activeInputTimingMs) {
             if (timings.find(entry.first) == timings.end()) {
