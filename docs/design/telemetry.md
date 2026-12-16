@@ -24,7 +24,7 @@
 
 | 后缀/形式 | 语义 | 例子 | Prometheus 侧 |
 | --- | --- | --- | --- |
-| `*Total` | 累计计数，只增不减；**两次快照相减**才有意义 | `pushedTotal`、`processedTotal`、`droppedTotal` | counter → `_total` |
+| `*Total` | 累计计数，只增不减；**两次快照相减**才有意义 | `pushedTotal`、`processTotal`、`droppedTotal` | counter → `_total` |
 | `*Sum` | 值的累加和（不是"发生了几次"） | `sumMs` | counter / `_sum` |
 | 无后缀的名词 | 快照里的裸名就是"此刻"（gauge） | `size`、`capacity` | gauge |
 | `max*` | 自上次 reset 以来的极值（water mark） | `maxSize` | gauge |
@@ -72,23 +72,25 @@ pipeline->ResetMetrics();   // 只清 maxSize，*Total 不回退
 | 字段 | 含义 |
 | --- | --- |
 | `name` | 模块名 |
-| `processedTotal` | 处理完成的消息数（合成批按合成后的条数算） |
+| `processTotal` | `Process` 调用次数：成功与失败都算，Source 空转也算一次；成功数 = `processTotal - failedTotal` |
 | `droppedTotal` | 下游推不进去（队列满/已关闭）而丢掉的消息 + 融合超时丢掉的 |
-| `fusionExpiredTotal` | `droppedTotal` 的子集：融合分组超时 |
-| `failedTotal` | `Process` 抛异常的次数（按调用次数算，不按消息数） |
+| `joinExpiredTotal` | `droppedTotal` 的子集：融合分组超时 |
+| `failedTotal` | `processTotal` 的子集：`Process` 抛异常的调用次数（按调用次数算，不按消息数） |
 
 恒等式（`PipelineMetricsTest.EdgeCountersReconcileWithBothEnds` 守着）：
 
 ```text
-source.processedTotal + source.droppedTotal == edge.pushedTotal
+source.processTotal >= source 成功产出的条数 + source.droppedTotal   // 空转也计一次调用
 edge.pushedTotal == edge.poppedTotal + edge.size
-edge.poppedTotal >= sink.processedTotal + sink.failedTotal        // 见下
+edge.poppedTotal >= sink.processTotal
 ```
 
-最后一条是**不等式而不是等式**，这是故意的：消费者从边里成批取走消息（`poppedTotal`
-先 +N），再一条条处理并记账。`Stop()` 只等排空上游、不打断已经进批的消费者，
-所以一次运行**允许**在 "已取走但还没记账" 这个缝隙里结束。等式形式
-（`+ edge.size`）只在消费者真的空闲时才成立，测试里会偶发失败。
+第一条是**不等式而不是等式**：Source 每次调用最多产出一条消息，但没有产出时也照样算一次
+`Process` 调用，所以调用数只会大于等于产出数。第三条同理，这是故意的：消费者先把消息
+`poppedTotal` 取走（先 +1），再进入 `Process` 记账，`Stop()` 不打断已经进入的调用，所以一次
+运行**允许**在「已取走但还没记账」这个缝隙里结束。等式形式
+（`sink.processTotal + sink.droppedTotal == edge.poppedTotal`）只在消费者真的空闲、且把
+Stop 前已取走的消息计入 `droppedTotal` 时才成立，测试里会偶发失败。
 
 ### `PipelineSnapshot`
 
@@ -98,7 +100,9 @@ edge.poppedTotal >= sink.processedTotal + sink.failedTotal        // 见下
 
 `GetSnapshot()` 先读模块、后读它写出去的那条边。所以能得到的最坏情况是
 "pushed 已经 +1、popped 还没跟上"——一个**从未同时存在**的组合。反过来读就会
-看到凭空出现的消息。要精确对账，先 `Stop()` 再取。
+看到凭空出现的消息。要精确对账，先 `Stop()` 并确认它返回 `SUCCESS`、所有 worker 已退出，
+再取（`StopInternal()` 在某个模块停止失败时会提前返回并保持运行，仅「从 `Stop()` 返回」
+不等于管线已静默）。
 
 `ResetMetrics()` **只清 water mark**（`maxSize`）；`*Total` 在流水线生命周期内
 永不回退，`Start()` 重新启动也不清零。
@@ -229,7 +233,7 @@ std::vector<PipelineContext::Metric> all = GetContext()->GetReportedMetrics(); /
 | `EdgeSnapshot::poppedTotal` | `nxf_edge_popped_total{from,to}` | counter |
 | `EdgeSnapshot::size` | `nxf_edge_size{from,to}` | gauge |
 | `EdgeSnapshot::maxSize` | `nxf_edge_max_size{from,to}` | gauge |
-| `ModuleSnapshot::processedTotal` | `nxf_module_processed_total{module}` | counter |
+| `ModuleSnapshot::processTotal` | `nxf_module_process_total{module}` | counter |
 | `ModuleSnapshot::droppedTotal` | `nxf_module_dropped_total{module}` | counter |
 | `MetricSamples::sumMs` | `nxf_metric_sum_seconds{name}` | counter |
 | `MetricSamples::p95Ms` | `nxf_metric_p95_seconds{name}` | gauge |
@@ -240,7 +244,7 @@ std::vector<PipelineContext::Metric> all = GetContext()->GetReportedMetrics(); /
 
 | 想问的问题 | 找谁 |
 | --- | --- |
-| 这个模块处理了多少条？ | `ModuleSnapshot::processedTotal` |
+| 这个模块被调用了多少次？ | `ModuleSnapshot::processTotal`（成功数 = `processTotal - failedTotal`） |
 | 累计丢了多少条？多少次抛异常？ | `ModuleSnapshot::droppedTotal` / `failedTotal` |
 | 这条边现在积压多少？最深积压过多少？ | `EdgeSnapshot::size` / `maxSize` |
 | 现在每秒多少条？（瞬时） | 两次快照相减除以 Δt，或用 `TimerPrintPolicy::Interval` 打印的窗口值 |

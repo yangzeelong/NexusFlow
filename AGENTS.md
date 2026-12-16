@@ -139,7 +139,7 @@ cmake --build build --config Release --parallel 16
 
 | 后缀/形式 | 含义 | 例子 |
 | --- | --- | --- |
-| `*Total` | **累计计数**："发生了几次"，只增不减；两次快照相减才有意义 | `pushedTotal`、`poppedTotal`、`discardedTotal`、`processedTotal`、`droppedTotal`、`joinExpiredTotal`、`failedTotal` |
+| `*Total` | **累计计数**："发生了几次"，只增不减；两次快照相减才有意义 | `pushedTotal`、`poppedTotal`、`discardedTotal`、`processTotal`、`droppedTotal`、`joinExpiredTotal`、`failedTotal` |
 | `*Ms` | 毫秒值；**不要**在毫秒值上用 `*Total`——"total 多少毫秒"在 `items` 旁边读起来像计数 | `sumMs`（样本耗时之和）、`avgMs`、`p95Ms`、`p99Ms`、`minMs`、`maxMs`、`windowSpanMs`、`exitLoopMs`、`stopPipelineMs` |
 | 无后缀名词 | 此刻的瞬时值（gauge） | `size`、`capacity` |
 | `max*` | 自上次 `ResetMetrics()` 以来的极值（water mark） | `maxSize` |
@@ -166,10 +166,10 @@ cmake --build build --config Release --parallel 16
   fence-to-fence 并不建立 happens-before；快照的可见性由每个计数器自身的 relaxed
   原子保证，fence 只影响重排。每个计数器各自单调，但**跨计数器的快照是近似的**：
   读者可能读到"从未同时出现"的组合（例如 pushed 已经 `+1` 而 popped 还没跟上，
-  或模块 `processedTotal` 还是旧的而边 `pushedTotal` 已经是新的）。`GetSnapshot()`
+  或模块 `processTotal` 还是旧的而边 `pushedTotal` 已经是新的）。`GetSnapshot()`
   先填 modules 再填 edges 只能让偏差方向更常见，并不能保证快照内部一致；要严格一致
   得在所有计数器之间做版本/序列号握手，当前没有这样做。
-- 对外可写的入口（`Worker::RecordDropped` / `RecordFailed`）第一次被第二个线程调用时，
+- 对外可写的入口（`ModuleRuntime::RecordDropped`）第一次被第二个线程调用时，
   用一次 compare-exchange 把 `m_counterWriters` 由 1 翻到 0，此后
   `CountersAreSingleWriter()` 返回 false。这是**检测**而非约定；正确性不依赖它，因为计数器
   本身已经是原子的。
