@@ -12,7 +12,7 @@
 //   block        wait for room (the default; no message is lost)
 //   drop         discard the message being sent -> OnDropped(reason=queue-full)
 //   drop-oldest  evict the oldest queued message -> OnDropped(reason=evicted),
-//                counted in EdgeSnapshot::discardedTotal rather than droppedTotal
+//                counted in EdgeSnapshot::droppedTotal (the module keeps 0)
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Nexusflow.hpp>
@@ -180,9 +180,9 @@ int main(int argc, char* argv[]) {
         // A full output queue drops the message instead of blocking, which is
         // what makes OnDropped fire on the middle stage. kDropOldest keeps the
         // newest frame instead: OnDropped still fires with reason=evicted, but
-        // the count is charged to the edge (EdgeSnapshot::discardedTotal), not
-        // to droppedTotal -- the producer already counted the message as
-        // processed and pushed.
+        // the count is charged to the edge (EdgeSnapshot::droppedTotal), not to
+        // the module's droppedTotal -- the producer already counted the message
+        // as processed and pushed.
         pipeline->GetContext()->WithQueueFullPolicy(policy);
         LOG_INFO("Queue-full policy: {}", PolicyName(policy));
 
