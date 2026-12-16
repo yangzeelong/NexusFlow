@@ -78,13 +78,18 @@ public:
     /**
      * @brief Snapshot of the queue size and its lifetime counters.
      */
-    struct QueueCounters {
+    struct QueueStats {
         std::size_t size          = 0;
         std::size_t capacity      = 0;    // 0 means unbounded
         std::size_t highWaterMark = 0;    // Conservative peak estimate under concurrent push/pop.
         std::uint64_t pushed      = 0;
         std::uint64_t popped      = 0;
-        std::uint64_t discardedTotal = 0;
+        /// Items evicted by pushEvictOldest() (the kDropOldest policy).
+        std::uint64_t evictedTotal = 0;
+        /// Pushes refused because the queue was already shut down.
+        std::uint64_t closedPushRejectedTotal = 0;
+        /// Items clear()/restart() destroyed.
+        std::uint64_t clearedTotal = 0;
     };
 
     /**
@@ -138,6 +143,7 @@ public:
             return m_fallback->push(std::move(item));
         }
         if (m_shutdown.load(std::memory_order_relaxed)) {
+            NoteClosedPushRejected();
             return false;
         }
         // A producer waiting for space is parked on m_condNotFull, which only a
@@ -147,6 +153,7 @@ public:
         // relaxed load only after the first one has already failed, not a locked
         // read-modify-write on every message.
         if (m_producerWaiting.load(std::memory_order_relaxed) && m_shutdown.load(std::memory_order_relaxed)) {
+            NoteClosedPushRejected();
             return false;
         }
         // Local edge: the consumer is this very thread, so there is nobody to
@@ -173,6 +180,7 @@ public:
             return true;
         }
         if (spun < 0) {
+            NoteClosedPushRejected();
             return false;
         }
         std::unique_lock<std::mutex> lock(m_waitMutex);
@@ -182,6 +190,7 @@ public:
         for (;;) {
             if (m_shutdown.load(std::memory_order_acquire)) {
                 m_producerWaiting.store(false, std::memory_order_relaxed);
+                NoteClosedPushRejected();
                 return false;
             }
             if (PutIfSpace(item)) {
@@ -248,9 +257,11 @@ public:
             return m_fallback->pushEvictOldest(std::move(item));
         }
         if (m_shutdown.load(std::memory_order_relaxed)) {
+            NoteClosedPushRejected();
             return false;
         }
         if (m_producerWaiting.load(std::memory_order_relaxed) && m_shutdown.load(std::memory_order_relaxed)) {
+            NoteClosedPushRejected();
             return false;
         }
         if (!m_overwriteOldest) {
@@ -260,6 +271,7 @@ public:
             return push(std::move(item));
         }
         if (!PutEvictOldest(item, evicted)) {
+            NoteClosedPushRejected();
             return false;
         }
         if (!m_localMode) {
@@ -289,9 +301,11 @@ public:
             return m_fallback->pushFor(std::move(item), timeout);
         }
         if (m_shutdown.load(std::memory_order_relaxed)) {
+            NoteClosedPushRejected();
             return false;
         }
         if (m_producerWaiting.load(std::memory_order_relaxed) && m_shutdown.load(std::memory_order_relaxed)) {
+            NoteClosedPushRejected();
             return false;
         }
         // Local edge: the consumer is this very thread, so there is nobody to
@@ -322,6 +336,7 @@ public:
             return true;
         }
         if (spun < 0) {
+            NoteClosedPushRejected();
             return false;
         }
         std::unique_lock<std::mutex> lock(m_waitMutex);
@@ -331,6 +346,7 @@ public:
         for (;;) {
             if (m_shutdown.load(std::memory_order_acquire)) {
                 m_producerWaiting.store(false, std::memory_order_relaxed);
+                NoteClosedPushRejected();
                 return false;
             }
             if (PutIfSpace(item)) {
@@ -341,6 +357,9 @@ public:
             if (m_condNotFull.wait_until(lock, deadline) == std::cv_status::timeout) {
                 if (m_shutdown.load(std::memory_order_acquire)) {
                     m_producerWaiting.store(false, std::memory_order_relaxed);
+                    // A real push attempt that found the queue closed: charged
+                    // exactly once, like every other shutdown exit of this call.
+                    NoteClosedPushRejected();
                     return false;
                 }
                 const bool pushed = PutIfSpace(item);
@@ -368,6 +387,7 @@ public:
             return m_fallback->tryPush(std::move(item));
         }
         if (m_shutdown.load(std::memory_order_relaxed)) {
+            NoteClosedPushRejected();
             return false;
         }
         if (!PutIfSpace(item)) {
@@ -407,6 +427,8 @@ public:
             return true;
         }
         if (spun < 0) {
+            // Shutdown observed while waiting to pop: nothing was enqueued, so
+            // this is not a rejected push.
             return false;
         }
         std::unique_lock<std::mutex> lock(m_waitMutex);
@@ -462,6 +484,8 @@ public:
             return true;
         }
         if (spun < 0) {
+            // Shutdown observed while waiting to pop: nothing was enqueued, so
+            // this is not a rejected push.
             return false;
         }
         std::unique_lock<std::mutex> lock(m_waitMutex);
@@ -669,6 +693,8 @@ public:
             return true;
         }
         if (spun < 0) {
+            // This helper only waits for room; it never enqueues, so a shutdown
+            // observed here is not a rejected push.
             return false;
         }
         const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -699,16 +725,18 @@ public:
     /**
      * @brief Returns a snapshot of the queue counters.
      */
-    QueueCounters GetStats() const {
-        QueueCounters counters;
+    QueueStats GetStats() const {
+        QueueStats counters;
         if (m_fallback) {
-            const typename ConcurrentQueue<T>::QueueCounters fallbackCounters = m_fallback->GetStats();
+            const typename ConcurrentQueue<T>::QueueStats fallbackCounters = m_fallback->GetStats();
             counters.size          = fallbackCounters.size;
             counters.capacity      = fallbackCounters.capacity;
             counters.highWaterMark = fallbackCounters.highWaterMark;
             counters.pushed        = fallbackCounters.pushed;
             counters.popped        = fallbackCounters.popped;
-            counters.discardedTotal = fallbackCounters.discardedTotal;
+            counters.evictedTotal  = fallbackCounters.evictedTotal;
+            counters.closedPushRejectedTotal = fallbackCounters.closedPushRejectedTotal;
+            counters.clearedTotal  = fallbackCounters.clearedTotal;
             return counters;
         }
         counters.size          = getSize();
@@ -729,7 +757,9 @@ public:
         counters.pushed = m_pushedBase + m_tail.load(std::memory_order_relaxed);
         const std::uint64_t deliveredHead = m_poppedBase + head;
         counters.popped = deliveredHead >= evicted ? deliveredHead - evicted : 0;
-        counters.discardedTotal = m_discardedTotal.load(std::memory_order_relaxed);
+        counters.evictedTotal = m_evictedBase + evicted;
+        counters.closedPushRejectedTotal = m_closedPushRejectedTotal.load(std::memory_order_relaxed);
+        counters.clearedTotal = m_clearedTotal.load(std::memory_order_relaxed);
         return counters;
     }
 
@@ -909,7 +939,7 @@ private:
     }
 
     /**
-     * @brief Destroys the buffered items and counts them as discarded.
+     * @brief Destroys the buffered items and counts them as cleared.
      *
      * Caller must hold m_waitMutex. The items are destroyed *before* the indices
      * are rewound: ~SpscQueue() only walks [head, tail), so zeroing them first
@@ -919,7 +949,7 @@ private:
      *
      * The indices are then folded into the published baselines so pushed/popped
      * never go backwards, and the count of what was destroyed goes into
-     * discardedTotal instead of either of them.
+     * clearedTotal instead of either of them.
      */
     void DiscardBufferedLocked() {
         const std::size_t head = m_head.load(std::memory_order_relaxed);
@@ -936,7 +966,11 @@ private:
                                           : 0;
         m_pushedBase += tail;
         m_poppedBase += delivered;
-        m_discardedTotal.fetch_add(static_cast<std::uint64_t>(tail - head), std::memory_order_relaxed);
+        // Evictions already happened and were published through evictedTotal; the
+        // rewind must not lose them, so they move into the base. Only what is
+        // still buffered here is a clear.
+        m_evictedBase += evicted;
+        m_clearedTotal.fetch_add(static_cast<std::uint64_t>(tail - head), std::memory_order_relaxed);
         m_evictedTotal.store(0, std::memory_order_relaxed);
         m_head.store(0, std::memory_order_release);
         m_tail.store(0, std::memory_order_release);
@@ -1062,7 +1096,6 @@ private:
                 continue;
             }
             ElementAt(index)->~T();
-            m_discardedTotal.fetch_add(1, std::memory_order_relaxed);
             m_evictedTotal.fetch_add(1, std::memory_order_relaxed);
             if (evicted != nullptr) {
                 *evicted = true;
@@ -1265,14 +1298,22 @@ private:
     // contract for both calls); read by GetStats().
     std::size_t m_pushedBase = 0;
     std::size_t m_poppedBase = 0;
-    // Items clear()/restart() destroyed, plus overwrite-oldest evictions. Kept
-    // apart from the pushed/popped indices so
-    // pushed == popped + size + discarded stays exact.
-    std::atomic<std::uint64_t> m_discardedTotal{0};
-    // Subset of m_discardedTotal produced by overwrite-oldest evictions; the
-    // published popped total subtracts it because an eviction moves head without
-    // a delivery. Stays 0 on every non-overwrite edge.
+    /// Counts one push refused because the queue is (or just became) shut down.
+    /// Called only from refusal paths, never from the hot loop.
+    void NoteClosedPushRejected() { m_closedPushRejectedTotal.fetch_add(1, std::memory_order_relaxed); }
+
+    // Items clear()/restart() destroyed. Kept apart from the pushed/popped
+    // indices so pushed == popped + size + evicted + cleared stays exact.
+    std::atomic<std::uint64_t> m_clearedTotal{0};
+    // Pushes refused because the queue was shut down; the lifecycle layer decides
+    // whether that is a discard.
+    std::atomic<std::uint64_t> m_closedPushRejectedTotal{0};
+    // Overwrite-oldest evictions; the published popped total subtracts the live
+    // part because an eviction moves head without a delivery. Stays 0 on every
+    // non-overwrite edge. clear() folds it into m_evictedBase so the published
+    // *Total stays monotonic.
     std::atomic<std::uint64_t> m_evictedTotal{0};
+    std::uint64_t m_evictedBase = 0;
 
     friend struct SpscQueueLayoutProbe;
 };

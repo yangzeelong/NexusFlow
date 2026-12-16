@@ -315,9 +315,10 @@ TEST(PipelineEdgeModeTest, LatestParametersKeepOnlyTheNewestValue) {
     const PipelineSnapshot after = pipeline->GetSnapshot();
     ASSERT_EQ(after.edges.size(), 1u);
     EXPECT_EQ(after.edges[0].size, 0u);
-    EXPECT_GT(after.edges[0].discardedTotal, 0u) << "evictions must be charged to the edge";
-    EXPECT_EQ(after.edges[0].pushedTotal, after.edges[0].poppedTotal + after.edges[0].discardedTotal)
-        << "pushed == popped + discarded + size must hold on a stopped pipeline";
+    EXPECT_GT(after.edges[0].droppedTotal, 0u) << "evictions must be charged to the edge";
+    EXPECT_EQ(after.edges[0].pushedTotal, after.edges[0].poppedTotal + after.edges[0].droppedTotal +
+                                              after.edges[0].discardedTotal)
+        << "pushed == popped + evicted + discarded must hold on a stopped pipeline";
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }

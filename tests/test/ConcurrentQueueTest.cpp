@@ -97,15 +97,15 @@ TEST(ConcurrentQueueTest, ShutdownRejectsPushAndWakesBlockedProducer) {
     const auto optionalItem = queue.tryPop();
     EXPECT_FALSE(optionalItem.hasValue());
     EXPECT_EQ(queue.getSize(), std::size_t(1));
-    EXPECT_EQ(queue.GetStats().discardedTotal, std::uint64_t(0));
+    EXPECT_EQ(queue.GetStats().clearedTotal, std::uint64_t(0));
 
     queue.clear();
     const auto counters = queue.GetStats();
     EXPECT_EQ(counters.size, std::size_t(0));
     EXPECT_EQ(counters.pushed, std::uint64_t(1));
     EXPECT_EQ(counters.popped, std::uint64_t(0));
-    EXPECT_EQ(counters.discardedTotal, std::uint64_t(1));
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.discardedTotal);
+    EXPECT_EQ(counters.clearedTotal, std::uint64_t(1));
+    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
 }
 
 TEST(ConcurrentQueueTest, TryPopOnEmptyReturnsEmptyOptional) {
@@ -124,7 +124,7 @@ TEST(ConcurrentQueueTest, PushForTimesOutWhenQueueStaysFull) {
 }
 
 // The locked fallback has to behave the same as SpscQueue: clear() destroys what
-// is buffered, charges it to discardedTotal, and keeps the shut-down state.
+// is buffered, charges it to clearedTotal, and keeps the shut-down state.
 TEST(ConcurrentQueueTest, ClearDiscardsAndKeepsTheIdentity) {
     ConcurrentQueue<int> queue(4);
     ASSERT_TRUE(queue.push(1));
@@ -139,8 +139,30 @@ TEST(ConcurrentQueueTest, ClearDiscardsAndKeepsTheIdentity) {
     EXPECT_EQ(counters.size, std::size_t(0));
     EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(3));
     EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(1));
-    EXPECT_EQ(counters.discardedTotal, static_cast<std::uint64_t>(2));
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.discardedTotal);
+    EXPECT_EQ(counters.clearedTotal, static_cast<std::uint64_t>(2));
+    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
+}
+
+// The queue counts only objective facts, each in its own field: a full queue is a
+// policy refusal the caller owns, while a shut-down queue is a rejected push the
+// queue owns. Neither may pollute the other's counter.
+TEST(ConcurrentQueueTest, ClosedPushIsCountedSeparatelyFromAFullRefusal) {
+    ConcurrentQueue<int> queue(1);
+    ASSERT_TRUE(queue.push(1));
+
+    EXPECT_FALSE(queue.tryPush(2)) << "a full bounded queue refuses without blocking";
+    auto stats = queue.GetStats();
+    EXPECT_EQ(stats.closedPushRejectedTotal, std::uint64_t(0))
+        << "a full refusal belongs to the policy layer, not to the queue";
+    EXPECT_EQ(stats.evictedTotal, std::uint64_t(0));
+
+    queue.shutdown();
+    EXPECT_FALSE(queue.tryPush(3));
+    EXPECT_FALSE(queue.push(4));
+    stats = queue.GetStats();
+    EXPECT_EQ(stats.closedPushRejectedTotal, std::uint64_t(2)) << "each closed refusal is counted once";
+    EXPECT_EQ(stats.evictedTotal, std::uint64_t(0));
+    EXPECT_EQ(stats.clearedTotal, std::uint64_t(0)) << "a refused push was never buffered";
 }
 
 TEST(ConcurrentQueueTest, ClearKeepsTheQueueClosed) {

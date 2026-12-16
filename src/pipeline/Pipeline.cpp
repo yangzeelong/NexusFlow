@@ -580,6 +580,15 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
         }
     }
 
+    // One kDropCurrent refusal counter per output edge, owned by the producing
+    // module's dispatcher; collected once so each edge can report its own total.
+    std::unordered_map<const MessageQueue*, std::uint64_t> edgeDropCurrent;
+    for (const auto& actor : m_pImpl->actorOrderedNodes) {
+        if (actor) {
+            actor->CollectEdgeDropCounts(edgeDropCurrent);
+        }
+    }
+
     metrics.edges.reserve(m_pImpl->queues.size());
     for (std::size_t i = 0; i < m_pImpl->queues.size(); ++i) {
         const auto stats = m_pImpl->queues[i]->GetStats();
@@ -601,7 +610,16 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
         edge.maxSize = stats.highWaterMark;
         edge.pushedTotal = stats.pushed;
         edge.poppedTotal = stats.popped;
-        edge.discardedTotal = stats.discardedTotal;
+        // Dropped is everything this edge lost while the pipeline was running: the
+        // policy refused it (kDropCurrent, counted by the dispatcher) or the queue
+        // evicted an older message to make room (kDropOldest). Neither ever
+        // reached a consumer.
+        const auto dropIt = edgeDropCurrent.find(m_pImpl->queues[i].get());
+        const std::uint64_t dropCurrent = dropIt == edgeDropCurrent.end() ? 0U : dropIt->second;
+        edge.droppedTotal = dropCurrent + stats.evictedTotal;
+        // Discarded is what shutdown destroyed: the queue's own backlog, plus a
+        // push the queue refused because it had already closed.
+        edge.discardedTotal = stats.closedPushRejectedTotal + stats.clearedTotal;
         metrics.edges.push_back(std::move(edge));
     }
 

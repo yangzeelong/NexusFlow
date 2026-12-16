@@ -308,7 +308,7 @@ const nexusflow::PipelineSnapshot snapshot = pipeline->GetSnapshot();
 
 for (const auto& edge : snapshot.edges) {
     // edge.from, edge.to, edge.capacity, edge.size, edge.maxSize,
-    // edge.pushedTotal, edge.poppedTotal, edge.discardedTotal
+    // edge.pushedTotal, edge.poppedTotal, edge.droppedTotal, edge.discardedTotal
 }
 for (const auto& module : snapshot.modules) {
     // module.name, module.processTotal, module.droppedTotal,
@@ -371,16 +371,24 @@ worker owns the loop, so the module does not coordinate pipeline shutdown.
 ### Stopping does not discard silently
 
 Discarding on Stop is accounted for on the edge, not on a module:
-`EdgeSnapshot::discardedTotal` counts what Stop destroyed (plus drop-oldest
-evictions), so
+`EdgeSnapshot::discardedTotal` counts the backlog Stop destroyed plus any push a
+closed queue refused. Run-time losses live on the same edge in
+`EdgeSnapshot::droppedTotal` (a `kDropCurrent` refusal or a `kDropOldest`
+eviction). Every pushed message is therefore popped, still queued, evicted or
+cleared:
 
 ```
-pushedTotal == poppedTotal + size + discardedTotal
+pushedTotal == poppedTotal + size + evicted + cleared
+droppedTotal  = dropCurrent + evicted
+discardedTotal = closedPushRejected + cleared
 ```
 
-holds for every edge at all times. Charging a Stop discard to a module would
-double-count it — the producer already counted the message as processed and pushed,
-while no consumer ever popped it.
+so `poppedTotal + size <= pushedTotal <= poppedTotal + size + droppedTotal +
+discardedTotal` holds for every edge at all times. It is a bound rather than a
+single equality because a refusal and a closed push rejection never entered
+`pushedTotal` at all. Charging these to a module would double-count them — the
+producer already counted the message as processed and pushed, while no consumer
+ever popped it.
 
 ### Return code and run result
 
