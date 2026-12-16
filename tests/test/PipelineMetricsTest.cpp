@@ -123,7 +123,7 @@ TEST(PipelineMetricsTest, BuilderSetsQueueCapacityAndCounters) {
 
     ASSERT_EQ(metrics.modules.size(), std::size_t(2));
     for (const ModuleSnapshot& module : metrics.modules) {
-        EXPECT_GT(module.processedTotal, std::uint64_t(0)) << module.name;
+        EXPECT_GT(module.processTotal, std::uint64_t(0)) << module.name;
     }
 }
 
@@ -258,7 +258,7 @@ TEST(PipelineMetricsTest, StopLeavesEveryEmittedMessageAccountedFor) {
     std::uint64_t sourceDropped = 0;
     for (const ModuleSnapshot& module : metrics.modules) {
         if (module.name.find("idle-sink") != std::string::npos) {
-            sinkProcessed = module.processedTotal;
+            sinkProcessed = module.processTotal;
         }
         if (module.name.find("stream-source") != std::string::npos) {
             sourceDropped = module.droppedTotal;
@@ -284,8 +284,8 @@ TEST(PipelineMetricsTest, StopLeavesEveryEmittedMessageAccountedFor) {
         }
     }
 
-    EXPECT_GE(metrics.edges[0].pushedTotal, metrics.modules[1].processedTotal);
-    EXPECT_GE(metrics.edges[0].poppedTotal, metrics.modules[1].processedTotal);
+    EXPECT_GE(metrics.edges[0].pushedTotal, metrics.modules[1].processTotal);
+    EXPECT_GE(metrics.edges[0].poppedTotal, metrics.modules[1].processTotal);
 }
 
 // Cross-layer reconciliation: each layer's counters must agree with the edge
@@ -317,17 +317,18 @@ TEST(PipelineMetricsTest, EdgeCountersReconcileWithBothEnds) {
     const ModuleSnapshot& sourceSnapshot = snapshot.modules[0];
     const ModuleSnapshot& sinkSnapshot = snapshot.modules[1];
 
-    // Producer side: each processed output either reached the edge or was
-    // refused as a drop during Stop().
-    EXPECT_EQ(sourceSnapshot.processedTotal, edge.pushedTotal + sourceSnapshot.droppedTotal)
+    // Producer side: processTotal counts calls, so a source that was asked for
+    // work and produced nothing adds calls without adding pushes. Every delivered
+    // or dropped output is one of those calls.
+    EXPECT_GE(sourceSnapshot.processTotal, edge.pushedTotal + sourceSnapshot.droppedTotal)
         << sourceSnapshot.name;
     // Both directions of the edge agree, including backlog cleared by Stop().
     EXPECT_EQ(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size) + edge.discardedTotal)
         << edge.Name();
-    // Consumer side: after Stop() returns every popped message was processed,
-    // failed, or dropped because Stop was observed between Pull and Process.
-    EXPECT_EQ(sinkSnapshot.processedTotal + sinkSnapshot.failedTotal + sinkSnapshot.droppedTotal,
-              edge.poppedTotal)
+    // Consumer side: after Stop() returns every popped message was processed or
+    // dropped because Stop was observed between Pull and Process. processTotal
+    // already contains the failed calls.
+    EXPECT_EQ(sinkSnapshot.processTotal + sinkSnapshot.droppedTotal, edge.poppedTotal)
         << sinkSnapshot.name;
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
@@ -354,20 +355,19 @@ TEST(PipelineMetricsTest, ProcessedDroppedAndFailedAccountForEveryMessage) {
     const PipelineSnapshot snapshot = pipeline->GetSnapshot();
     ASSERT_EQ(snapshot.modules.size(), std::size_t(2));
 
-    // The source is the producer: everything it emitted either reached the edge
-    // queue or was dropped by it, so its own total equals the edge's pushes.
+    // The source is the producer: it is asked for work even when it has nothing
+    // to emit, so its call count covers everything the edge accepted or dropped.
     ASSERT_EQ(snapshot.edges.size(), std::size_t(1));
     const ModuleSnapshot& sourceSnapshot = snapshot.modules[0];
     EXPECT_EQ(sourceSnapshot.failedTotal, std::uint64_t(0)) << sourceSnapshot.name;
     EXPECT_LE(sourceSnapshot.joinExpiredTotal, sourceSnapshot.droppedTotal) << sourceSnapshot.name;
-    EXPECT_EQ(sourceSnapshot.processedTotal, snapshot.edges[0].pushedTotal + sourceSnapshot.droppedTotal)
+    EXPECT_GE(sourceSnapshot.processTotal, snapshot.edges[0].pushedTotal + sourceSnapshot.droppedTotal)
         << sourceSnapshot.name;
 
-    // The sink is the consumer: everything it popped was processed, failed, or
-    // dropped after Stop was observed between Pull and Process.
+    // The sink is the consumer: every popped message became one Process call or
+    // was dropped after Stop was observed between Pull and Process.
     const ModuleSnapshot& sinkSnapshot = snapshot.modules[1];
-    EXPECT_EQ(sinkSnapshot.processedTotal + sinkSnapshot.failedTotal + sinkSnapshot.droppedTotal,
-              snapshot.edges[0].poppedTotal)
+    EXPECT_EQ(sinkSnapshot.processTotal + sinkSnapshot.droppedTotal, snapshot.edges[0].poppedTotal)
         << sinkSnapshot.name;
     EXPECT_EQ(snapshot.edges[0].pushedTotal,
               snapshot.edges[0].poppedTotal + static_cast<std::uint64_t>(snapshot.edges[0].size) +
@@ -395,7 +395,9 @@ TEST(PipelineMetricsTest, ThrowingProcessIsCountedAsFailed) {
     const PipelineSnapshot snapshot = pipeline->GetSnapshot();
     ASSERT_EQ(snapshot.modules.size(), std::size_t(2));
     EXPECT_GT(snapshot.modules[1].failedTotal, std::uint64_t(0)) << snapshot.modules[1].name;
-    EXPECT_EQ(snapshot.modules[1].processedTotal, std::uint64_t(0)) << snapshot.modules[1].name;
+    // Every call threw, so the total and the failure count are the same and no
+    // successful call is left over.
+    EXPECT_EQ(snapshot.modules[1].processTotal, snapshot.modules[1].failedTotal) << snapshot.modules[1].name;
     EXPECT_EQ(snapshot.code, ErrorCode::FAILURE);
     EXPECT_NE(snapshot.msg.find("throw-sink"), std::string::npos) << snapshot.msg;
 
@@ -424,7 +426,7 @@ TEST(PipelineMetricsTest, SnapshotNamesEdgesAndRendersALine) {
 
     const std::string line = snapshot.ToString();
     EXPECT_NE(line.find("named-source->named-sink"), std::string::npos) << line;
-    EXPECT_NE(line.find("named-sink processed="), std::string::npos) << line;
+    EXPECT_NE(line.find("named-sink process="), std::string::npos) << line;
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -498,9 +500,9 @@ TEST(PipelineMetricsTest, SnapshotCountersNeverRegressWhileThePipelineRuns) {
             std::uint64_t sinkProcessed = 0;
             for (const ModuleSnapshot& module : snapshot.modules) {
                 if (module.name.find("live-source") != std::string::npos) {
-                    sourceProcessed = module.processedTotal;
+                    sourceProcessed = module.processTotal;
                 } else if (module.name.find("live-sink") != std::string::npos) {
-                    sinkProcessed = module.processedTotal;
+                    sinkProcessed = module.processTotal;
                 }
             }
             const std::uint64_t pushed = snapshot.edges.empty() ? 0 : snapshot.edges.front().pushedTotal;
@@ -531,7 +533,7 @@ TEST(PipelineMetricsTest, SnapshotCountersNeverRegressWhileThePipelineRuns) {
     std::uint64_t sourceDropped = 0;
     for (const ModuleSnapshot& module : finalSnapshot.modules) {
         if (module.name.find("live-sink") != std::string::npos) {
-            sinkProcessed = module.processedTotal;
+            sinkProcessed = module.processTotal;
         } else if (module.name.find("live-source") != std::string::npos) {
             sourceDropped = module.droppedTotal;
         }

@@ -311,7 +311,7 @@ for (const auto& edge : snapshot.edges) {
     // edge.pushedTotal, edge.poppedTotal, edge.discardedTotal
 }
 for (const auto& module : snapshot.modules) {
-    // module.name, module.processedTotal, module.droppedTotal,
+    // module.name, module.processTotal, module.droppedTotal,
     // module.joinExpiredTotal, module.failedTotal
 }
 std::cout << snapshot.ToString() << std::endl;   // one line, greppable

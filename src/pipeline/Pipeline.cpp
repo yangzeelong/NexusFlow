@@ -34,10 +34,14 @@ namespace {
 ModuleSnapshot TakeModuleSnapshot(const ModuleRuntime& actor) {
     ModuleSnapshot module;
     module.name = actor.GetModuleName();
-    module.processedTotal = actor.ProcessedCount();
+    // failedTotal is read before processTotal on purpose: the loop increments
+    // processTotal first and failedTotal second (a throwing call is still one
+    // call), so sampling the failure count first keeps the pair from inverting in
+    // practice. It is a mitigation, not a guarantee — see ModuleSnapshot.
+    module.failedTotal = actor.FailedCount();
+    module.processTotal = actor.ProcessTotalCount();
     module.droppedTotal = actor.DroppedCount();
     module.joinExpiredTotal = actor.JoinExpiredCount();
-    module.failedTotal = actor.FailedCount();
     module.exitLoopMs = actor.LastExitLoopMs();
     return module;
 }

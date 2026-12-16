@@ -315,7 +315,7 @@ TEST(ModuleHooksTest, OnDroppedStaysOffWhenTheModuleDoesNotAskForIt) {
     const ModuleSnapshot* sourceSnap = FindModule(after, "silent-drop-source");
     ASSERT_NE(sourceSnap, nullptr);
     ASSERT_EQ(after.edges.size(), std::size_t(1));
-    EXPECT_GT(sourceSnap->processedTotal, after.edges[0].pushedTotal)
+    EXPECT_GT(sourceSnap->droppedTotal, std::uint64_t(0))
         << "the test needs actual kDropCurrent refusals to be meaningful";
     EXPECT_EQ(source->droppedCalls.load(), 0);
     EXPECT_EQ(source->droppedCount.load(), std::uint64_t(0));
@@ -368,8 +368,9 @@ TEST(ModuleHooksTest, OnDroppedReportsEvictedMessagesAndAgreesWithTheEdgeCount) 
     ASSERT_TRUE(WaitFor(
         [&] {
             const PipelineSnapshot snapshot = pipeline->GetSnapshot();
-            const ModuleSnapshot* sourceSnap = FindModule(snapshot, "evict-source");
-            return sourceSnap != nullptr && sourceSnap->processedTotal >= 200 && !snapshot.edges.empty() &&
+            // Wait on the edge, not on processTotal: a source is called even when
+            // it produces nothing, so a call count says nothing about throughput.
+            return !snapshot.edges.empty() && snapshot.edges[0].pushedTotal >= 200 &&
                    snapshot.edges[0].size == 0;
         },
         std::chrono::milliseconds(3000)));

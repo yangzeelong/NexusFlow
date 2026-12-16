@@ -25,6 +25,10 @@
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineContext.hpp>
 
+// --micro-idle-source measures one internal step, which is the only place the
+// per-call accounting change is observable without an idle backoff on top.
+#include "module/ModuleRuntime.hpp"
+
 #include <bbcore/cli/CommandParser.hpp>
 
 #if defined(_WIN32)
@@ -75,6 +79,12 @@ struct Options {
     /// observer (two clock reads + one histogram sample) and exits, which is how
     /// the cost gets a number instead of hiding under run-to-run noise.
     int microObserver = 0;
+    /// `--micro-idle-source N` runs N iterations of one Source turn that produces
+    /// nothing and exits: that turn is exactly where the Process counter changed
+    /// from "skipped when nothing came out" to "counted every call", so this mode
+    /// turns the difference into ns per turn instead of letting it hide under the
+    /// 1 ms idle backoff of a real run.
+    int microIdleSource = 0;
     bool syncInputs = false;
     bool freshPayload = false;
     PayloadKind payload = PayloadKind::None;
@@ -214,6 +224,9 @@ Options ParseOptions(int argc, char* argv[]) {
         .help("flag a configuration whose reps spread wider than this percent");
     parser.addArgument<std::string>("--observe").defaultValue("full").help("full | none");
     parser.addArgument<int>("--micro-observer").defaultValue(0).help("run N observer iterations and exit");
+    parser.addArgument<int>("--micro-idle-source")
+        .defaultValue(0)
+        .help("run N empty Source turns through ModuleRuntime::RunStep() and exit");
     parser.addFlag("--timings").help("enable per-hop module timings");
     parser.addFlag("--sync-inputs").help("diamond: join every branch of one message id");
     parser.addFlag("--payload-fresh").help("allocate a new frame per message");
@@ -310,6 +323,7 @@ Options ParseOptions(int argc, char* argv[]) {
         std::exit(1);
     }
     options.microObserver = values.get<int>("micro-observer");
+    options.microIdleSource = values.get<int>("micro-idle-source");
     options.workload.delayUs = values.get<int>("delay-us");
     options.workload.computeIterations = values.get<int>("compute-iters");
     const int memoryBytes = values.get<int>("memory-bytes");
@@ -547,11 +561,16 @@ Coverage CoverageOf(const nexusflow::PipelineSnapshot& midRun, const nexusflow::
         }
     }
     for (const auto& module : final.modules) {
-        coverage.processed += module.processedTotal;
+        // processTotal counts Process() calls, so it cannot stand in for a message
+        // count any more: a source adds one call per idle turn. Message coverage
+        // comes from the edges below instead.
         coverage.dropped += module.droppedTotal;
         coverage.failed += module.failedTotal;
         coverage.joinExpired += module.joinExpiredTotal;
     }
+    // Messages that crossed an edge. The raw baselines report the same thing, so
+    // this column stays comparable across implementations.
+    coverage.processed = coverage.popped;
     coverage.stopMs = final.stopPipelineMs;
 
     const std::uint64_t messagesPerFrame =
@@ -968,6 +987,36 @@ int main(int argc, char* argv[]) {
             static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count());
         std::cout << "observer micro: " << (elapsedNs / static_cast<double>(iterations))
                   << " ns per message (2 clock reads + 1 histogram sample), " << iterations << " iterations\n";
+        std::cout << "  keep-alive: " << keepAlive << '\n';
+        return 0;
+    }
+
+    // --micro-idle-source: one Source turn that produces nothing. Counting every
+    // Process call added exactly one relaxed fetch_add to that turn, so the turn
+    // itself is what to measure; a real idle source sleeps 1 ms between turns and
+    // would bury the difference in the backoff.
+    if (options.microIdleSource > 0) {
+        class IdleSource : public Module {
+        public:
+            IdleSource() : Module("micro-idle-source") {}
+        protected:
+            void Process(Message& inputMessage) override { (void)inputMessage; }
+        };
+
+        Config config;
+        auto module = std::make_shared<IdleSource>();
+        auto runtime = std::make_shared<ModuleRuntime>(module, config);
+        runtime->PrepareForStart();
+        volatile std::uint64_t keepAlive = 0;
+        const int iterations = options.microIdleSource;
+        const Clock::time_point started = Clock::now();
+        for (int i = 0; i < iterations; ++i) {
+            keepAlive += runtime->RunStep() ? 1u : 0u;
+        }
+        const double elapsedNs =
+            static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count());
+        std::cout << "idle source micro: " << (elapsedNs / static_cast<double>(iterations))
+                  << " ns per empty turn (ModuleRuntime::RunStep), " << iterations << " iterations\n";
         std::cout << "  keep-alive: " << keepAlive << '\n';
         return 0;
     }

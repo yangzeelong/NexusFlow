@@ -57,12 +57,24 @@ struct EdgeSnapshot {
 /**
  * @brief Counters of one module.
  *
- * processedTotal and droppedTotal count messages; failedTotal counts invocations
- * that threw (per call, not per message), so the three are NOT a per-message
- * conservation identity -- a throwing batch of N adds 1 to failedTotal, and may
- * have delivered some messages before throwing. droppedTotal covers messages the
- * module could not hand downstream (a full or closed queue) plus joined groups
- * that expired; joinExpiredTotal is the part of that which expired.
+ * processTotal counts Process() calls: every invocation, successful or not, and
+ * a source turn that produced nothing is still one call. failedTotal is the part
+ * of that which threw, so successful calls are derived from the two. droppedTotal
+ * counts messages the module could not hand downstream (a full or closed queue)
+ * plus joined groups that expired; joinExpiredTotal is the part of that which
+ * expired.
+ *
+ * The two Process counters are read independently, so a snapshot taken while the
+ * pipeline runs is not a consistent pair: the loop increments processTotal and
+ * then failedTotal, and a reader that samples in between can observe the newer
+ * failedTotal next to the older processTotal. This is the same approximation every
+ * cross-counter snapshot of this framework has (AGENTS.md §5): each counter is
+ * monotonic on its own, and only a quiesced pipeline makes the combination exact.
+ * Quiesced means Stop() returned ErrorCode::SUCCESS *and* every worker loop has
+ * exited: Pipeline::StopInternal() returns early when a worker fails to stop and
+ * leaves the pipeline running, so returning from Stop() alone is not enough. Use
+ * SucceededTotal() instead of subtracting by hand: it clamps, so a live sample can
+ * never underflow.
  *
  * The `exitLoopMs` field answers "where did the stop go": it is the timing of
  * the most recent Stop(), which is the part of a pipeline's lifetime that a
@@ -71,8 +83,9 @@ struct EdgeSnapshot {
  */
 struct ModuleSnapshot {
     std::string name;
-    /// Messages the module finished processing.
-    std::uint64_t processedTotal = 0;
+    /// Process() calls: successful and failed invocations alike, including a
+    /// source turn that produced no output.
+    std::uint64_t processTotal = 0;
     /// Messages lost downstream: push refused, or a joined group expired, or
     /// private join cache discarded on Stop.
     std::uint64_t droppedTotal = 0;
@@ -80,8 +93,17 @@ struct ModuleSnapshot {
     /// after the join timeout. Stop cleanup of cached partial groups is not
     /// counted here.
     std::uint64_t joinExpiredTotal = 0;
-    /// Invocations that threw. Counted per invocation, not per message.
+    /// Subset of processTotal: calls that threw.
     std::uint64_t failedTotal = 0;
+
+    /// Successful Process() calls.
+    /// @details Exact on a quiesced snapshot — Stop() returned Success and every
+    /// worker has exited (see the struct comment). A live snapshot reads the two
+    /// counters at different instants, so this clamps at zero rather than
+    /// underflowing an unsigned subtraction.
+    std::uint64_t SucceededTotal() const {
+        return processTotal >= failedTotal ? processTotal - failedTotal : 0;
+    }
     /// How long the most recent stop waited for this module's worker to leave
     /// its loop once it had been asked to. Large for a stage stuck inside
     /// Process().

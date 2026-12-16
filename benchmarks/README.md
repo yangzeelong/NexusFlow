@@ -63,6 +63,8 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 `--observe none` 关掉 harness 自己的观测（source 的时钟读、sink 的时钟读 + 直方图采样），用来量观测开销；`--micro-observer N` 单独跑 N 次"两次时钟读 + 一次直方图采样"并退出，直接给 ns/消息。
 
+`--micro-idle-source N` 单独跑 N 次「源模块本轮没有产出」的 `ModuleRuntime::RunStep()` 并退出，直接给 **ns/空转轮次**。真实 idle source 每轮之间有 1 ms 退避，会把计数开销埋掉，所以「每次 Process 调用都记账」这类改动用这个模式量增量。
+
 `--topology inject` 把线性链的 source 换成 passive source（`IsPassiveSource()`），主线程用 `Pipeline::Push`（`--push-mode block`）或 `TryPush`（`--push-mode try`）从外部喂帧——就是解码器/网络收包的形状。`attempts` 是送入尝试次数，`refused` 是 `TryPush` 遇到边队列满的次数；Stop 前 harness 会校验 pushed/popped 与 sink 计数（见 `cov,` 行）。inject 必须配 `--baseline framework`。
 
 `--pool-size N` 走 v1.1 的线程池模型（`PipelineContext::WithThreadPoolSize`）：非融合模块固定绑定到 N 个共享线程，融合模块仍独占线程。池模式用精确配额背压（`OutputRoom()`），不丢帧，`cov` 应为 `ok`；代价是浅队列深链上吞吐下降，实测见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §14。

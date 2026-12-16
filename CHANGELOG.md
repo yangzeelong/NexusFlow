@@ -48,6 +48,11 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - 新增 `PipelineSnapshot::code` / `msg` 表达本轮执行结果（`Start()` 重置，首个失败的
   Module 调用记录模块名与原因）；`Stop()` 返回值只表示停止操作本身是否完成，Stop 丢弃
   backlog 不判定执行失败。
+- 新增 `ModuleSnapshot::SucceededTotal()`：成功 `Process` 调用数（`processTotal - failedTotal`，
+  活快照下钳到 0）。`processTotal` 与 `failedTotal` 仍是两个独立计数器，写入顺序是
+  `processTotal` 先、`failedTotal` 后，快照已改为先读 `failedTotal`；精确的成功数只在管线
+  静默时成立——`Stop()` 返回 `SUCCESS` **且**所有 worker 已退出（`StopInternal()` 在某个模块
+  停止失败时会提前返回并保持运行，仅「从 `Stop()` 返回」不构成静默）。
 - 新增公开扩展点 `nexusflow::CloneAble<T>`：copy-constructible 类型默认以拷贝构造实现
   `Clone`，不可复制类型默认不支持；特殊资源类型通过显式特化提供
   `static T Clone(const T&)`。
@@ -112,6 +117,11 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - 模块级 profiling 标签改为模块名在前的大写形式：`Worker.Process.<module>` →
   `<MODULE>_PROCESS`、`Worker.Wait.<module>` → `<MODULE>_WAIT`。模块名按 ASCII 标识符规则
   规范化，`Pipeline::Init()` 预检启用 `profileTimers` 的模块标签冲突。
+- Process 统计改为按调用次数：`ModuleSnapshot::processTotal`（原 `processedTotal`）统计全部
+  `Process` 调用，成功与失败都计入，Source 空输出与 Join 调用同样算一次；`failedTotal` 是
+  它的子集，成功数由两者相减得出。删除内部手工记账入口 `RecordFailed()`：失败只由真实
+  `Process` 执行路径计数，不再提供脱离调用的失败上报。`benchmarks` 的 `cov,` 行不再用模块
+  调用数推断消息覆盖率，改用边计数。
 
 ### Fixed
 
@@ -133,6 +143,11 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - 快照执行结果：`reason/drainComplete/executionSucceeded/errorModule/errorCode` →
   `PipelineSnapshot::code` / `msg`；`drainInputsMs` 已删除，保留 `stopPipelineMs` /
   `ModuleSnapshot::exitLoopMs`。
+- `ModuleSnapshot::processedTotal` → `processTotal`，语义从「处理完成的消息数」改为
+  「`Process` 调用次数」：成功、失败、Source 空转都算一次，成功数 = `processTotal - failedTotal`。
+  原先把 `processedTotal` 当消息量用的调用方，要么改用 `processTotal - failedTotal` 表示成功
+  调用数，要么改用边计数（`pushedTotal` / `poppedTotal`）表示消息量；`benchmarks` 的 `cov,`
+  行已按此把 processed 列改为边 `poppedTotal`。
 - 模块级 profiling 标签迁移：`Worker.Process.<Module>` → `<MODULE>_PROCESS`、
   `Worker.Wait.<Module>` → `<MODULE>_WAIT`。模块名规范化规则固定为：仅保留 ASCII 字母、
   数字与下划线，小写转大写，其余字符逐一替换为 `_`（按 UTF-8 码点计，一个非 ASCII 字符

@@ -197,11 +197,10 @@ TEST(PipelineStopTest, DiscardedMessagesAreChargedToTheEdgeNotToAModule) {
         << "source completed its burst; an edge discard must not be charged to it";
     EXPECT_LE(sinkSnapshot->droppedTotal, static_cast<std::uint64_t>(1))
         << "only a message pulled right before Stop() may be dropped by the sink";
-    EXPECT_EQ(sinkSnapshot->processedTotal + sinkSnapshot->failedTotal + sinkSnapshot->droppedTotal,
-              after.edges[0].poppedTotal)
+    EXPECT_EQ(sinkSnapshot->processTotal + sinkSnapshot->droppedTotal, after.edges[0].poppedTotal)
         << "the sink accounts for every popped message; edge discards are not module drops";
     // The source emitted everything; the backlog was the edge's, not the source's.
-    EXPECT_GE(sourceSnapshot->processedTotal, static_cast<std::uint64_t>(kEmitCount));
+    EXPECT_GE(sourceSnapshot->processTotal, static_cast<std::uint64_t>(kEmitCount));
     EXPECT_EQ(source->emitted.load(std::memory_order_relaxed), kEmitCount);
     ExpectEdgeIdentity(after.edges[0]);
 }
@@ -252,20 +251,18 @@ TEST(PipelineStopTest, StopDiscardsThroughAnIntermediateStage) {
     // Process(). Both are in the relay's droppedTotal (AGENTS.md section 5).
     const std::uint64_t relayForwarded =
         static_cast<std::uint64_t>(relay->forwarded.load(std::memory_order_relaxed));
-    EXPECT_EQ(relayForwarded, relaySnapshot->processedTotal);
-    EXPECT_LE(relaySnapshot->processedTotal + relaySnapshot->failedTotal, after.edges[0].poppedTotal)
-        << "the relay cannot process more messages than it popped";
-    EXPECT_GE(relaySnapshot->processedTotal + relaySnapshot->failedTotal + relaySnapshot->droppedTotal,
-              after.edges[0].poppedTotal)
+    EXPECT_EQ(relayForwarded, relaySnapshot->processTotal - relaySnapshot->failedTotal);
+    EXPECT_LE(relaySnapshot->processTotal, after.edges[0].poppedTotal)
+        << "the relay cannot invoke Process() more times than it popped";
+    EXPECT_GE(relaySnapshot->processTotal + relaySnapshot->droppedTotal, after.edges[0].poppedTotal)
         << "the relay's droppedTotal covers input and output drops, so it must cover every popped message";
     EXPECT_LE(after.edges[1].pushedTotal, relayForwarded);
     EXPECT_LE(relayForwarded - after.edges[1].pushedTotal, relaySnapshot->droppedTotal)
         << "every forwarded message either landed on edge 1 or was counted as a drop";
     const std::uint64_t sinkReceived =
         static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed));
-    EXPECT_EQ(sinkReceived, sinkSnapshot->processedTotal);
-    EXPECT_EQ(sinkSnapshot->processedTotal + sinkSnapshot->failedTotal + sinkSnapshot->droppedTotal,
-              after.edges[1].poppedTotal)
+    EXPECT_EQ(sinkReceived, sinkSnapshot->processTotal - sinkSnapshot->failedTotal);
+    EXPECT_EQ(sinkSnapshot->processTotal + sinkSnapshot->droppedTotal, after.edges[1].poppedTotal)
         << "the sink accounts for every popped message, including one dropped right before Stop()";
 }
 
