@@ -4,12 +4,11 @@
 #include <nexusflow/common/Any.hpp>
 #include "nexusflow/Config.hpp"
 #include "nexusflow/Logging.hpp"
-#include "yaml-cpp/node/node.h"
 #include "yaml-cpp/yaml.h"
 
 #include <cctype>
 #include <memory>
-#include <regex>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -103,10 +102,8 @@ nexusflow::Any convertYamlNodeToAny(const YAML::Node& node) {
     }
 }
 
-std::unique_ptr<Graph> CreateGraphFromYaml(const std::string& configPath) {
+std::unique_ptr<Graph> CreateGraphFromYaml(const YAML::Node& root, const std::string& configPath) {
     try {
-        YAML::Node root = YAML::LoadFile(configPath);
-
         const YAML::Node& graph_yaml = root["graph"];
         if (!graph_yaml) {
             LOG_ERROR("YAML configuration must contain a 'graph' root node in '{}'", configPath);
@@ -205,35 +202,6 @@ std::unique_ptr<Graph> CreateGraphFromYaml(const std::string& configPath) {
             }
         }
 
-        // TODO:
-        // // 4. 验证图的拓扑结构 (这是关键步骤！)
-        // // 尽管 Graph 不再存储输入/输出节点，但我们必须验证它们是否存在且唯一
-        // std::vector<std::shared_ptr<Node>> sourceNodes;
-        // for (const auto& pair : tempNodeMap) {
-        //     if (inDegree.at(pair.first) == 0) {
-        //         sourceNodes.push_back(pair.second);
-        //     }
-        // }
-
-        // if (sourceNodes.size() != 1) {
-        //     LOG_ERROR("Graph must have exactly one source node (in-degree 0). Found {}.", sourceNodes.size());
-        //     return nullptr;
-        // }
-        // LOG_INFO("Graph validation passed: Found a single source node '{}'.", sourceNodes[0]->name);
-
-        // // 可选：同样可以验证汇节点（输出）
-        // // std::vector<std::shared_ptr<Node>> sinkNodes;
-        // // for (const auto& pair : tempNodeMap) {
-        // //     if (outDegree.at(pair.first) == 0) {
-        // //         sinkNodes.push_back(pair.second);
-        // //     }
-        // // }
-        // // if (sinkNodes.size() != 1) {
-        // //     LOG_ERROR("Graph must have exactly one sink node (out-degree 0). Found {}.", sinkNodes.size());
-        // //     return nullptr;
-        // // }
-        // // LOG_INFO("Graph validation passed: Found a single sink node '{}'.", sinkNodes[0]->name);
-
         // 5. 最终校验
         if (graph->hasCycle()) {
             LOG_ERROR("The constructed graph '{}' has a cycle.", graph->getName());
@@ -254,6 +222,18 @@ std::unique_ptr<Graph> CreateGraphFromYaml(const std::string& configPath) {
         // convertYamlNodeToAny() throws std::runtime_error for unsupported node
         // types, and value conversion can throw too. A bad config file must not
         // propagate an exception to the caller.
+        LOG_ERROR("Failed to build a graph from '{}': {}", configPath, e.what());
+        return nullptr;
+    }
+}
+
+std::unique_ptr<Graph> CreateGraphFromYaml(const std::string& configPath) {
+    try {
+        return CreateGraphFromYaml(YAML::LoadFile(configPath), configPath);
+    } catch (const YAML::Exception& e) {
+        LOG_ERROR("Failed to process YAML file '{}' due to a parsing error: {}", configPath, e.what());
+        return nullptr;
+    } catch (const std::exception& e) {
         LOG_ERROR("Failed to build a graph from '{}': {}", configPath, e.what());
         return nullptr;
     }

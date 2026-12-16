@@ -8,6 +8,7 @@
 namespace graphutils {
 
 nexusflow::Any convertYamlNodeToAny(const YAML::Node& node);
+std::unique_ptr<Graph> CreateGraphFromYaml(const YAML::Node& root, const std::string& configPath);
 std::unique_ptr<Graph> CreateGraphFromYaml(const std::string& configPath);
 
 }

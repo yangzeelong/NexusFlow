@@ -46,11 +46,11 @@ ModuleSnapshot TakeModuleSnapshot(const ModuleActor& actor) {
 // The strict lifecycle is certified only for a single-threaded, linear graph with
 // one output per stage. Refusing the other topologies up front keeps the
 // preflight a promise instead of a best effort.
-ErrorCode ValidateStrictTopology(const Graph& graph,
+ErrorCode ValidateStrictTopology(const std::vector<Edge>& edges,
                                  const std::vector<std::shared_ptr<ActorNode>>& actors) {
     std::unordered_map<std::string, std::size_t> inDegree;
     std::unordered_map<std::string, std::size_t> outDegree;
-    for (const auto& edge : graph.toEdgeListBFS()) {
+    for (const auto& edge : edges) {
         const auto src = edge.srcNodePtr.lock();
         const auto dst = edge.dstNodePtr.lock();
         if (!src || !dst) {
@@ -113,13 +113,26 @@ ErrorCode Pipeline::InitWithGraph(std::unique_ptr<Graph> graph) {
     if (code != ErrorCode::SUCCESS) {
         LOG_ERROR("Pipeline graph initialization failed, code={}", static_cast<int>(code));
         m_pImpl->graph.reset();
+        m_pImpl->edges.clear();
+        m_pImpl->topologicalOrder.clear();
     }
     return code;
 }
 
 // --- Public APIs ---
 std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath) {
-    auto graph = graphutils::CreateGraphFromYaml(configPath);
+    YAML::Node root;
+    try {
+        root = YAML::LoadFile(configPath);
+    } catch (const YAML::Exception& e) {
+        LOG_ERROR("Failed to process YAML file '{}' due to a parsing error: {}", configPath, e.what());
+        return nullptr;
+    } catch (const std::exception& e) {
+        LOG_ERROR("Failed to build a graph from '{}': {}", configPath, e.what());
+        return nullptr;
+    }
+
+    auto graph = graphutils::CreateGraphFromYaml(root, configPath);
     if (!graph) {
         LOG_ERROR("Failed to create a pipeline graph from '{}'.", configPath);
         return nullptr;
@@ -132,8 +145,7 @@ std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath
     QueueFullPolicy queuePolicy = QueueFullPolicy::kBlock;
     bool hasQueuePolicy = false;
     try {
-        const YAML::Node root = YAML::LoadFile(configPath);
-        const YAML::Node graphNode = root["graph"];
+        const YAML::Node& graphNode = root["graph"];
         if (graphNode && graphNode["messageQueueCapacity"]) {
             const int configured = graphNode["messageQueueCapacity"].as<int>();
             if (configured > 0) {
@@ -249,8 +261,7 @@ ErrorCode Pipeline::DeInit() {
     }
 
     LOG_DEBUG("De-initializing pipeline...");
-    std::vector<std::string> order;
-    m_pImpl->BuildTopologicalOrder(order); // sources first, sinks last
+    const std::vector<std::string>& order = m_pImpl->topologicalOrder; // sources first, sinks last
     bool failed = false;
     ErrorCode failureCode = ErrorCode::SUCCESS;
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
@@ -280,6 +291,8 @@ ErrorCode Pipeline::DeInit() {
     m_pImpl->queueNames.clear();
     m_pImpl->actorModuleMap.clear();
     m_pImpl->actorOrderedNodes.clear();
+    m_pImpl->edges.clear();
+    m_pImpl->topologicalOrder.clear();
     m_pImpl->graph.reset();
     m_pImpl->context.reset();
     m_pImpl->initialized = false;
@@ -329,7 +342,7 @@ ErrorCode Pipeline::Start() {
             LOG_ERROR("Strict lifecycle requires QueueFullPolicy::kBlock; a dropping policy is not certified.");
             return ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED;
         }
-        const ErrorCode topology = ValidateStrictTopology(*m_pImpl->graph, m_pImpl->actorOrderedNodes);
+        const ErrorCode topology = ValidateStrictTopology(m_pImpl->edges, m_pImpl->actorOrderedNodes);
         if (topology != ErrorCode::SUCCESS) {
             return topology;
         }
@@ -338,7 +351,7 @@ ErrorCode Pipeline::Start() {
     // Process(), and before resetting queues or timing of a previous run.
     const std::size_t poolThreads = m_pImpl->context ? m_pImpl->context->GetThreadPoolSize() : 0;
     for (const auto& actorNode : m_pImpl->actorOrderedNodes) {
-        const ErrorCode validation = actorNode->ValidateStart(poolThreads > 0);
+        const ErrorCode validation = actorNode->ValidateStart();
         if (validation != ErrorCode::SUCCESS) {
             return validation;
         }
@@ -402,9 +415,7 @@ ErrorCode Pipeline::Start() {
             }
         }
         m_pImpl->WaitForPushes();
-        std::vector<std::string> order;
-        m_pImpl->BuildTopologicalOrder(order);
-        for (const auto& name : order) {
+        for (const auto& name : m_pImpl->topologicalOrder) {
             auto actorIt = m_pImpl->actorModuleMap.find(name);
             if (actorIt == m_pImpl->actorModuleMap.end() || !actorIt->second) {
                 continue;
@@ -415,15 +426,6 @@ ErrorCode Pipeline::Start() {
             const ErrorCode stopCode = actorIt->second->Stop();
             if (stopCode != ErrorCode::SUCCESS) {
                 LOG_ERROR("Rollback stop failed for module '{}', code={}", name, static_cast<int>(stopCode));
-            }
-        }
-        for (auto& actorNode : m_pImpl->actorOrderedNodes) {
-            if (actorNode && actorNode->IsStarted()) {
-                const ErrorCode stopCode = actorNode->Stop();
-                if (stopCode != ErrorCode::SUCCESS) {
-                    LOG_ERROR("Rollback stop failed for module '{}', code={}", actorNode->GetModuleName(),
-                              static_cast<int>(stopCode));
-                }
             }
         }
         if (m_pImpl->threadPool) {
@@ -473,9 +475,7 @@ ErrorCode Pipeline::Impl::StopInternal() {
     // ModuleActor::Stop() management call order is deterministic Source -> Sink.
     // Worker physical exit order is not guaranteed because queue shutdown woke
     // them all; an already-exited worker makes its actor Stop wait immediate.
-    std::vector<std::string> order;
-    BuildTopologicalOrder(order);
-    for (const auto& name : order) {
+    for (const auto& name : topologicalOrder) {
         auto actorIt = actorModuleMap.find(name);
         if (actorIt == actorModuleMap.end() || !actorIt->second) {
             continue;
@@ -489,18 +489,6 @@ ErrorCode Pipeline::Impl::StopInternal() {
             LOG_ERROR("Stop failed for module '{}', code={}; pipeline remains running.", name,
                       static_cast<int>(code));
             return code;
-        }
-    }
-    // Defensive: any actor not covered by the order (should not happen) still
-    // gets stopped before the pool is torn down.
-    for (const auto& actor : actorOrderedNodes) {
-        if (actor && actor->IsStarted()) {
-            const ErrorCode code = actor->Stop();
-            if (code != ErrorCode::SUCCESS) {
-                LOG_ERROR("Stop failed for module '{}', code={}; pipeline remains running.", actor->GetModuleName(),
-                          static_cast<int>(code));
-                return code;
-            }
         }
     }
 

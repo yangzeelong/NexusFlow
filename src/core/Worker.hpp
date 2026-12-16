@@ -75,9 +75,6 @@ public:
         m_inputQueueMap[name] = std::move(queue);
         m_inputQueuesFlat.push_back(m_inputQueueMap[name]);
     }
-    // ViewPtr<MessageQueue> GetQueue(const std::string& name) { return m_inputQueueMap[name]; }
-    // void RemoveQueue(const std::string& name) { m_inputQueueMap.erase(name); }
-    // void ClearQueues() { m_inputQueueMap.clear(); }
 
     void WorkLoop();
 
@@ -97,10 +94,6 @@ public:
     /// True when the last StepOnce() stopped because an output edge was full.
     /// Written and read by the owning slot only, so no atomics are needed.
     bool BlockedOnOutputs() const { return m_outputsBlocked; }
-
-    /// True when every output edge still has room for one more message.
-    /// Pooled workers use it to apply backpressure without blocking.
-    bool OutputsHaveRoom() const;
 
     /// Free slots in the tightest bounded output edge.
     /// SIZE_MAX when every output edge is unbounded (or there is none).
@@ -126,16 +119,16 @@ public:
     bool ExternalProducer() const { return m_externalProducer; }
 
     /// Whether this worker is a source (has no input queue to pull from).
-    bool IsSource() const { return m_inputQueueMap.empty(); }
+    bool IsSource() const { return m_inputQueuesFlat.empty(); }
 
     /// True when every input edge is closed, so nothing can arrive again.
     /// A stage uses this to tell "temporarily empty" from "finished".
     bool AllInputsShutdown() const {
-        if (m_inputQueueMap.empty()) {
+        if (m_inputQueuesFlat.empty()) {
             return false;
         }
-        for (const auto& item : m_inputQueueMap) {
-            if (item.second && !item.second->isShutdown()) {
+        for (const auto& queue : m_inputQueuesFlat) {
+            if (queue && !queue->isShutdown()) {
                 return false;
             }
         }
@@ -160,7 +153,7 @@ public:
         if (m_stopFlag.load(std::memory_order_acquire)) {
             return true;
         }
-        if (m_inputQueueMap.empty()) {
+        if (m_inputQueuesFlat.empty()) {
             return AllOutputsShutdown();
         }
         return AllInputsShutdown();
@@ -439,11 +432,8 @@ private:
     // Profiling costs a name copy and a registry lock per measurement; the
     // work loop only pays it for modules that opt in.
     bool m_profileTimers = false;
-    // Timer labels are stable per module; building them once keeps the work loop free
-    // of a string concatenation on every iteration. The handles are interned from
-    // those labels once too, so a profiled iteration measures without name work.
-    std::string m_processTimerName;
-    std::string m_waitTimerName;
+    // Timer handles are interned once per module so a profiled iteration
+    // measures without name work.
     profiling::MetricsCollector::TimerHandle m_processTimer = 0;
     profiling::MetricsCollector::TimerHandle m_waitTimer = 0;
 };

@@ -141,16 +141,21 @@ TEST(PipelineStopTest, StopDestroysTheBacklogInsteadOfDeliveringIt) {
     ASSERT_EQ(after.edges.size(), std::size_t(1));
     const EdgeSnapshot& edge = after.edges[0];
 
+    const ModuleSnapshot* sinkSnapshot = FindModule(after, "stop-sink");
+    ASSERT_NE(sinkSnapshot, nullptr);
+    const std::uint64_t sinkReceived = static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed));
+    const std::uint64_t sinkDropped = sinkSnapshot->droppedTotal;
+
     // Stop() immediately stops the pipeline: the messages that were still in
-    // the edge are discarded, not delivered.
+    // the edge are discarded, not delivered. A message pulled right before the
+    // shutdown may be dropped before Process() and is charged to the sink's
+    // droppedTotal (AGENTS.md section 5), so account for it here.
     EXPECT_GT(edge.discardedTotal, static_cast<std::uint64_t>(0)) << "Stop() delivered the backlog instead of discarding it";
     EXPECT_EQ(edge.size, std::size_t(0)) << "Stop() left messages behind in the edge";
-    EXPECT_EQ(static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed)),
-              edge.poppedTotal)
-        << "every message the sink took has to be counted by it";
-    EXPECT_EQ(static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed)) + edge.discardedTotal,
-              edge.pushedTotal)
-        << "a message either reached the sink or was discarded; nothing may go missing";
+    EXPECT_EQ(sinkReceived + sinkDropped, edge.poppedTotal)
+        << "every popped message was processed by the sink or dropped on Stop";
+    EXPECT_EQ(sinkReceived + sinkDropped + edge.discardedTotal, edge.pushedTotal)
+        << "a message either reached the sink, was dropped after Pull, or was discarded by Stop()";
     ExpectEdgeIdentity(edge);
 }
 
@@ -176,22 +181,28 @@ TEST(PipelineStopTest, DiscardedMessagesAreChargedToTheEdgeNotToAModule) {
     ASSERT_EQ(after.edges.size(), std::size_t(1));
     ASSERT_EQ(after.modules.size(), std::size_t(2));
 
-    // A discard is a property of the edge: no module produced these messages and
-    // no module failed to process them, so charging them to droppedTotal would
-    // blame a module for a decision the pipeline made.
-    for (const ModuleSnapshot& module : after.modules) {
-        EXPECT_EQ(module.droppedTotal, static_cast<std::uint64_t>(0)) << module.name << ": Stop() charged a discard to a module";
-        EXPECT_EQ(module.failedTotal, static_cast<std::uint64_t>(0)) << module.name;
-    }
-
     const ModuleSnapshot* sourceSnapshot = FindModule(after, "charge-source");
     const ModuleSnapshot* sinkSnapshot = FindModule(after, "charge-sink");
     ASSERT_NE(sourceSnapshot, nullptr);
     ASSERT_NE(sinkSnapshot, nullptr);
+
+    // A discard is a property of the edge: no module produced these messages
+    // and no consumer popped them. Only a message pulled right before Stop()
+    // may be charged to the sink's droppedTotal (AGENTS.md section 5).
+    for (const ModuleSnapshot& module : after.modules) {
+        EXPECT_EQ(module.failedTotal, static_cast<std::uint64_t>(0)) << module.name;
+    }
+    EXPECT_GT(after.edges[0].discardedTotal, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(sourceSnapshot->droppedTotal, static_cast<std::uint64_t>(0))
+        << "source completed its burst; an edge discard must not be charged to it";
+    EXPECT_LE(sinkSnapshot->droppedTotal, static_cast<std::uint64_t>(1))
+        << "only a message pulled right before Stop() may be dropped by the sink";
+    EXPECT_EQ(sinkSnapshot->processedTotal + sinkSnapshot->failedTotal + sinkSnapshot->droppedTotal,
+              after.edges[0].poppedTotal)
+        << "the sink accounts for every popped message; edge discards are not module drops";
     // The source emitted everything; the backlog was the edge's, not the source's.
     EXPECT_GE(sourceSnapshot->processedTotal, static_cast<std::uint64_t>(kEmitCount));
     EXPECT_EQ(source->emitted.load(std::memory_order_relaxed), kEmitCount);
-    EXPECT_EQ(sinkSnapshot->processedTotal, after.edges[0].poppedTotal);
     ExpectEdgeIdentity(after.edges[0]);
 }
 
@@ -236,17 +247,26 @@ TEST(PipelineStopTest, StopDiscardsThroughAnIntermediateStage) {
     ASSERT_NE(sinkSnapshot, nullptr);
 
     // The relay was still working when Stop() closed the edge in front of it, so
-    // a message it had already forwarded can fail to reach the edge. That loss is
-    // the module's droppedTotal, which is exactly the split this checks: every
-    // message the relay forwarded either landed on edge 1 or was counted as a
-    // drop, and a discard is never one of the possibilities here.
-    EXPECT_EQ(static_cast<std::uint64_t>(relay->forwarded.load(std::memory_order_relaxed)),
-              relaySnapshot->processedTotal);
-    EXPECT_EQ(static_cast<std::uint64_t>(relay->forwarded.load(std::memory_order_relaxed)),
-              after.edges[1].pushedTotal + relaySnapshot->droppedTotal);
-    EXPECT_EQ(static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed)),
-              sinkSnapshot->processedTotal);
-    EXPECT_EQ(static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed)), after.edges[1].poppedTotal);
+    // a message it had already forwarded can fail to reach the edge, and a
+    // message pulled from edge 0 just before shutdown may be dropped before
+    // Process(). Both are in the relay's droppedTotal (AGENTS.md section 5).
+    const std::uint64_t relayForwarded =
+        static_cast<std::uint64_t>(relay->forwarded.load(std::memory_order_relaxed));
+    EXPECT_EQ(relayForwarded, relaySnapshot->processedTotal);
+    EXPECT_LE(relaySnapshot->processedTotal + relaySnapshot->failedTotal, after.edges[0].poppedTotal)
+        << "the relay cannot process more messages than it popped";
+    EXPECT_GE(relaySnapshot->processedTotal + relaySnapshot->failedTotal + relaySnapshot->droppedTotal,
+              after.edges[0].poppedTotal)
+        << "the relay's droppedTotal covers input and output drops, so it must cover every popped message";
+    EXPECT_LE(after.edges[1].pushedTotal, relayForwarded);
+    EXPECT_LE(relayForwarded - after.edges[1].pushedTotal, relaySnapshot->droppedTotal)
+        << "every forwarded message either landed on edge 1 or was counted as a drop";
+    const std::uint64_t sinkReceived =
+        static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed));
+    EXPECT_EQ(sinkReceived, sinkSnapshot->processedTotal);
+    EXPECT_EQ(sinkSnapshot->processedTotal + sinkSnapshot->failedTotal + sinkSnapshot->droppedTotal,
+              after.edges[1].poppedTotal)
+        << "the sink accounts for every popped message, including one dropped right before Stop()";
 }
 
 TEST(PipelineStopTest, StopThenStartRunsAgain) {
@@ -278,11 +298,15 @@ TEST(PipelineStopTest, StopThenStartRunsAgain) {
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 
     const PipelineSnapshot after = pipeline->GetSnapshot();
+    const ModuleSnapshot* sinkSnapshot = FindModule(after, "restart-sink");
+    ASSERT_NE(sinkSnapshot, nullptr);
     const std::uint64_t receivedTotal = static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed));
+    const std::uint64_t sinkDropped = sinkSnapshot->droppedTotal;
     EXPECT_GE(after.edges[0].discardedTotal, discardedAfterStop)
         << "a second Stop() must not lower the cumulative discardedTotal";
-    EXPECT_EQ(receivedTotal + after.edges[0].discardedTotal, static_cast<std::uint64_t>(2 * kEmitCount))
-        << "every pushed message was either processed by the sink or discarded by Stop()";
+    EXPECT_EQ(receivedTotal + sinkDropped + after.edges[0].discardedTotal,
+              static_cast<std::uint64_t>(2 * kEmitCount))
+        << "every pushed message was processed, dropped after Pull, or discarded by Stop()";
     EXPECT_EQ(after.edges[0].size, std::size_t(0));
     ExpectEdgeIdentity(after.edges[0]);
 

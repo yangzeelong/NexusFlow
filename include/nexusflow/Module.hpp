@@ -5,7 +5,6 @@
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/ModuleTypes.hpp>
-#include <nexusflow/TypeTraits.hpp>
 #include <nexusflow/common/Timer.hpp>
 
 #include <memory>
@@ -246,7 +245,7 @@ private:
         Message message;
     };
 
-    void DispatchOutput(PendingOutput& output, double elapsedMs);
+    void DispatchOutput(PendingOutput& output, double elapsedMs, bool captureTiming);
 
     /// Stages an unnamed output without building a temporary PendingOutput.
     /// The hot path (Broadcast) would otherwise construct and destroy a

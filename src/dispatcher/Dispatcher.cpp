@@ -1,20 +1,17 @@
 #include "Dispatcher.hpp"
-#include "nexusflow/Config.hpp"
 
-#include <iterator>
 #include <utility>
 
 namespace nexusflow { namespace dispatcher {
 
-Dispatcher::Dispatcher(const ViewPtr<Config>& configView)
-    : m_configView(configView), m_singleSubscriber(m_subscriberMap.end()) {}
+Dispatcher::Dispatcher() = default;
 
 Dispatcher::~Dispatcher() = default;
 
 void Dispatcher::Broadcast(const Message& message) {
-    // Single-subscriber fast path (linear topologies): skip the map iteration.
-    if (m_singleSubscriber != m_subscriberMap.end()) {
-        const auto& pair = *m_singleSubscriber;
+    // Single-subscriber fast path (linear topologies): skip the subscriber loop.
+    if (m_subscribers.size() == 1) {
+        const Subscriber& subscriber = m_subscribers.front();
         // No ShuttingDown() guard here: the broadcast path below does not have
         // one either, and a full edge is a policy drop (kQueueFull) even while
         // the pipeline drains. Adding the guard let a later failed tryPush on a
@@ -25,8 +22,8 @@ void Dispatcher::Broadcast(const Message& message) {
                 return;
             }
         }
-        if (!PushTo(pair.first, pair.second, message)) {
-            RecordDroppedPush(pair.first);
+        if (!PushTo(*subscriber.name, subscriber.queue, message)) {
+            RecordDroppedPush(*subscriber.name);
         }
         return;
     }
@@ -36,21 +33,20 @@ void Dispatcher::Broadcast(const Message& message) {
             return;
         }
     }
-    for (auto& pair : m_subscriberMap) {
-        auto& subscriber = pair.second;
+    for (const auto& subscriber : m_subscribers) {
         // Apply backpressure instead of silently dropping frames when a
         // downstream inference module is slower than the source. A false return
         // value means the queue was shut down while we were broadcasting.
-        if (!PushTo(pair.first, subscriber, message)) {
-            RecordDroppedPush(pair.first);
+        if (!PushTo(*subscriber.name, subscriber.queue, message)) {
+            RecordDroppedPush(*subscriber.name);
         }
     }
 }
 
 void Dispatcher::Broadcast(Message&& message) {
     // Single-subscriber fast path: the sole subscriber takes the moved message.
-    if (m_singleSubscriber != m_subscriberMap.end()) {
-        const auto& pair = *m_singleSubscriber;
+    if (m_subscribers.size() == 1) {
+        const Subscriber& subscriber = m_subscribers.front();
         // Same as the const overload: a full edge stays a kQueueFull policy drop
         // during the drain, matching the general broadcast path.
         if (m_policy == QueueFullPolicy::kDropCurrent) {
@@ -59,8 +55,8 @@ void Dispatcher::Broadcast(Message&& message) {
                 return;
             }
         }
-        if (!PushTo(pair.first, pair.second, std::move(message))) {
-            RecordDroppedPush(pair.first);
+        if (!PushTo(*subscriber.name, subscriber.queue, std::move(message))) {
+            RecordDroppedPush(*subscriber.name);
         }
         return;
     }
@@ -70,23 +66,19 @@ void Dispatcher::Broadcast(Message&& message) {
             return;
         }
     }
-    auto first = m_subscriberMap.begin();
-    if (first == m_subscriberMap.end()) {
+    if (m_subscribers.empty()) {
         return;
     }
-    // The subscriber that takes ownership of the moved message is picked by
-    // iterating from the *second* entry rather than by std::prev(end()):
-    // unordered_map's iterator is only a forward iterator, so std::prev on it is
-    // undefined behaviour. It happened to work under MSVC and produced a null
-    // iterator under libstdc++, which hung (or crashed) the first broadcast.
-    auto it = first;
-    for (++it; it != m_subscriberMap.end(); ++it) {
-        if (!PushTo(it->first, it->second, message)) {
-            RecordDroppedPush(it->first);
+    // The first subscriber receives the moved message; the rest receive copies.
+    for (std::size_t i = 1; i < m_subscribers.size(); ++i) {
+        const Subscriber& subscriber = m_subscribers[i];
+        if (!PushTo(*subscriber.name, subscriber.queue, message)) {
+            RecordDroppedPush(*subscriber.name);
         }
     }
-    if (!PushTo(first->first, first->second, std::move(message))) {
-        RecordDroppedPush(first->first);
+    const Subscriber& first = m_subscribers.front();
+    if (!PushTo(*first.name, first.queue, std::move(message))) {
+        RecordDroppedPush(*first.name);
     }
 }
 

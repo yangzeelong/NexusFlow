@@ -10,6 +10,8 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace nexusflow { namespace core {
 
@@ -209,14 +211,13 @@ void Worker::LoadConfig() {
     m_syncInputs = m_configPtr->GetValueOrDefault<bool>("syncInputs", m_syncInputs);
     m_profileTimers = m_configPtr->GetValueOrDefault<bool>("profileTimers", m_profileTimers);
 
-    // Timer labels are built once here instead of on every loop iteration.
-    m_processTimerName = "Worker.Process." + moduleName;
-    m_waitTimerName = "Worker.Wait." + moduleName;
     // Interning resolves each label to a handle once, so a profiled iteration
     // only touches the clock and the aggregate, never the name.
     if (m_profileTimers) {
-        m_processTimer = Profiler().Intern(m_processTimerName);
-        m_waitTimer = Profiler().Intern(m_waitTimerName);
+        const std::string processTimerName = "Worker.Process." + moduleName;
+        const std::string waitTimerName = "Worker.Wait." + moduleName;
+        m_processTimer = Profiler().Intern(processTimerName);
+        m_waitTimer = Profiler().Intern(waitTimerName);
     }
 }
 
@@ -395,21 +396,35 @@ void Worker::WorkLoop() {
 }
 
 void Worker::RunJoin() {
-    // Key: message id, value: map of source module name and message.
-    // Keyed by the full 64-bit message id (this used to be int and truncated it).
-    std::unordered_map<uint64_t, std::unordered_map<std::string, Message>> messageCache;
-    // First-seen time per message id, in steady-clock milliseconds. Keep this
-    // clock separate from any application wall-clock value carried in the payload.
-    std::unordered_map<uint64_t, uint64_t> cacheArrivalMs;
-    const std::size_t expectedInputCount = m_inputQueueMap.size(); // Expected number of inputs.
+    struct JoinInput {
+        std::string name;
+        ViewPtr<MessageQueue> queue;
+    };
+    struct JoinPart {
+        std::size_t input;
+        Message message;
+    };
+    struct JoinGroup {
+        uint64_t arrivalMs;
+        std::vector<JoinPart> parts;
+    };
+
+    std::vector<JoinInput> inputs;
+    inputs.reserve(m_inputQueueMap.size());
+    for (const auto& queuePair : m_inputQueueMap) {
+        inputs.push_back(JoinInput{queuePair.first, queuePair.second});
+    }
+    const std::size_t expectedInputCount = inputs.size(); // Expected number of inputs.
+
+    // Groups still waiting for inputs, indexed by the full 64-bit message id:
+    // lookup and erase stay O(1) under a partial-group backlog. Each group's
+    // parts grow with the inputs actually received instead of reserving a full
+    // input slot row per partial group; the payload map is built on completion.
+    std::unordered_map<uint64_t, JoinGroup> groups;
+    groups.reserve(std::max<std::size_t>(expectedInputCount, 8));
 
     // Partial joined messages are dropped after this many milliseconds.
     const uint64_t timeoutMs = static_cast<uint64_t>(m_joinTimeout.count());
-
-    // One message id is in flight per input at most, so the cache stays close to
-    // this size; reserving keeps the per-message inserts off the rehash path.
-    messageCache.reserve(std::max<std::size_t>(expectedInputCount, 8));
-    cacheArrivalMs.reserve(std::max<std::size_t>(expectedInputCount, 8));
 
     while (!StopObserved()) {
         uint64_t currentTimeMs = static_cast<uint64_t>(
@@ -419,24 +434,32 @@ void Worker::RunJoin() {
         std::uint64_t joinDroppedThisPass = 0;
 
         // collect message from all inputs
-        for (auto& queuePair : m_inputQueueMap) {
-            auto& queue = queuePair.second;
-
+        for (std::size_t inputIndex = 0; inputIndex < inputs.size(); ++inputIndex) {
             Message message;
-            if (queue->tryPop(message)) {
-                auto messageMeta = message.GetMetaData();
-                auto messageId = messageMeta.messageId;
-                // Group by the *input edge*, not by the message's sourceName. The
-                // framework never stamps sourceName -- Message's constructor
-                // defaults it to an empty string and the dispatcher does not touch
-                // it -- so two inputs carrying the same message id both landed
-                // under "" and the group could only ever hold one entry. It never
-                // reached expectedInputCount, so every such group was dropped
-                // silently at the join timeout (60 s by default).
-                const std::string& inputEdge = queuePair.first;
-                cacheArrivalMs.emplace(messageId, currentTimeMs); // Keeps the first-seen time.
-                messageCache[messageId][inputEdge] = message;
-                LOG_TRACE("Message with ID: {} received on input edge: {}", messageId, inputEdge);
+            if (!inputs[inputIndex].queue->tryPop(message)) {
+                continue;
+            }
+            const uint64_t messageId = message.GetMetaData().messageId;
+            LOG_TRACE("Message with ID: {} received on input edge: {}", messageId, inputs[inputIndex].name);
+
+            auto groupIt = groups.find(messageId);
+            if (groupIt == groups.end()) {
+                JoinGroup created;
+                created.arrivalMs = currentTimeMs; // Keeps the first-seen time.
+                created.parts.push_back(JoinPart{inputIndex, std::move(message)});
+                groups.emplace(messageId, std::move(created));
+                continue;
+            }
+            bool replaced = false;
+            for (auto& part : groupIt->second.parts) {
+                if (part.input == inputIndex) {
+                    part.message = std::move(message);
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                groupIt->second.parts.push_back(JoinPart{inputIndex, std::move(message)});
             }
         }
 
@@ -449,20 +472,25 @@ void Worker::RunJoin() {
 
         // check message is already in cache
         bool stopDuringPass = false;
-        for (auto it = messageCache.begin(); it != messageCache.end();) {
+        for (auto it = groups.begin(); it != groups.end();) {
             if (StopObserved()) {
                 stopDuringPass = true;
                 break;
             }
-            auto messageId = it->first;
-            auto& messageMap = it->second;
-
+            const uint64_t messageId = it->first;
+            JoinGroup& group = it->second;
             LOG_TRACE("Checking message with ID: {}", messageId);
-            LOG_TRACE("Number of inputs received: {}, Expected inputs: {}, module name: {}", messageMap.size(), expectedInputCount,
-                      m_modulePtr->GetModuleName());
-            if (messageMap.size() == expectedInputCount) {
-                // One joined group is one Message and one invocation.
-                Message joinedMessage = MakeMessage(std::move(messageMap));
+            LOG_TRACE("Number of inputs received: {}, Expected inputs: {}, module name: {}", group.parts.size(),
+                      expectedInputCount, m_modulePtr->GetModuleName());
+            if (group.parts.size() == expectedInputCount) {
+                // One joined group is one Message and one invocation. The public
+                // payload shape stays: input edge name -> Message.
+                std::unordered_map<std::string, Message> joinedParts;
+                joinedParts.reserve(expectedInputCount);
+                for (auto& part : group.parts) {
+                    joinedParts.emplace(inputs[part.input].name, std::move(part.message));
+                }
+                Message joinedMessage = MakeMessage(std::move(joinedParts));
                 try {
                     m_modulePtr->ProcessTimed(joinedMessage);
                     AddProcessed(1);
@@ -479,28 +507,19 @@ void Worker::RunJoin() {
                     RecordExecutionError("unknown exception");
                     m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                 }
-                cacheArrivalMs.erase(messageId);
-                it = messageCache.erase(it); // remove the message from cache
+                it = groups.erase(it);
+            } else if (currentTimeMs - group.arrivalMs >= timeoutMs) {
+                // A timeout is a high-frequency event under overload: count it,
+                // do not log one WARN per message. Every partial in the cache is
+                // one joined message that never reaches the module, so it counts
+                // as dropped output and join expiry.
+                const std::size_t present = group.parts.size();
+                AddDropped(present);
+                AddJoinExpired(present);
+                joinDroppedThisPass += present;
+                it = groups.erase(it);
             } else {
-                const auto arrivalIt = cacheArrivalMs.find(messageId);
-                const bool joinTimedOut = arrivalIt != cacheArrivalMs.end() && currentTimeMs - arrivalIt->second >= timeoutMs;
-                if (joinTimedOut) {
-                    // A timeout is a high-frequency event under overload: count
-                    // it, do not log one WARN per message (a log flood would
-                    // itself throttle the loop). Every partial in the cache is
-                    // one joined message that never reaches the module, so it
-                    // counts as dropped output and join expiry.
-                    const std::size_t present = messageMap.size();
-                    AddDropped(present);
-                    AddJoinExpired(present);
-                    joinDroppedThisPass += present;
-                    if (arrivalIt != cacheArrivalMs.end()) {
-                        cacheArrivalMs.erase(arrivalIt);
-                    }
-                    it = messageCache.erase(it);
-                } else {
-                    ++it;
-                }
+                ++it;
             }
         }
 
@@ -526,14 +545,13 @@ void Worker::RunJoin() {
     // the worker exits. They are counted by message count under droppedTotal and
     // are NOT join expiries; no incomplete group is flushed or processed.
     std::uint64_t cachedMessages = 0;
-    for (const auto& entry : messageCache) {
-        cachedMessages += entry.second.size();
+    for (const auto& entry : groups) {
+        cachedMessages += entry.second.parts.size();
     }
     if (cachedMessages > 0) {
         AddDropped(cachedMessages);
     }
-    messageCache.clear();
-    cacheArrivalMs.clear();
+    groups.clear();
     PublishCounters();
 }
 
@@ -568,25 +586,6 @@ std::size_t Worker::OutputRoom() const {
     return room;
 }
 
-bool Worker::OutputsHaveRoom() const {
-    if (m_context) {
-        const QueueFullPolicy policy = m_context->GetQueueFullPolicy();
-        if (policy == QueueFullPolicy::kDropOldest || policy == QueueFullPolicy::kDropCurrent) {
-            return true;    // a full edge evicts or refuses instead of blocking, see OutputRoom()
-        }
-    }
-    for (const auto& queue : m_outputQueues) {
-        if (!queue) {
-            continue;
-        }
-        const int edgeCapacity = queue->capacity();
-        if (edgeCapacity > 0 && queue->getSize() >= static_cast<std::size_t>(edgeCapacity)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 bool Worker::StepOnce() {
     if (StopObserved()) {
         MarkExited();
@@ -616,7 +615,7 @@ bool Worker::StepOnce() {
             stopDuringStep = true;
             break;
         }
-        if (m_inputQueueMap.empty()) {
+        if (m_inputQueuesFlat.empty()) {
             Message emptyMessage;
             bool produced = false;
             try {
@@ -730,9 +729,22 @@ bool Worker::PullMessage(Message& out, std::chrono::milliseconds timeout) {
         return false;
     }
     const auto startTime = time::Now();
+    const auto deadline = startTime + timeout;
     while (!StopObserved()) {
-        if (time::Now() - startTime >= timeout) {
+        const auto now = time::Now();
+        if (now >= deadline) {
             return false;
+        }
+        if (n == 1) {
+            // Single-input stages are the common linear case. Wait out the
+            // remaining budget instead of polling in 1 ms slices; queue
+            // shutdown wakes this wait immediately on Pipeline::Stop().
+            Message message;
+            if (m_inputQueuesFlat[0]->waitAndPopFor(message, deadline - now)) {
+                out = std::move(message);
+                return true;
+            }
+            continue;
         }
         // A short wait per input keeps the thread off the CPU while staying
         // responsive to whichever edge produces next.

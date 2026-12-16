@@ -242,15 +242,6 @@ const ModuleSnapshot* FindModule(const PipelineSnapshot& snapshot, const std::st
     return nullptr;
 }
 
-bool WaitForProcessed(Pipeline& pipeline, const std::string& name, std::uint64_t count) {
-    return WaitFor(
-        [&] {
-            const ModuleSnapshot* module = FindModule(pipeline.GetSnapshot(), name);
-            return module != nullptr && module->processedTotal >= count;
-        },
-        std::chrono::milliseconds(2000));
-}
-
 }    // namespace
 
 TEST(ModuleHooksTest, ProcessExceptionCallsOnErrorAndTheModuleKeepsRunning) {

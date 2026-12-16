@@ -23,16 +23,6 @@
 #include <string>
 #include <type_traits>
 
-// Compatibility macro kept for code that used it to strip paths from __FILE__.
-// FILENAME_ below handles both separators directly, so this is only a leftover.
-#ifndef OS_SEP
-#ifdef _MSC_VER
-#define OS_SEP '\\'
-#else
-#define OS_SEP '/'
-#endif
-#endif
-
 namespace nexusflow {
 namespace log {
 
@@ -88,6 +78,21 @@ void SetSink(std::shared_ptr<LogSink> sink);
 std::shared_ptr<LogSink> GetSink();
 
 namespace detail {
+
+// The current log level lives here so the hot path can check it inline: a
+// disabled TRACE/DEBUG call costs one relaxed load and a branch instead of a
+// cross-TU call to IsLevelEnabled().
+inline std::atomic<Level>& LevelStorage() {
+    static std::atomic<Level> level{Level::INFO};
+    return level;
+}
+
+inline bool IsLevelEnabledFast(Level level) {
+    if (level == Level::OFF) {
+        return false;
+    }
+    return static_cast<int>(level) >= static_cast<int>(LevelStorage().load(std::memory_order_relaxed));
+}
 
 // Strips directories from a __FILE__ path (handles '/' and '\\').
 inline const char* FileName(const char* path) {
@@ -331,12 +336,10 @@ public:
           m_file(file),
           m_line(line),
           m_function(function),
-          m_enabled(IsLevelEnabled(level)) {}
+          m_enabled(IsLevelEnabledFast(level)) {}
 
     virtual ~StreamLogger() {
-        if (m_writeOnDestroy) {
-            WriteBuffered();
-        }
+        WriteBuffered();
     }
 
     template <typename T>
@@ -363,7 +366,6 @@ protected:
     int m_line;
     const char* m_function;
     bool m_enabled;
-    bool m_writeOnDestroy = true;
 };
 
 // Stream-style fatal check: writes the buffer and terminates the process.
@@ -390,7 +392,7 @@ public:
 
 #define NEXUSFLOW_LOG_AT(level, ...)                                                        \
     do {                                                                                    \
-        if (::nexusflow::log::IsLevelEnabled(level)) {                                      \
+        if (::nexusflow::log::detail::IsLevelEnabledFast(level)) {                          \
             ::nexusflow::log::detail::Write(level, FILENAME_, __LINE__, __FUNCTION__,       \
                                             ::nexusflow::log::detail::Format(__VA_ARGS__)); \
         }                                                                                   \

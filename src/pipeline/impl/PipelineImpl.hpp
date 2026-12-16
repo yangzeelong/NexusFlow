@@ -32,6 +32,10 @@ public:
     // Shared services handed to every module of this pipeline.
     std::shared_ptr<PipelineContext> context;
     std::vector<MessageQueueUPtr> queues;
+    // Edges and the stable Source -> Sink actor order, computed once at Init()
+    // and reused by Start rollback, Stop() and DeInit().
+    std::vector<Edge> edges;
+    std::vector<std::string> topologicalOrder;
 
     // Set for a run that opted into a shared pool (see
     // PipelineContext::WithThreadPoolSize()); null keeps one thread per module.
@@ -92,8 +96,8 @@ public:
         pushCv.wait(lock, [this] { return pushesInProgress == 0; });
     }
 
-    /// Builds a valid "sources first, sinks last" topological actor order.
-    void BuildTopologicalOrder(std::vector<std::string>& order) const;
+    /// Rebuilds topologicalOrder from the cached edges (called once by Init()).
+    void BuildTopologicalOrder();
 
     /// Implements Pipeline::Stop(); the caller holds controlMutex and has
     /// verified running == true. Only Pipeline::Stop() calls this.

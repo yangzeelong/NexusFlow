@@ -215,10 +215,20 @@ TEST(PipelineStopBehaviorTest, StopDiscardsBacklogInsteadOfDraining) {
     const PipelineSnapshot after = pipeline->GetSnapshot();
     ASSERT_EQ(after.edges.size(), std::size_t(1));
     const EdgeSnapshot& edge = after.edges[0];
+    std::uint64_t sinkDropped = 0;
+    bool foundSink = false;
+    for (const ModuleSnapshot& module : after.modules) {
+        if (module.name == "stop-sink") {
+            sinkDropped = module.droppedTotal;
+            foundSink = true;
+        }
+    }
+    ASSERT_TRUE(foundSink);
+    const std::uint64_t sinkReceived = static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed));
     EXPECT_GT(edge.discardedTotal, static_cast<std::uint64_t>(0));
     EXPECT_EQ(edge.size, std::size_t(0));
-    EXPECT_EQ(static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed)) + edge.discardedTotal,
-              edge.pushedTotal);
+    EXPECT_EQ(sinkReceived + sinkDropped, edge.poppedTotal);
+    EXPECT_EQ(sinkReceived + sinkDropped + edge.discardedTotal, edge.pushedTotal);
     ExpectEdgeIdentity(edge);
     EXPECT_EQ(after.code, ErrorCode::SUCCESS);
     EXPECT_TRUE(after.msg.empty());

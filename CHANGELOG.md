@@ -33,6 +33,12 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   Message 别名都能观察到修改。需要独立数据时先调用 `Message::Clone()`。
 - 删除仅为 Payload COW 服务的 `detach_if_shared()` 与 `Model<T>` 的 copy-constructible
   `static_assert`。依赖「`Mut` 自动隔离」的代码必须改为显式 `Clone()`。
+- **breaking**：清理未使用代码，删除以下公开符号：头文件
+  `include/nexusflow/TypeTraits.hpp`（`nexusflow::is_any_of`，也不再由
+  `Nexusflow.hpp` / `Module.hpp` 间接包含）、`nexusflow/log::OS_SEP` 宏、
+  `SpscQueue::IsOverwriteOldest()` 与 `SpscQueue::isEventDriven()`。同时删除
+  未使用的内部接口（`MessageQueuePtr`）与注释代码块；内部类 `Dispatcher` 的
+  构造函数不再接收未使用的 `ViewPtr<Config>` 参数（该类不属于公开 API）。
 
 ### Added
 
@@ -116,6 +122,13 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - 快照执行结果：`reason/drainComplete/executionSucceeded/errorModule/errorCode` →
   `PipelineSnapshot::code` / `msg`；`drainInputsMs` 已删除，保留 `stopPipelineMs` /
   `ModuleSnapshot::exitLoopMs`。
+- 删除的公开符号没有等价替代：`#include <nexusflow/TypeTraits.hpp>` 与
+  `nexusflow::is_any_of<T, Ts...>` → 在自己的代码里用 `std::is_same` 组合递归特化
+  （与删除前的定义相同，可照抄到本地头文件；`std::disjunction` 是 C++17，本项目
+  保持 C++14 不可用）；`OS_SEP` → 无需路径分隔符宏（日志内部 `FileName()`
+  同时处理 `/` 与 `\\`）；`SpscQueue::IsOverwriteOldest()` → 由调用方在自己的
+  配置/状态里记录；`SpscQueue::isEventDriven()` → 生产者直接用
+  `waitForRoom()` 做超时等待，不再查询消费者是否阻塞。
 
 ## [2.0.0-preview.1] - 2026-12-04
 

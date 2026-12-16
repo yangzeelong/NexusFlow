@@ -174,7 +174,7 @@ TEST(LoggingTest, DefaultSinkWritesToADailyRotatedFile) {
 
 // Pins the shipped default: a host that never calls SetLogLevel sees INFO and
 // above only, so the per-message framework diagnostics (now at TRACE) stay off.
-// Changing LoggerParam's default or CurrentLevel()'s initial value must be a
+// Changing LoggerParam's default or LevelStorage()'s initial value must be a
 // deliberate, test-breaking decision rather than an accident.
 TEST(LoggingTest, DefaultLevelIsInfo) {
     nexusflow::log::InitializeGlobalLogger(nexusflow::log::LoggerParam());

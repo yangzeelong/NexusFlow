@@ -26,6 +26,11 @@ namespace {
 /// module keeps the others of its slot waiting.
 constexpr int kTurnBudget = 16;
 
+/// Publish a slot's local stats deltas this often. The counters are diagnostic
+/// only, so per-round locked RMWs are unnecessary; batches keep live snapshots
+/// fresh without touching a shared cache line on every turn.
+constexpr std::uint64_t kStatsPublishRounds = 64;
+
 /// Spins the core without giving it away: see the blocked branch in Loop().
 void Pause() {
 #if defined(_MSC_VER)
@@ -160,8 +165,25 @@ ThreadPoolStats ThreadPool::Snapshot() const {
 void ThreadPool::Loop(std::size_t index) {
     std::vector<std::shared_ptr<Worker>>& mine = m_workers[index];
     IdleBackoff idle;
+    std::uint64_t rounds = 0;
+    std::uint64_t turns = 0;
+    std::uint64_t blockedRounds = 0;
+    std::uint64_t idleRounds = 0;
+    const auto publishStats = [&]() {
+        if (rounds != 0) m_rounds.fetch_add(rounds, std::memory_order_relaxed);
+        if (turns != 0) m_turns.fetch_add(turns, std::memory_order_relaxed);
+        if (blockedRounds != 0) m_blockedRounds.fetch_add(blockedRounds, std::memory_order_relaxed);
+        if (idleRounds != 0) m_idleRounds.fetch_add(idleRounds, std::memory_order_relaxed);
+        rounds = 0;
+        turns = 0;
+        blockedRounds = 0;
+        idleRounds = 0;
+    };
     while (!m_stop.load(std::memory_order_relaxed)) {
-        m_rounds.fetch_add(1, std::memory_order_relaxed);
+        if (rounds >= kStatsPublishRounds) {
+            publishStats();
+        }
+        ++rounds;
         bool didWork = false;
         bool blocked = false;
         // Downstream first: a stage that shares this thread with the one feeding
@@ -173,7 +195,7 @@ void ThreadPool::Loop(std::size_t index) {
                     break;
                 }
                 didWork = true;
-                m_turns.fetch_add(1, std::memory_order_relaxed);
+                ++turns;
             }
             if (worker->BlockedOnOutputs()) {
                 blocked = true;
@@ -184,7 +206,7 @@ void ThreadPool::Loop(std::size_t index) {
             continue;
         }
         if (blocked) {
-            m_blockedRounds.fetch_add(1, std::memory_order_relaxed);
+            ++blockedRounds;
             idle.Reset();
             // Pause, do not yield(): a blocked slot unblocks within a few
             // hundred cycles once the consumer drains one slot, while a
@@ -194,9 +216,10 @@ void ThreadPool::Loop(std::size_t index) {
             Pause();
             continue;
         }
-        m_idleRounds.fetch_add(1, std::memory_order_relaxed);
+        ++idleRounds;
         idle.Wait();
     }
+    publishStats();
     // A worker whose actor is stopped by the pipeline is normally stepped one
     // last time and publishes its own exit; this covers a worker that was never
     // stepped again before the pool went away.
