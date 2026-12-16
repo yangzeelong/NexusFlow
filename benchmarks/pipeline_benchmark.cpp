@@ -766,7 +766,7 @@ Sample RunOnce(const Options& options, const TopologyShape& shape, const Payload
     }
 
     if (options.queueFullPolicy == "drop") {
-        // Modules read the policy in ModuleActor::Start(), so set it before Start().
+        // Modules read the policy in ModuleRuntime::Start(), so set it before Start().
         built.pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
     } else if (options.queueFullPolicy == "drop-oldest") {
         built.pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropOldest);

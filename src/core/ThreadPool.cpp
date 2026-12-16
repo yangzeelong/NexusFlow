@@ -1,4 +1,5 @@
 #include "core/ThreadPool.hpp"
+#include "module/ModuleRuntime.hpp"
 
 #include <chrono>
 #include <unordered_map>
@@ -21,7 +22,7 @@ ThreadPool::~ThreadPool() { StopAndJoin(); }
 
 namespace {
 
-/// StepOnce() calls one worker may run before its slot moves on. Small on
+/// RunStep() calls one module may run before its slot moves on. Small on
 /// purpose: with several modules per thread the budget bounds how long a hot
 /// module keeps the others of its slot waiting.
 constexpr int kTurnBudget = 16;
@@ -82,7 +83,7 @@ private:
 
 }  // namespace
 
-void ThreadPool::AddWorker(const std::shared_ptr<Worker>& worker) {
+void ThreadPool::AddWorker(const std::shared_ptr<ModuleRuntime>& worker) {
     if (!worker) {
         return;
     }
@@ -163,7 +164,7 @@ ThreadPoolStats ThreadPool::Snapshot() const {
 }
 
 void ThreadPool::Loop(std::size_t index) {
-    std::vector<std::shared_ptr<Worker>>& mine = m_workers[index];
+    std::vector<std::shared_ptr<ModuleRuntime>>& mine = m_workers[index];
     IdleBackoff idle;
     std::uint64_t rounds = 0;
     std::uint64_t turns = 0;
@@ -189,9 +190,9 @@ void ThreadPool::Loop(std::size_t index) {
         // Downstream first: a stage that shares this thread with the one feeding
         // it must hand its output on before upstream fills the edge again.
         for (auto it = mine.rbegin(); it != mine.rend(); ++it) {
-            const std::shared_ptr<Worker>& worker = *it;
+            const std::shared_ptr<ModuleRuntime>& worker = *it;
             for (int turn = 0; turn < kTurnBudget; ++turn) {
-                if (!worker->StepOnce()) {
+                if (!worker->RunStep()) {
                     break;
                 }
                 didWork = true;

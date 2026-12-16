@@ -107,7 +107,7 @@ struct ModuleSnapshot {
  * @brief Counters of the opt-in thread pool; all zero when no pool is used.
  *
  * One round is one pass of a pool thread over its whole worker list. A turn is
- * a Worker::StepOnce() call that did work. A blocked round ended with an output
+ * a ModuleRuntime::RunStep() call that did work. A blocked round ended with an output
  * edge full (the slot is waiting on back-pressure, not idle); an idle round
  * found nothing to do at all. The split is what separates "too many threads"
  * from "producer/consumer out of phase".

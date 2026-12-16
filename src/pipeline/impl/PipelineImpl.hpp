@@ -3,9 +3,8 @@
 
 #include "base/Define.hpp"
 #include "base/Graph.hpp"
-#include "core/Worker.hpp"
 #include "dispatcher/Dispatcher.hpp"
-#include "module/ModuleActor.hpp"
+#include "module/ModuleRuntime.hpp"
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineContext.hpp>
 #include <atomic>
@@ -22,7 +21,7 @@ class Pipeline;
 
 // An internal struct to group all runtime components related to a single module.
 using ActorName = std::string;
-using ActorNode = ModuleActor;
+using ActorNode = ModuleRuntime;
 
 // --- Pipeline's Private Implementation (m_pImpl) ---
 class Pipeline::Impl {
@@ -104,6 +103,10 @@ public:
     ErrorCode StopInternal();
 
     ErrorCode Init();
+
+    /// Rejects two profiled modules whose normalized profiler labels collide;
+    /// Pipeline::Init() runs this before any module is initialised.
+    ErrorCode ValidateProfilerLabels() const;
 
     /**
      * @brief Implements Pipeline::Push()/TryPush().

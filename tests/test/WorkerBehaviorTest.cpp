@@ -7,7 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "../../src/base/Define.hpp"
-#include "../../src/core/Worker.hpp"
+#include "../../src/module/ModuleRuntime.hpp"
 #include <nexusflow/Config.hpp>
 
 #include <nexusflow/Config.hpp>
@@ -203,9 +203,8 @@ TEST(WorkerBehaviorTest, RemovedBatchConfigurationIsRejected) {
     auto module = std::make_shared<ProcessCountingModule>("batch_recorder");
     Config config;
     config.Add<int>("maxBatchSize", 2);
-    ViewPtr<Config> configView(&config);
 
-    core::Worker worker(module, configView);
+    ModuleRuntime worker(module, config);
     EXPECT_NE(worker.Start(), ErrorCode::SUCCESS)
         << "maxBatchSize is no longer a framework option and must not be ignored";
     worker.Stop();
@@ -214,16 +213,15 @@ TEST(WorkerBehaviorTest, RemovedBatchConfigurationIsRejected) {
 TEST(WorkerBehaviorTest, PullRotatesAcrossInputsSoAColdInputIsNotStarved) {
     auto module = std::make_shared<ProcessCountingModule>("rotation_recorder");
     Config config;
-    ViewPtr<Config> configView(&config);
 
     MessageQueue hot(128);
     MessageQueue cold(16);
-    core::Worker worker(module, configView);
-    worker.AddQueue("hot", makeViewPtr(&hot));
-    worker.AddQueue("cold", makeViewPtr(&cold));
+    ModuleRuntime worker(module, config);
+    worker.AddInputQueue("hot", makeViewPtr(&hot));
+    worker.AddInputQueue("cold", makeViewPtr(&cold));
     worker.PrepareForStart();
 
-    // One StepOnce runs up to kStepTurns (16) single-message turns. The hot input
+    // One RunStep runs up to kStepTurns (16) single-message turns. The hot input
     // holds far more than that budget, so a fixed start at hot would never reach
     // cold within a single step; the rotating cursor must serve cold.
     for (int i = 0; i < 100; ++i) {
@@ -231,10 +229,48 @@ TEST(WorkerBehaviorTest, PullRotatesAcrossInputsSoAColdInputIsNotStarved) {
     }
     cold.push(MakeMessage(99));
 
-    EXPECT_TRUE(worker.StepOnce());
+    EXPECT_TRUE(worker.RunStep());
 
     EXPECT_EQ(cold.getSize(), std::size_t(0)) << "rotation must reach the cold input within one step";
     EXPECT_LT(hot.getSize(), std::size_t(100)) << "the hot input was consumed too";
+
+    worker.Stop();
+}
+
+// The pool uses the return value to decide whether to keep spending turns on a
+// module: true means this step advanced work, false means there was nothing to do.
+TEST(WorkerBehaviorTest, RunStepReportsAWorkSignalOnlyWhenItAdvances) {
+    auto module = std::make_shared<ProcessCountingModule>("run_step_recorder");
+    Config config;
+    MessageQueue input(8);
+    ModuleRuntime worker(module, config);
+    worker.AddInputQueue("in", makeViewPtr(&input));
+    worker.PrepareForStart();
+
+    EXPECT_FALSE(worker.RunStep()) << "an empty input must report no work";
+    EXPECT_EQ(module->processed.load(std::memory_order_relaxed), 0);
+
+    ASSERT_TRUE(input.push(MakeMessage(1)));
+    EXPECT_TRUE(worker.RunStep()) << "a pulled message is work";
+
+    worker.Stop();
+}
+
+// A join module waits for a whole group on its own thread, so a shared slot must
+// never step it.
+TEST(WorkerBehaviorTest, RunStepRefusesJoinModules) {
+    auto module = std::make_shared<ProcessCountingModule>("join_run_step");
+    Config config;
+    config.Add<bool>("syncInputs", true);
+    MessageQueue left(8);
+    MessageQueue right(8);
+    ModuleRuntime worker(module, config);
+    worker.AddInputQueue("left", makeViewPtr(&left));
+    worker.AddInputQueue("right", makeViewPtr(&right));
+    worker.PrepareForStart();
+
+    EXPECT_FALSE(worker.RunStep());
+    EXPECT_EQ(module->processed.load(std::memory_order_relaxed), 0);
 
     worker.Stop();
 }
@@ -260,7 +296,7 @@ namespace {
 TEST(WorkerBehaviorTest, ConcurrentDropReportsAreCountedAndTheSecondWriterIsDetected) {
     Config config;
     auto module = std::make_shared<IdleSourceModule>("counter-module");
-    core::Worker worker(module, ViewPtr<Config>(&config));
+    ModuleRuntime worker(module, config);
 
     ASSERT_TRUE(worker.CountersAreSingleWriter()) << "the flag must start out claiming a single writer";
     ASSERT_EQ(worker.DroppedCount(), std::uint64_t(0));
@@ -289,7 +325,7 @@ TEST(WorkerBehaviorTest, ConcurrentDropReportsAreCountedAndTheSecondWriterIsDete
 TEST(WorkerBehaviorTest, ConcurrentFailureReportsAreCountedAndTheSecondWriterIsDetected) {
     Config config;
     auto module = std::make_shared<IdleSourceModule>("failure-module");
-    core::Worker worker(module, ViewPtr<Config>(&config));
+    ModuleRuntime worker(module, config);
 
     ASSERT_TRUE(worker.CountersAreSingleWriter());
     ASSERT_EQ(worker.FailedCount(), std::uint64_t(0));
@@ -319,26 +355,25 @@ TEST(WorkerBehaviorTest, ConcurrentFailureReportsAreCountedAndTheSecondWriterIsD
 TEST(WorkerBehaviorTest, ClosedInputQueueExitsWorkerWithoutStopFlag) {
     auto module = std::make_shared<ProcessCountingModule>("closed_input_recorder");
     Config config;
-    ViewPtr<Config> configView(&config);
     MessageQueue input(8);
-    core::Worker worker(module, configView);
-    worker.AddQueue("in", makeViewPtr(&input));
+    ModuleRuntime worker(module, config);
+    worker.AddInputQueue("in", makeViewPtr(&input));
     worker.PrepareForStart();
     ASSERT_TRUE(input.push(MakeMessage(1)));
 
-    std::thread loop([&]() { worker.WorkLoop(); });
+    std::thread loop([&]() { worker.RunLoop(); });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (module->processed.load(std::memory_order_relaxed) < 1 && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     ASSERT_GE(module->processed.load(std::memory_order_relaxed), 1);
 
-    // Shut the input queue down without calling Worker::Stop(): the Worker must
-    // observe QueueClosed, exit its loop and publish the exit state.
+    // Shut the input queue down without calling Stop(): the loop must observe
+    // QueueClosed, exit and publish the exit state.
     input.shutdown();
     worker.WaitUntilExited();
     loop.join();
-    EXPECT_FALSE(worker.IsRunning());
+    EXPECT_FALSE(worker.IsWorkerRunning());
 
     const int callsAfterExit = module->processed.load(std::memory_order_relaxed);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));

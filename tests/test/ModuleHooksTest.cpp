@@ -8,7 +8,7 @@
 #include <nexusflow/PipelineContext.hpp>
 #include <nexusflow/QueueFullPolicy.hpp>
 #include <nexusflow/Stats.hpp>
-#include "../../src/module/ModuleActor.hpp"
+#include "../../src/module/ModuleRuntime.hpp"
 
 #include <gtest/gtest.h>
 
@@ -456,7 +456,7 @@ TEST(ModuleHooksTest, NamedDropRetainsTargetForProcessCallback) {
         MessageQueue queue(1);
         queue.SetOverwriteOldest(reason == DropReason::kEvicted);
         ASSERT_TRUE(queue.push(MakeMessage(1)));
-        ModuleActor actor(source, config, context);
+        ModuleRuntime actor(source, config, context);
         actor.AddOutputQueue("named-source -> sink", makeViewPtr(&queue));
         ASSERT_EQ(actor.Init(), ErrorCode::SUCCESS);
         ASSERT_EQ(actor.Start(), ErrorCode::SUCCESS);
