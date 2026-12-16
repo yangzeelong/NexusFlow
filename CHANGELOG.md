@@ -122,12 +122,13 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - 快照执行结果：`reason/drainComplete/executionSucceeded/errorModule/errorCode` →
   `PipelineSnapshot::code` / `msg`；`drainInputsMs` 已删除，保留 `stopPipelineMs` /
   `ModuleSnapshot::exitLoopMs`。
-- 删除的清理项没有等价替代：`#include <nexusflow/TypeTraits.hpp>` 与
-  `nexusflow::is_any_of<T, Ts...>` → 改用标准库 `std::is_same` /
-  `std::disjunction` 组合判断；`OS_SEP` → 无需路径分隔符宏（日志内部
-  `FileName()` 同时处理 `/` 与 `\\`）；`SpscQueue::IsOverwriteOldest()` →
-  由调用方在自己的配置/状态里记录；`SpscQueue::isEventDriven()` → 生产者直接用
-  `waitForSpaceFor()` 做超时等待，不再查询消费者是否阻塞；`Dispatcher(...,
+- 删除的公开符号没有等价替代：`#include <nexusflow/TypeTraits.hpp>` 与
+  `nexusflow::is_any_of<T, Ts...>` → 在自己的代码里用 `std::is_same` 组合递归特化
+  （与删除前的定义相同，可照抄到本地头文件；`std::disjunction` 是 C++17，本项目
+  保持 C++14 不可用）；`OS_SEP` → 无需路径分隔符宏（日志内部 `FileName()`
+  同时处理 `/` 与 `\\`）；`SpscQueue::IsOverwriteOldest()` → 由调用方在自己的
+  配置/状态里记录；`SpscQueue::isEventDriven()` → 生产者直接用
+  `waitForRoom()` 做超时等待，不再查询消费者是否阻塞；`Dispatcher(...,
   ViewPtr<Config>)` → 删除该实参，其余参数不变。
 
 ## [2.0.0-preview.1] - 2026-12-04
