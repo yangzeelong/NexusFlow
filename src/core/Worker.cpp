@@ -405,7 +405,6 @@ void Worker::RunJoin() {
         Message message;
     };
     struct JoinGroup {
-        uint64_t messageId;
         uint64_t arrivalMs;
         std::vector<JoinPart> parts;
     };
@@ -417,10 +416,11 @@ void Worker::RunJoin() {
     }
     const std::size_t expectedInputCount = inputs.size(); // Expected number of inputs.
 
-    // Groups still waiting for inputs, in first-seen order. Grouping by the
-    // full 64-bit message id and input slot avoids per-message nested hash
-    // maps; the payload map is built only when a group completes.
-    std::vector<JoinGroup> groups;
+    // Groups still waiting for inputs, indexed by the full 64-bit message id:
+    // lookup and erase stay O(1) under a partial-group backlog. Each group's
+    // parts grow with the inputs actually received instead of reserving a full
+    // input slot row per partial group; the payload map is built on completion.
+    std::unordered_map<uint64_t, JoinGroup> groups;
     groups.reserve(std::max<std::size_t>(expectedInputCount, 8));
 
     // Partial joined messages are dropped after this many milliseconds.
@@ -442,23 +442,16 @@ void Worker::RunJoin() {
             const uint64_t messageId = message.GetMetaData().messageId;
             LOG_TRACE("Message with ID: {} received on input edge: {}", messageId, inputs[inputIndex].name);
 
-            JoinGroup* group = nullptr;
-            for (auto& candidate : groups) {
-                if (candidate.messageId == messageId) {
-                    group = &candidate;
-                    break;
-                }
-            }
-            if (group == nullptr) {
+            auto groupIt = groups.find(messageId);
+            if (groupIt == groups.end()) {
                 JoinGroup created;
-                created.messageId = messageId;
                 created.arrivalMs = currentTimeMs; // Keeps the first-seen time.
-                created.parts.reserve(expectedInputCount);
-                groups.push_back(std::move(created));
-                group = &groups.back();
+                created.parts.push_back(JoinPart{inputIndex, std::move(message)});
+                groups.emplace(messageId, std::move(created));
+                continue;
             }
             bool replaced = false;
-            for (auto& part : group->parts) {
+            for (auto& part : groupIt->second.parts) {
                 if (part.input == inputIndex) {
                     part.message = std::move(message);
                     replaced = true;
@@ -466,7 +459,7 @@ void Worker::RunJoin() {
                 }
             }
             if (!replaced) {
-                group->parts.push_back(JoinPart{inputIndex, std::move(message)});
+                groupIt->second.parts.push_back(JoinPart{inputIndex, std::move(message)});
             }
         }
 
@@ -484,15 +477,17 @@ void Worker::RunJoin() {
                 stopDuringPass = true;
                 break;
             }
-            LOG_TRACE("Checking message with ID: {}", it->messageId);
-            LOG_TRACE("Number of inputs received: {}, Expected inputs: {}, module name: {}", it->parts.size(),
+            const uint64_t messageId = it->first;
+            JoinGroup& group = it->second;
+            LOG_TRACE("Checking message with ID: {}", messageId);
+            LOG_TRACE("Number of inputs received: {}, Expected inputs: {}, module name: {}", group.parts.size(),
                       expectedInputCount, m_modulePtr->GetModuleName());
-            if (it->parts.size() == expectedInputCount) {
+            if (group.parts.size() == expectedInputCount) {
                 // One joined group is one Message and one invocation. The public
                 // payload shape stays: input edge name -> Message.
                 std::unordered_map<std::string, Message> joinedParts;
                 joinedParts.reserve(expectedInputCount);
-                for (auto& part : it->parts) {
+                for (auto& part : group.parts) {
                     joinedParts.emplace(inputs[part.input].name, std::move(part.message));
                 }
                 Message joinedMessage = MakeMessage(std::move(joinedParts));
@@ -513,12 +508,12 @@ void Worker::RunJoin() {
                     m_modulePtr->NotifyError(ErrorCode::FAILURE, "unknown exception");
                 }
                 it = groups.erase(it);
-            } else if (currentTimeMs - it->arrivalMs >= timeoutMs) {
+            } else if (currentTimeMs - group.arrivalMs >= timeoutMs) {
                 // A timeout is a high-frequency event under overload: count it,
                 // do not log one WARN per message. Every partial in the cache is
                 // one joined message that never reaches the module, so it counts
                 // as dropped output and join expiry.
-                const std::size_t present = it->parts.size();
+                const std::size_t present = group.parts.size();
                 AddDropped(present);
                 AddJoinExpired(present);
                 joinDroppedThisPass += present;
@@ -550,8 +545,8 @@ void Worker::RunJoin() {
     // the worker exits. They are counted by message count under droppedTotal and
     // are NOT join expiries; no incomplete group is flushed or processed.
     std::uint64_t cachedMessages = 0;
-    for (const auto& group : groups) {
-        cachedMessages += group.parts.size();
+    for (const auto& entry : groups) {
+        cachedMessages += entry.second.parts.size();
     }
     if (cachedMessages > 0) {
         AddDropped(cachedMessages);
