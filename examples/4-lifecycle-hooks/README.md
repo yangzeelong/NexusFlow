@@ -25,7 +25,7 @@ capacity of 2, so the middle stage drops instead of blocking.
 | --- | --- | --- |
 | `block` | Waits for room; nothing is lost to the drop policy | No `OnDropped` logs; `SlowSink` lags behind `Source` |
 | `drop` | Discards the message being sent | `OnDropped` (`reason=queue-full`) and `Flaky.droppedTotal` |
-| `drop-oldest` | Evicts the oldest queued message | `OnDropped` (`reason=evicted`) and `EdgeSnapshot::discardedTotal` (not `droppedTotal`) |
+| `drop-oldest` | Evicts the oldest queued message | `OnDropped` (`reason=evicted`) and `EdgeSnapshot::droppedTotal` (not `droppedTotal`) |
 
 ## Run
 
@@ -49,4 +49,4 @@ virtual call. The final snapshot reports the run's execution result in
 it threw), separately from `Stop()`'s return code. Discarding the edge backlog
 on `Stop()` is expected and does not mark the run failed. Under `drop-oldest`
 `OnDropped` reports `reason=evicted`, while the loss is charged to the edge's
-`discardedTotal` rather than `Flaky.droppedTotal`.
+`droppedTotal` rather than `Flaky.droppedTotal`.

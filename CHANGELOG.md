@@ -122,6 +122,19 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   它的子集，成功数由两者相减得出。删除内部手工记账入口 `RecordFailed()`：失败只由真实
   `Process` 执行路径计数，不再提供脱离调用的失败上报。`benchmarks` 的 `cov,` 行不再用模块
   调用数推断消息覆盖率，改用边计数。
+- 边统计按「谁观察到事件」拆开记账：队列计数器改名为 `QueueStats`，字段固定为
+  `size` / `capacity` / `highWaterMark` / `pushed` / `popped` / `evictedTotal` /
+  `closedPushRejectedTotal` / `clearedTotal`（删除含义模糊的 `discardedTotal`）。队列只记
+  客观事实：`push`/`tryPush`/`pushEvictOldest` 保留 `bool`，`clear()` 保留 `void`。
+- `EdgeSnapshot` 新增 `droppedTotal`，并重新定义 `discardedTotal`：
+  `droppedTotal = kDropCurrent 拒收 + kDropOldest 淘汰`，
+  `discardedTotal = 队列关闭后拒收的推送 + Stop 清理的 backlog`。两者都由队列/分发器的
+  原始事实派生，Edge 不维护第二份递增计数器。
+- 模块 `droppedTotal` 只保留无法归属到某条输出边的内部丢弃（Join 超时/Stop 缓存清理、
+  Pull 后观察到 Stop），不再汇总任何输出边上的丢弃。
+- `kDropCurrent` 改为逐边独立发送：满边只拒收该边这一份并记该边 `droppedTotal`，其余边
+  正常收到消息；不再「任一满边即整条丢弃」。扇出到 Join 时允许出现不完整输入组，由现有
+  Join timeout 清理，不增加 Join 专用例外。
 
 ### Fixed
 
@@ -154,6 +167,19 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   对应一个 `_`），数字开头补 `_`。依赖旧键的看板或脚本需要按新键改名；若两个模块规范化
   后同名，`Pipeline::Init()` 返回 `FAILURE` 并打印这两个模块名与冲突标签，此时需改名
   其中一个模块。
+- 边丢失统计迁移：`EdgeSnapshot::discardedTotal` 不再包含 `kDropOldest` 淘汰，淘汰改记在新增
+  的 `EdgeSnapshot::droppedTotal`（与 `kDropCurrent` 拒收共用）。读旧字段统计淘汰的看板/脚本
+  需改读 `droppedTotal`；`discardedTotal` 现在只表示停机丢失（Stop 清理的 backlog 与关闭后
+  拒收的推送）。因为拒收与关闭拒绝从未进入 `pushedTotal`，总账恒等式是
+  `poppedTotal + size <= pushedTotal <= poppedTotal + size + droppedTotal + discardedTotal`，
+  不再是单一等式。
+- **breaking**（`include/nexusflow/common/`）：队列计数器 `QueueCounters` → `QueueStats`，
+  `discardedTotal` 拆为 `evictedTotal`（淘汰）/ `closedPushRejectedTotal`（关闭后拒收）/
+  `clearedTotal`（`clear()`/`restart()` 销毁）。直接读该结构的代码按事件类型改读对应字段。
+- `kDropCurrent` 由「任一输出边满即整条丢弃」改为「逐边独立拒收」：未满的边仍会收到消息。
+  依赖旧「全有或全无」语义的业务需在模块内自行判断，或改用 `kBlock`。
+- 模块 `droppedTotal` 不再包含任何输出边上的丢弃（`kDropCurrent`/`kDropOldest`/关闭拒收），
+  只保留 Join 超时、Stop 缓存清理与 Pull 后观察到 Stop 这几类内部丢弃。
 - 删除的公开符号没有等价替代：`#include <nexusflow/TypeTraits.hpp>` 与
   `nexusflow::is_any_of<T, Ts...>` → 在自己的代码里用 `std::is_same` 组合递归特化
   （与删除前的定义相同，可照抄到本地头文件；`std::disjunction` 是 C++17，本项目

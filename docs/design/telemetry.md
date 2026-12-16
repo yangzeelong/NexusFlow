@@ -64,6 +64,8 @@ pipeline->ResetMetrics();   // 只清 maxSize，*Total 不回退
 | `maxSize` | `std::size_t` | 自上次 `ResetMetrics()` 以来最深的积压 |
 | `pushedTotal` | `std::uint64_t` | 累计 push 成功次数 |
 | `poppedTotal` | `std::uint64_t` | 累计 pop 成功次数 |
+| `droppedTotal` | `std::uint64_t` | 运行期丢在该边上的消息：`kDropCurrent` 拒收（从未进入队列）+ `kDropOldest` 淘汰 |
+| `discardedTotal` | `std::uint64_t` | 停机丢掉的：Stop 清理的 backlog + 队列关闭后拒收的推送 |
 
 `Name()` 返回 `"from -> to"`，只给展示用；**反查请用 `from`/`to` 字段**。
 
