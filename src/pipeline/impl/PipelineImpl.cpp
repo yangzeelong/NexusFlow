@@ -65,12 +65,12 @@ ErrorCode Pipeline::Impl::Init() {
     context = std::make_shared<PipelineContext>(graph->getName().empty() ? std::string("pipeline")
                                                                         : graph->getName());
 
-    auto edgeList = graph->toEdgeListBFS();
-    LOG_TRACE("edgeList size: {}", edgeList.size());
+    edges = graph->toEdgeListBFS();
+    LOG_TRACE("edgeList size: {}", edges.size());
 
     std::unordered_set<ActorNode*> seenActors;
 
-    for (const auto& edge : edgeList) {
+    for (const auto& edge : edges) {
         auto srcNode = edge.srcNodePtr.lock();
         auto dstNode = edge.dstNodePtr.lock();
 
@@ -114,11 +114,12 @@ ErrorCode Pipeline::Impl::Init() {
     CHECK(actorModuleMap.size() == actorOrderedNodes.size(), "actorModuleMap size != actorOrderedNodes size, [{} != {}]",
           actorModuleMap.size(), actorOrderedNodes.size());
 
+    BuildTopologicalOrder();
     return ErrorCode::SUCCESS;
 }
 
-void Pipeline::Impl::BuildTopologicalOrder(std::vector<std::string>& order) const {
-    order.clear();
+void Pipeline::Impl::BuildTopologicalOrder() {
+    topologicalOrder.clear();
     if (!graph) {
         return;
     }
@@ -135,7 +136,7 @@ void Pipeline::Impl::BuildTopologicalOrder(std::vector<std::string>& order) cons
     for (const auto& name : rank) {
         indegree[name.first] = 0;
     }
-    for (const auto& edge : graph->toEdgeListBFS()) {
+    for (const auto& edge : edges) {
         const auto src = edge.srcNodePtr.lock();
         const auto dst = edge.dstNodePtr.lock();
         if (!src || !dst || src->name == dst->name) {
@@ -159,7 +160,7 @@ void Pipeline::Impl::BuildTopologicalOrder(std::vector<std::string>& order) cons
     while (!ready.empty()) {
         const std::string name = ready.begin()->second;
         ready.erase(ready.begin());
-        order.push_back(name);
+        topologicalOrder.push_back(name);
         const auto it = downstream.find(name);
         if (it == downstream.end()) {
             continue;

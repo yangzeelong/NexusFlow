@@ -102,10 +102,8 @@ nexusflow::Any convertYamlNodeToAny(const YAML::Node& node) {
     }
 }
 
-std::unique_ptr<Graph> CreateGraphFromYaml(const std::string& configPath) {
+std::unique_ptr<Graph> CreateGraphFromYaml(const YAML::Node& root, const std::string& configPath) {
     try {
-        YAML::Node root = YAML::LoadFile(configPath);
-
         const YAML::Node& graph_yaml = root["graph"];
         if (!graph_yaml) {
             LOG_ERROR("YAML configuration must contain a 'graph' root node in '{}'", configPath);
@@ -224,6 +222,18 @@ std::unique_ptr<Graph> CreateGraphFromYaml(const std::string& configPath) {
         // convertYamlNodeToAny() throws std::runtime_error for unsupported node
         // types, and value conversion can throw too. A bad config file must not
         // propagate an exception to the caller.
+        LOG_ERROR("Failed to build a graph from '{}': {}", configPath, e.what());
+        return nullptr;
+    }
+}
+
+std::unique_ptr<Graph> CreateGraphFromYaml(const std::string& configPath) {
+    try {
+        return CreateGraphFromYaml(YAML::LoadFile(configPath), configPath);
+    } catch (const YAML::Exception& e) {
+        LOG_ERROR("Failed to process YAML file '{}' due to a parsing error: {}", configPath, e.what());
+        return nullptr;
+    } catch (const std::exception& e) {
         LOG_ERROR("Failed to build a graph from '{}': {}", configPath, e.what());
         return nullptr;
     }
