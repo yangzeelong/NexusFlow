@@ -39,15 +39,21 @@ struct EdgeSnapshot {
     std::uint64_t pushedTotal = 0;
     /// Messages popped out of this edge.
     std::uint64_t poppedTotal = 0;
-    /// Messages destroyed before a consumer took them: the backlog a
-    /// Pipeline::Stop() discards, plus everything evicted by the drop-oldest
-    /// queue policy (QueueFullPolicy::kDropOldest).
+    /// Messages this edge lost while the pipeline ran: a kDropCurrent refusal
+    /// (the message never entered the queue) plus every message the kDropOldest
+    /// policy evicted to make room.
     ///
     /// Charged to the edge and never to a module's droppedTotal: the producer
     /// counted the message as processed and pushed, and no consumer ever popped
     /// it, so either module would be counting somebody else's loss.
+    std::uint64_t droppedTotal = 0;
+    /// Messages shutdown destroyed: the backlog Pipeline::Stop() clears plus any
+    /// push a closed queue refused. Both never reach a consumer.
     ///
-    /// pushedTotal == poppedTotal + size + discardedTotal always holds.
+    /// The ledger is a two-sided bound, not an equality: every pushed message is
+    /// popped, still queued, evicted (the eviction part of droppedTotal) or
+    /// cleared, while a kDropCurrent refusal and a closed push rejection never
+    /// entered pushedTotal at all.
     std::uint64_t discardedTotal = 0;
 
     /// "from -> to", the name a profile and a log line use.

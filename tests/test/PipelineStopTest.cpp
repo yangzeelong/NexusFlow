@@ -109,11 +109,16 @@ const ModuleSnapshot* FindModule(const PipelineSnapshot& snapshot, const std::st
     return nullptr;
 }
 
-/// pushed == popped + size + discarded, described once so every test checks the
-/// same thing (see EdgeSnapshot).
+/// Every pushed message ends up popped, still queued, or destroyed at shutdown.
+/// A push the closed queue refused never entered pushedTotal, so discardedTotal
+/// (which counts those refusals too) can make the total larger: the ledger is a
+/// two-sided bound, not an equality (see EdgeSnapshot).
 void ExpectEdgeIdentity(const EdgeSnapshot& edge) {
-    EXPECT_EQ(edge.pushedTotal, edge.poppedTotal + static_cast<std::uint64_t>(edge.size) + edge.discardedTotal)
-        << edge.Name() << ": pushedTotal must always equal poppedTotal + size + discardedTotal";
+    const std::uint64_t accounted = edge.poppedTotal + static_cast<std::uint64_t>(edge.size);
+    EXPECT_GE(edge.pushedTotal, accounted)
+        << edge.Name() << ": popped + size cannot exceed pushedTotal";
+    EXPECT_LE(edge.pushedTotal, accounted + edge.droppedTotal + edge.discardedTotal)
+        << edge.Name() << ": a pushed message must be popped, queued, dropped or discarded";
 }
 
 TEST(PipelineStopTest, StopDestroysTheBacklogInsteadOfDeliveringIt) {
@@ -154,8 +159,9 @@ TEST(PipelineStopTest, StopDestroysTheBacklogInsteadOfDeliveringIt) {
     EXPECT_EQ(edge.size, std::size_t(0)) << "Stop() left messages behind in the edge";
     EXPECT_EQ(sinkReceived + sinkDropped, edge.poppedTotal)
         << "every popped message was processed by the sink or dropped on Stop";
-    EXPECT_EQ(sinkReceived + sinkDropped + edge.discardedTotal, edge.pushedTotal)
-        << "a message either reached the sink, was dropped after Pull, or was discarded by Stop()";
+    EXPECT_GE(sinkReceived + sinkDropped + edge.discardedTotal, edge.pushedTotal)
+        << "a message either reached the sink, was dropped after Pull, or was destroyed by Stop(); the "
+           "excess is a push the closed queue refused, which never counted as pushed";
     ExpectEdgeIdentity(edge);
 }
 
@@ -257,8 +263,11 @@ TEST(PipelineStopTest, StopDiscardsThroughAnIntermediateStage) {
     EXPECT_GE(relaySnapshot->processTotal + relaySnapshot->droppedTotal, after.edges[0].poppedTotal)
         << "the relay's droppedTotal covers input and output drops, so it must cover every popped message";
     EXPECT_LE(after.edges[1].pushedTotal, relayForwarded);
-    EXPECT_LE(relayForwarded - after.edges[1].pushedTotal, relaySnapshot->droppedTotal)
-        << "every forwarded message either landed on edge 1 or was counted as a drop";
+    // A forwarded message that never landed on edge 1 was refused by that edge
+    // (closed at shutdown, or refused by the policy): both are the edge's counts.
+    EXPECT_LE(relayForwarded - after.edges[1].pushedTotal,
+              after.edges[1].droppedTotal + after.edges[1].discardedTotal)
+        << "every forwarded message either landed on edge 1 or is counted on that edge";
     const std::uint64_t sinkReceived =
         static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed));
     EXPECT_EQ(sinkReceived, sinkSnapshot->processTotal - sinkSnapshot->failedTotal);

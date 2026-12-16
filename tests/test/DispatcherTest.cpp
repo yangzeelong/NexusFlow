@@ -27,7 +27,9 @@ TEST(DispatcherTest, BroadcastWithNoSubscribersIsANoOp) {
 
     dispatcher.Broadcast(MakeMessage(1));
 
-    EXPECT_EQ(dispatcher.DroppedCount(), static_cast<std::uint64_t>(0));
+    std::unordered_map<const MessageQueue*, std::uint64_t> drops;
+    dispatcher.CollectEdgeDropCounts(drops);
+    EXPECT_TRUE(drops.empty()) << "a dispatcher without edges has nothing to charge";
 }
 
 TEST(DispatcherTest, SendToReportsDeliveredMessage) {
@@ -65,10 +67,9 @@ TEST(DispatcherTest, BroadcastCopiesToEverySubscriber) {
     EXPECT_EQ(second.getSize(), static_cast<std::size_t>(1));
 }
 
-TEST(DispatcherTest, DropCurrentNamesTheFullOutput) {
-    // With several subscribers, the drop policy refuses the whole message as
-    // soon as any one edge is full. The drop notice must name that edge, not an
-    // arbitrary subscriber that still has room.
+TEST(DispatcherTest, DropCurrentRefusesOnlyTheFullEdge) {
+    // Each edge is decided on its own: the full one refuses its copy and is
+    // charged for it, the roomy one still receives the broadcast.
     dispatcher::Dispatcher dispatcher;
 
     MessageQueue roomy(4);
@@ -85,8 +86,47 @@ TEST(DispatcherTest, DropCurrentNamesTheFullOutput) {
     ASSERT_TRUE(dispatcher.TakeDropEvent(event));
     ASSERT_NE(event.to, nullptr);
     EXPECT_EQ(*event.to, "full");
-    EXPECT_EQ(roomy.getSize(), static_cast<std::size_t>(0));
-    EXPECT_EQ(dispatcher.PolicyDroppedCount(), static_cast<std::uint64_t>(1));
+    EXPECT_EQ(event.reason, DropReason::kQueueFull);
+    EXPECT_EQ(roomy.getSize(), static_cast<std::size_t>(1))
+        << "a refusal on one edge must not swallow the other edges' copies";
+
+    std::unordered_map<const MessageQueue*, std::uint64_t> drops;
+    dispatcher.CollectEdgeDropCounts(drops);
+    EXPECT_EQ(drops[&full], static_cast<std::uint64_t>(1));
+    EXPECT_EQ(drops[&roomy], static_cast<std::uint64_t>(0));
+}
+
+// Fan-out under kDropCurrent: every full edge refuses and is charged on its own,
+// the edge with room still receives the copy, and OnDropped still reports once per
+// invocation with the count of what this call actually refused.
+TEST(DispatcherTest, DropCurrentChargesEachFullEdgeSeparately) {
+    dispatcher::Dispatcher dispatcher;
+
+    MessageQueue first(1);
+    MessageQueue second(1);
+    MessageQueue roomy(4);
+    dispatcher.AddSubscriber("first", ViewPtr<MessageQueue>{&first});
+    dispatcher.AddSubscriber("second", ViewPtr<MessageQueue>{&second});
+    dispatcher.AddSubscriber("roomy", ViewPtr<MessageQueue>{&roomy});
+    dispatcher.SetQueueFullPolicy(QueueFullPolicy::kDropCurrent);
+
+    ASSERT_TRUE(first.push(MakeMessage(1)));
+    ASSERT_TRUE(second.push(MakeMessage(2)));
+
+    dispatcher.Broadcast(MakeMessage(3));
+
+    std::unordered_map<const MessageQueue*, std::uint64_t> drops;
+    dispatcher.CollectEdgeDropCounts(drops);
+    EXPECT_EQ(drops[&first], static_cast<std::uint64_t>(1));
+    EXPECT_EQ(drops[&second], static_cast<std::uint64_t>(1));
+    EXPECT_EQ(drops[&roomy], static_cast<std::uint64_t>(0));
+    EXPECT_EQ(roomy.getSize(), static_cast<std::size_t>(1));
+
+    // One notice for the invocation, with the number of refused edges.
+    dispatcher::Dispatcher::DropEvent event;
+    ASSERT_TRUE(dispatcher.TakeDropEvent(event));
+    EXPECT_EQ(event.count, static_cast<std::uint64_t>(2));
+    EXPECT_FALSE(dispatcher.TakeDropEvent(event)) << "only one notice per invocation";
 }
 
 TEST(DispatcherTest, SendToKeepsQueueFullReasonWhileShuttingDown) {
@@ -105,5 +145,7 @@ TEST(DispatcherTest, SendToKeepsQueueFullReasonWhileShuttingDown) {
     dispatcher::Dispatcher::DropEvent event;
     ASSERT_TRUE(dispatcher.TakeDropEvent(event));
     EXPECT_EQ(event.reason, DropReason::kQueueFull);
-    EXPECT_EQ(dispatcher.PolicyDroppedCount(), static_cast<std::uint64_t>(1));
+    std::unordered_map<const MessageQueue*, std::uint64_t> drops;
+    dispatcher.CollectEdgeDropCounts(drops);
+    EXPECT_EQ(drops[&queue], static_cast<std::uint64_t>(1));
 }

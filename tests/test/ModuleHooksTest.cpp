@@ -315,7 +315,7 @@ TEST(ModuleHooksTest, OnDroppedStaysOffWhenTheModuleDoesNotAskForIt) {
     const ModuleSnapshot* sourceSnap = FindModule(after, "silent-drop-source");
     ASSERT_NE(sourceSnap, nullptr);
     ASSERT_EQ(after.edges.size(), std::size_t(1));
-    EXPECT_GT(sourceSnap->droppedTotal, std::uint64_t(0))
+    EXPECT_GT(after.edges[0].droppedTotal, std::uint64_t(0))
         << "the test needs actual kDropCurrent refusals to be meaningful";
     EXPECT_EQ(source->droppedCalls.load(), 0);
     EXPECT_EQ(source->droppedCount.load(), std::uint64_t(0));
@@ -378,9 +378,9 @@ TEST(ModuleHooksTest, OnDroppedReportsEvictedMessagesAndAgreesWithTheEdgeCount) 
 
     const PipelineSnapshot after = pipeline->GetSnapshot();
     ASSERT_EQ(after.edges.size(), std::size_t(1));
-    EXPECT_GT(after.edges[0].discardedTotal, std::uint64_t(0));
-    EXPECT_EQ(source->evictedCount.load(), after.edges[0].discardedTotal)
-        << "every eviction is one dropped message and one edge discard";
+    EXPECT_GT(after.edges[0].droppedTotal, std::uint64_t(0));
+    EXPECT_EQ(source->evictedCount.load(), after.edges[0].droppedTotal)
+        << "every eviction is one dropped message on that edge";
     EXPECT_EQ(source->lastDropReason, DropReason::kEvicted) << "the final notice must be an eviction";
 }
 
