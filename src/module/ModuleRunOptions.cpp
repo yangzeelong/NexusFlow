@@ -18,11 +18,15 @@ ModuleRunOptions ModuleRunOptions::Load(const Config& config, const std::string&
                               "message instead.";
     }
 
-    // The aggregate timer switched from the old name profileTimers to the
-    // ModuleProfiler name; fail fast instead of silently leaving it disabled.
+    // Aggregate module metrics switched from profileTimers to moduleMetrics;
+    // fail fast instead of silently leaving them disabled.
     if (configMap.find("profileTimers") != configMap.end() && options.configError.empty()) {
         options.configError = "Module '" + moduleName +
-                              "' uses the removed key 'profileTimers'; use 'moduleProfiler' instead.";
+                              "' uses the removed key 'profileTimers'; use 'moduleMetrics' instead.";
+    }
+    if (configMap.find("moduleProfiler") != configMap.end() && options.configError.empty()) {
+        options.configError = "Module '" + moduleName +
+                              "' uses the removed key 'moduleProfiler'; use 'moduleMetrics' instead.";
     }
 
     int joinTimeoutMs = config.GetValueOrDefault<int>("joinTimeoutMs", -1);
@@ -43,7 +47,7 @@ ModuleRunOptions ModuleRunOptions::Load(const Config& config, const std::string&
     options.sourceIdleMs = sourceIdleMs;
 
     options.syncInputs = config.GetValueOrDefault<bool>("syncInputs", options.syncInputs);
-    options.moduleProfiler = config.GetValueOrDefault<bool>("moduleProfiler", options.moduleProfiler);
+    options.moduleMetrics = config.GetValueOrDefault<bool>("moduleMetrics", options.moduleMetrics);
     return options;
 }
 

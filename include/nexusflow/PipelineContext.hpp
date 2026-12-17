@@ -58,7 +58,7 @@ public:
 
     /// Per-pipeline timer registry. Modules instrumented with the TIMER_* macros
     /// still report to the process-wide registry; use Profiler() directly (or
-    /// the worker's `moduleProfiler` path) when timings must stay isolated.
+    /// the worker's `moduleMetrics` path) when timings must stay isolated.
     profiling::MetricsCollector& Profiler() { return m_profiler; }
 
     /**
@@ -129,16 +129,15 @@ public:
      * roughly 2x the end-to-end throughput, so it is **off by default**.
      *
      * Chainable with the other setters:
-     *     pipeline->GetContext()->SetSink(sink).EnableMessageProfiler();
+     *     pipeline->GetContext()->SetSink(sink).EnableMessageMetrics();
      *
      * Safe to call while the pipeline runs; modules observe the change on their
-     * next message. A module can also opt in on its own through
-     * Module::SetMessageProfilerEnabled().
+     * next message. This is the only per-message timing switch.
      */
-    PipelineContext& EnableMessageProfiler(bool enabled = true);
+    PipelineContext& EnableMessageMetrics(bool enabled = true);
 
     /// Whether this pipeline's modules record per-message stage timings.
-    bool MessageProfilerEnabled() const;
+    bool MessageMetricsEnabled() const;
 
     /**
      * @brief Sets how many host threads drive the modules of this pipeline.
@@ -224,9 +223,9 @@ private:
     mutable std::mutex m_runErrorMutex;
     ErrorCode m_runErrorCode = ErrorCode::SUCCESS;
     std::string m_runErrorMessage;
-    /// See EnableMessageProfiler(): pressing this switch is the only pipeline-wide
+    /// See EnableMessageMetrics(): pressing this switch is the only pipeline-wide
     /// reason to pay for the per-message timing map.
-    std::atomic<bool> m_messageProfilerEnabled{false};
+    std::atomic<bool> m_messageMetricsEnabled{false};
     /// 0 means one thread per module; see WithThreadPoolSize().
     std::atomic<std::size_t> m_threadPoolSize{0};
     /// See WithThreadPoolMapping(); stored as int like the other enums.

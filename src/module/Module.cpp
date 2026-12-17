@@ -1,6 +1,5 @@
 #include "nexusflow/Module.hpp"
 #include "dispatcher/Dispatcher.hpp"
-#include "module/MessageProfiler.hpp"
 #include "module/ModuleRuntime.hpp"
 #include "nexusflow/Config.hpp"
 #include "nexusflow/ErrorCode.hpp"
@@ -15,8 +14,7 @@
 
 namespace nexusflow {
 
-Module::Module(std::string name)
-    : m_moduleName(std::move(name)), m_messageProfiler(new MessageProfiler(m_moduleName)) {
+Module::Module(std::string name) : m_moduleName(std::move(name)) {
     LOG_TRACE("Module '{}' created.", m_moduleName);
 }
 
@@ -46,7 +44,7 @@ void Module::ResetInterruptedInvocation() {
     }
     ClearStagedOutput();
     m_inProcess = false;
-    m_messageProfiler->Discard();
+    DiscardMessageTiming();
 }
 
 bool Module::InvokeProcess(Message& inputMessage) {
@@ -59,9 +57,9 @@ bool Module::InvokeProcess(Message& inputMessage) {
 
     // Copying the upstream timing map on every message is the single largest cost
     // of the framework hot path, so it only happens when someone opted in.
-    const bool captureTiming = CapturesMessageProfiler();
+    const bool captureTiming = m_contextRaw != nullptr && m_contextRaw->MessageMetricsEnabled();
     if (captureTiming) {
-        m_messageProfiler->Begin(inputMessage.GetMetaData());
+        BeginMessageTiming(inputMessage.GetMetaData());
     }
 
     m_inProcess = true;
@@ -71,12 +69,12 @@ bool Module::InvokeProcess(Message& inputMessage) {
         m_inProcess = false;
         ClearStagedOutput();
         if (captureTiming) {
-            m_messageProfiler->Discard();
+            DiscardMessageTiming();
         }
         throw;
     }
 
-    const double elapsedMs = captureTiming ? m_messageProfiler->End() : 0.0;
+    const double elapsedMs = captureTiming ? EndMessageTiming() : 0.0;
     m_inProcess = false;
 
     if (m_contractViolated) {
@@ -85,7 +83,7 @@ bool Module::InvokeProcess(Message& inputMessage) {
         // successful: drop it and report the invocation as failed.
         ClearStagedOutput();
         if (captureTiming) {
-            m_messageProfiler->Discard();
+            DiscardMessageTiming();
         }
         throw std::logic_error("Module '" + m_moduleName +
                                "' emitted more than one output in a single Process(); "
@@ -100,7 +98,7 @@ bool Module::InvokeProcess(Message& inputMessage) {
         ClearStagedOutput();
     }
     if (captureTiming) {
-        m_messageProfiler->Discard();
+        DiscardMessageTiming();
     }
     EmitPendingDropNotice();
 
@@ -113,7 +111,7 @@ void Module::CommitStagedOutput(StagedOutput& output, bool captureTiming) {
     // a copy would pay one shared_ptr refcount round trip per hop.
     Message routed = std::move(output.message);
     if (captureTiming) {
-        m_messageProfiler->Commit(routed.MetaData());
+        CommitMessageTiming(routed.MetaData());
     }
 
     if (output.named) {
@@ -127,6 +125,42 @@ void Module::CommitStagedOutput(StagedOutput& output, bool captureTiming) {
     } else if (m_dispatcherPtr != nullptr) {
         LOG_TRACE("Module '{}' broadcasting message.", m_moduleName);
         m_dispatcherPtr->Broadcast(std::move(routed));
+    }
+}
+
+void Module::BeginMessageTiming(const MessageMeta& inputMeta) {
+    m_messageTimingCapturing = true;
+    m_messageTimingInput = inputMeta.GetMessageTimings();
+    m_messageTimingStart = time::Now();
+}
+
+double Module::EndMessageTiming() {
+    if (!m_messageTimingCapturing) {
+        return 0.0;
+    }
+    m_messageTimingElapsedMs =
+        std::chrono::duration<double, std::milli>(time::Now() - m_messageTimingStart).count();
+    return m_messageTimingElapsedMs;
+}
+
+void Module::CommitMessageTiming(MessageMeta& outputMeta) const {
+    if (!m_messageTimingCapturing) {
+        return;
+    }
+    auto& timings = outputMeta.MutableMessageTimings();
+    for (const auto& entry : m_messageTimingInput) {
+        if (timings.find(entry.first) == timings.end()) {
+            timings[entry.first] = entry.second;
+        }
+    }
+    timings[m_moduleName] = m_messageTimingElapsedMs;
+}
+
+void Module::DiscardMessageTiming() {
+    m_messageTimingCapturing = false;
+    m_messageTimingElapsedMs = 0.0;
+    if (!m_messageTimingInput.empty()) {
+        m_messageTimingInput.clear();
     }
 }
 
@@ -212,17 +246,6 @@ void Module::AttachContext(std::shared_ptr<PipelineContext> context) {
 }
 
 std::shared_ptr<PipelineContext> Module::GetContext() const { return m_context; }
-
-void Module::SetMessageProfilerEnabled(bool enabled) {
-    m_messageProfilerEnabled = enabled;
-    m_messageProfiler->SetEnabled(enabled);
-}
-
-bool Module::MessageProfilerEnabled() const { return m_messageProfilerEnabled; }
-
-bool Module::CapturesMessageProfiler() const {
-    return m_messageProfiler->Enabled() || (m_contextRaw != nullptr && m_contextRaw->MessageProfilerEnabled());
-}
 
 void Module::SetDispatcher(const std::shared_ptr<dispatcher::Dispatcher>& dispatcher) { m_dispatcherPtr = dispatcher; }
 

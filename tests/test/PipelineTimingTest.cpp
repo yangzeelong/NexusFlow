@@ -63,7 +63,7 @@ TEST(PipelineTimingTest, OutputMessagesCarryUpstreamModuleTimings) {
                         .Connect(source->GetModuleName(), sink->GetModuleName())
                         .Build(8);
     ASSERT_NE(pipeline, nullptr);
-    pipeline->GetContext()->EnableMessageProfiler();
+    pipeline->GetContext()->EnableMessageMetrics();
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
     std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
@@ -75,7 +75,7 @@ TEST(PipelineTimingTest, OutputMessagesCarryUpstreamModuleTimings) {
 
 // Pins the shipped default. Propagating stage timings deep-copies a map on every
 // hop, which measured roughly 2x the end-to-end throughput, so a pipeline that
-// never calls PipelineContext::EnableMessageProfiler() must not pay it.
+// never calls PipelineContext::EnableMessageMetrics() must not pay it.
 TEST(PipelineTimingTest, MessageProfilingIsOffByDefault) {
     auto source = std::make_shared<TimingSourceModule>("source");
     auto sink = std::make_shared<TimingSinkModule>("sink");

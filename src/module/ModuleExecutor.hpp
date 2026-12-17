@@ -1,7 +1,7 @@
 #ifndef NEXUSFLOW_MODULE_MODULE_EXECUTOR_HPP
 #define NEXUSFLOW_MODULE_MODULE_EXECUTOR_HPP
 
-#include "ModuleProfiler.hpp"
+#include "ModuleMetrics.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -47,7 +47,7 @@ private:
     };
 
     void RunJoin();
-    InvocationResult InvokeOnce(Message& message, ModuleProfiler::ProcessScope* processScope = nullptr,
+    InvocationResult InvokeOnce(Message& message, ModuleMetrics::ProcessScope* processScope = nullptr,
                                 bool joined = false);
     bool DropPulledMessageIfStopping();
     bool TryPullMessage(Message& out);

@@ -125,16 +125,15 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 ### 10. Metrics 命名与专用 Metrics 重构（待讨论）
 
-背景：`ModuleProfiler` 目前同时持有始终开启的 `ModuleCounters` 与可选的
-`PROCESS`/`WAIT` 聚合计时，`MessageProfiler` 实际负责逐消息 timing map，
-`MetricsCollector` 仍包含自动打印策略等与“专用 Metrics”关系不大的机制。
-名称与职责尚未收口。
+背景：`ModuleMetrics` 负责模块级 `PROCESS`/`WAIT` 聚合计时和计数器镜像，
+逐消息 timing map 已并回 `Module` 私有实现；`MetricsCollector` 仍包含自动打印策略
+等与“专用 Metrics”关系不大的机制。
 
-当前状态：`ModuleProfiler` 始终记录 `PROCESS`/`WAIT` 聚合耗时，计数由模块
-`ModuleCounters` 维护并镜像到 `ModuleProfiler`/`MetricsCollector`；
-`MessageProfiler` 负责逐消息 timing map。聚合与逐消息输出的职责、命名仍待收口。
+当前状态：`ModuleMetrics` 始终记录 `PROCESS`/`WAIT` 聚合耗时，计数由模块
+`ModuleCounters` 维护并镜像到 `ModuleMetrics`/`MetricsCollector`；逐消息计时只由
+`PipelineContext::EnableMessageMetrics()` 控制，不再有 `MessageProfiler` 类或模块级开关。
 
-- [ ] 确认模块侧命名：`ModuleProfiler` → `ModuleMetrics`，`MessageProfiler` → `MessageTimings`，配置键 `moduleProfiler` → `moduleTimings`
+- [x] 删除模块级逐消息计时 API 与独立 `MessageProfiler` 类，合并进 `Module` 私有实现；配置键 `moduleMetrics`
 - [ ] 确认是否把 `profiling::MetricsCollector` 替换为专用轻量 `metrics::Registry`（去掉 `TimerPrintPolicy` / 自动打印 / thread-local 启停等重机制），以及是否保留 p95/p99 滑窗
 - [ ] 确认是否把 `PipelineContext::Metric` 自报指标并入同一 metrics registry
 - [ ] 讨论结论回写 Notion 讨论页 §8 后再决定是否实施

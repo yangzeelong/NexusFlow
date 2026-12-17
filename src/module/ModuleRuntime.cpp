@@ -37,7 +37,7 @@ ModuleRuntime::ModuleRuntime(const std::shared_ptr<Module>& module, const Config
     if (m_module) {
         m_module->SetDispatcher(m_dispatcher);
         m_options = ModuleRunOptions::Load(config, m_module->GetModuleName());
-        m_moduleProfiler.Init(m_module->GetModuleName(), m_options.moduleProfiler, Profiler());
+        m_moduleMetrics.Init(m_module->GetModuleName(), m_options.moduleMetrics, MetricsRegistry());
     }
 }
 
@@ -207,7 +207,7 @@ PoolStepResult ModuleRuntime::RunStep() {
     return m_executor.RunStep();
 }
 
-profiling::MetricsCollector& ModuleRuntime::Profiler() {
+profiling::MetricsCollector& ModuleRuntime::MetricsRegistry() {
     return m_context ? m_context->Profiler() : ::nexusflow::profiling::MetricsCollector::Instance();
 }
 
@@ -239,8 +239,8 @@ void ModuleRuntime::WaitUntilExited() {
 
 void ModuleRuntime::MarkExited() { PublishExit(); }
 
-std::string ModuleRuntime::NormalizeProfilingLabel(const std::string& moduleName) {
-    return ModuleProfiler::NormalizeLabel(moduleName);
+std::string ModuleRuntime::NormalizeMetricsLabel(const std::string& moduleName) {
+    return ModuleMetrics::NormalizeLabel(moduleName);
 }
 
 } // namespace nexusflow

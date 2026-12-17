@@ -86,7 +86,7 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   Payload。
 - 新增 `profiling::MetricsCollector` 计数器接口：`CounterSnapshot`、`CounterHandle`、
   `InternCounter()`、`IncrementCounter()`、`GetCounter()`、`CounterSnapshots()`；
-  counter 与 timer 句柄属于独立命名空间。启用 `moduleProfiler` 的模块还会自动记录
+  counter 与 timer 句柄属于独立命名空间。启用 `moduleMetrics` 的模块还会自动记录
   `<MODULE>_DROPPED`、`<MODULE>_FAILED`、`<MODULE>_JOIN_EXPIRED` 累计计数，不进入
   `MetricSamples`。
 
@@ -121,11 +121,12 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   决定是否跳出当前槽的 turn 预算，不新增状态查询接口；`kStepTurns` / `kTurnBudget` 数值不变。
 - 模块级 profiling 标签改为模块名在前的大写形式：`Worker.Process.<module>` →
   `<MODULE>_PROCESS`、`Worker.Wait.<module>` → `<MODULE>_WAIT`。模块名按 ASCII 标识符规则
-  规范化，`Pipeline::Init()` 预检启用 `moduleProfiler` 的模块标签冲突。
+  规范化，`Pipeline::Init()` 预检启用 `moduleMetrics` 的模块标签冲突。
 - `ModuleRuntime` 保留为门面与宿主（接线、生命周期、线程归属、退出处理、查询转发），
   执行内核拆为唯一有状态内部类 `ModuleExecutor`；配置解析结果和计数器降为纯值对象
-  `ModuleRunOptions`、`ModuleCounters`。模块侧计时拆成 `ModuleProfiler`（聚合
-  `PROCESS`/`WAIT` 与计数器镜像）和 `MessageProfiler`（逐消息 timing map）。
+  `ModuleRunOptions`、`ModuleCounters`。模块侧聚合计时收敛为内部 `ModuleMetrics`
+  （`PROCESS`/`WAIT` 与计数器镜像）；逐消息 timing map 合并进 `Module` 私有实现，
+  不再单独成类。
   `RunStep()` 返回 `PoolStepResult{didWork, blocked}`，取代 `RunStep()` +
   `BlockedOnOutputs()` 的成对协议；`ThreadPool` 在轮次内聚合阻塞状态。以上均为
   `src/` 内部实现，`Process(Message&)` 签名与线程模型不变。
@@ -134,13 +135,14 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `SetModuleTimingMs()` → `messageTimingMs` / `GetMessageTimings()` /
   `MutableMessageTimings()` / `SetMessageTimingMs()`；
   `PipelineContext::EnableModuleTimings()` / `ModuleTimingsEnabled()` →
-  `EnableMessageProfiler()` / `MessageProfilerEnabled()`；
-  `Module::SetModuleTimingsEnabled()` / `ModuleTimingsEnabled()` /
-  `CapturesModuleTimings()` → `SetMessageProfilerEnabled()` / `MessageProfilerEnabled()` /
-  `CapturesMessageProfiler()`；`Module::NoteBlockedWait()` → `ReportBlockedWaitEnded()`，
+  `EnableMessageMetrics()` / `MessageMetricsEnabled()`；
+  删除模块级逐消息计时方法 `Module::SetModuleTimingsEnabled()` /
+  `ModuleTimingsEnabled()` / `CapturesModuleTimings()`，逐消息计时只由 pipeline 级
+  `PipelineContext::EnableMessageMetrics()` 控制；
+  `Module::NoteBlockedWait()` → `ReportBlockedWaitEnded()`，
   `Module::DiscardPendingOutputs()` → `ResetInterruptedInvocation()`。
-  配置键 `profileTimers` 改为 `moduleProfiler`；仍使用旧键的模块在启动配置检查时直接
-  报错并提示改用新键，不会静默关闭。
+  配置键 `profileTimers` 改为 `moduleMetrics`；仍使用旧键 `profileTimers` 或
+  `moduleProfiler` 的模块在启动配置检查时直接报错并提示改用新键，不会静默关闭。
 - Process 统计改为按调用次数：`ModuleSnapshot::processTotal`（原 `processedTotal`）统计全部
   `Process` 调用，成功与失败都计入，Source 空输出与 Join 调用同样算一次；`failedTotal` 是
   它的子集，成功数由两者相减得出。删除内部手工记账入口 `RecordFailed()`：失败只由真实
@@ -215,12 +217,14 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `GetModuleTimings()`/`MutableModuleTimings()`/`SetModuleTimingMs()` →
   `GetMessageTimings()`/`MutableMessageTimings()`/`SetMessageTimingMs()`；
   `PipelineContext::EnableModuleTimings()`/`ModuleTimingsEnabled()` →
-  `EnableMessageProfiler()`/`MessageProfilerEnabled()`；
-  `Module::SetModuleTimingsEnabled()`/`ModuleTimingsEnabled()`/`CapturesModuleTimings()` →
-  `SetMessageProfilerEnabled()`/`MessageProfilerEnabled()`/`CapturesMessageProfiler()`；
+  `EnableMessageMetrics()`/`MessageMetricsEnabled()`；
+  删除模块级逐消息计时方法 `Module::SetModuleTimingsEnabled()`/
+  `ModuleTimingsEnabled()`/`CapturesModuleTimings()`，只保留 pipeline 级
+  `PipelineContext::EnableMessageMetrics()`；
   `Module::NoteBlockedWait()` → `ReportBlockedWaitEnded()`，
   `Module::DiscardPendingOutputs()` → `ResetInterruptedInvocation()`；
-  YAML/`Config` 的 `profileTimers` → `moduleProfiler`（旧键会使模块启动失败并提示新键名）。
+  YAML/`Config` 的 `profileTimers` → `moduleMetrics`（旧键 `profileTimers` 或
+  `moduleProfiler` 会使模块启动失败并提示新键名）。
 
 ## [2.0.0-preview.1] - 2026-12-04
 

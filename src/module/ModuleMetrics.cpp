@@ -1,4 +1,4 @@
-#include "ModuleProfiler.hpp"
+#include "ModuleMetrics.hpp"
 
 #include <nexusflow/MetricsCollector.hpp>
 
@@ -38,7 +38,7 @@ std::size_t Utf8SequenceLength(const std::string& text, std::size_t index) {
 
 } // namespace
 
-std::string ModuleProfiler::NormalizeLabel(const std::string& moduleName) {
+std::string ModuleMetrics::NormalizeLabel(const std::string& moduleName) {
     std::string label;
     label.reserve(moduleName.size() + 1U);
     std::size_t index = 0;
@@ -64,7 +64,7 @@ std::string ModuleProfiler::NormalizeLabel(const std::string& moduleName) {
     return label;
 }
 
-void ModuleProfiler::Init(const std::string& moduleName, bool enabled, profiling::MetricsCollector& registry) {
+void ModuleMetrics::Init(const std::string& moduleName, bool enabled, profiling::MetricsCollector& registry) {
     m_enabled = false;
     m_registry = nullptr;
     m_processLabel.clear();
@@ -90,7 +90,7 @@ void ModuleProfiler::Init(const std::string& moduleName, bool enabled, profiling
     m_enabled = true;
 }
 
-ModuleProfiler::ProcessScope ModuleProfiler::BeginProcess(bool countSample, const char* file, int line) {
+ModuleMetrics::ProcessScope ModuleMetrics::BeginProcess(bool countSample, const char* file, int line) {
     if (!m_enabled || m_registry == nullptr || m_processTimer == 0) {
         return ProcessScope();
     }
@@ -102,7 +102,7 @@ ModuleProfiler::ProcessScope ModuleProfiler::BeginProcess(bool countSample, cons
     return scope;
 }
 
-ModuleProfiler::WaitScope ModuleProfiler::BeginWait(const char* file, int line) {
+ModuleMetrics::WaitScope ModuleMetrics::BeginWait(const char* file, int line) {
     if (!m_enabled || m_registry == nullptr || m_waitTimer == 0) {
         return WaitScope();
     }
@@ -111,31 +111,31 @@ ModuleProfiler::WaitScope ModuleProfiler::BeginWait(const char* file, int line) 
     return scope;
 }
 
-void ModuleProfiler::EndProcess() {
+void ModuleMetrics::EndProcess() {
     if (m_enabled && m_registry != nullptr && m_processTimer != 0) {
         m_registry->EndAverage(m_processTimer);
     }
 }
 
-void ModuleProfiler::EndWait() {
+void ModuleMetrics::EndWait() {
     if (m_enabled && m_registry != nullptr && m_waitTimer != 0) {
         m_registry->EndAverage(m_waitTimer);
     }
 }
 
-void ModuleProfiler::RecordDropped(std::uint64_t count) {
+void ModuleMetrics::RecordDropped(std::uint64_t count) {
     if (m_enabled && m_registry != nullptr && m_droppedCounter != 0 && count > 0) {
         m_registry->IncrementCounter(m_droppedCounter, count);
     }
 }
 
-void ModuleProfiler::RecordFailed(std::uint64_t count) {
+void ModuleMetrics::RecordFailed(std::uint64_t count) {
     if (m_enabled && m_registry != nullptr && m_failedCounter != 0 && count > 0) {
         m_registry->IncrementCounter(m_failedCounter, count);
     }
 }
 
-void ModuleProfiler::RecordJoinExpired(std::uint64_t count) {
+void ModuleMetrics::RecordJoinExpired(std::uint64_t count) {
     if (m_enabled && m_registry != nullptr && m_joinExpiredCounter != 0 && count > 0) {
         m_registry->IncrementCounter(m_joinExpiredCounter, count);
     }

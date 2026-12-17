@@ -144,27 +144,27 @@ TIMER_STOP_AVERAGE("detect.infer");
 
 ### 框架内置的模块级计时标签
 
-配置了 `moduleProfiler: true` 的模块由框架自己计时，标签固定为 `<MODULE>_PROCESS` 与
+配置了 `moduleMetrics: true` 的模块由框架自己计时，标签固定为 `<MODULE>_PROCESS` 与
 `<MODULE>_WAIT`（模块名在前，后缀区分计时区间）。模块名先规范化为 ASCII 标识符：保留
 字母、数字和下划线，小写转大写，其它字符逐一替换为 `_`（按 UTF-8 码点计：一个非 ASCII
 字符对应一个 `_`），数字开头补 `_`。
 
-`Pipeline::Init()` 会预检所有启用 `moduleProfiler` 的模块，规范化后标签冲突时 Init 直接
+`Pipeline::Init()` 会预检所有启用 `moduleMetrics` 的模块，规范化后标签冲突时 Init 直接
 返回失败并报告两个原始模块名与冲突标签，不会把两个模块的样本混进同一个聚合。未启用
-`moduleProfiler` 的模块不参与该预检。
+`moduleMetrics` 的模块不参与该预检。
 
-同一模块在启用 `moduleProfiler` 时还会记录三个累计计数器：
+同一模块在启用 `moduleMetrics` 时还会记录三个累计计数器：
 `<MODULE>_DROPPED`、`<MODULE>_FAILED`、`<MODULE>_JOIN_EXPIRED`。
 它们通过 `MetricsCollector::GetCounter()` / `CounterSnapshots()` 读取，不进入
 `MetricSamples`；`<MODULE>_PROCESS` 的 `items` 仍表示 `Process()` 调用次数。
 
-### 逐消息计时（`MessageProfiler`）
+### 逐消息计时（Module 私有实现）
 
-`PipelineContext::EnableMessageProfiler()` 或模块级 `Module::SetMessageProfilerEnabled(true)`
-打开逐消息计时。成功提交的输出消息在 `MessageMeta::GetMessageTimings()` 中携带按模块名
-索引的 `Process()` 耗时（毫秒），并随消息向下游传播；`MessageProfiler` 负责计时与调用
-边界，`MessageMeta` 中的 map 采用写时复制。该功能与 `moduleProfiler` 的聚合计时器分开：
-它默认关闭，不会写入 `MetricsCollector`。
+`PipelineContext::EnableMessageMetrics()` 是唯一开关，打开逐消息计时。成功提交的输出
+消息在 `MessageMeta::GetMessageTimings()` 中携带按模块名索引的 `Process()` 耗时
+（毫秒），并随消息向下游传播；计时状态与提交逻辑由 `Module` 私有实现，不再有独立的
+`MessageProfiler` 类，`MessageMeta` 中的 map 仍采用写时复制。该功能与 `moduleMetrics`
+的聚合计时器分开：它默认关闭，不会写入 `MetricsCollector`。
 
 ### 没有 QPS 字段，自己算
 
