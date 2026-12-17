@@ -202,7 +202,7 @@ Summary MakeSummary(const std::string& name, const SampleData& data) {
         ? 0.0 : data.sum / static_cast<double>(data.count);
     summary.min = data.min;
     summary.max = data.max;
-    summary.windowItems = static_cast<std::uint64_t>(data.recent.values.size());
+    summary.windowSamples = static_cast<std::uint64_t>(data.recent.values.size());
     summary.windowSpanMs = data.recent.SpanMs();
     summary.file = data.file;
     summary.line = data.line;
@@ -342,11 +342,11 @@ CompletedSample Metrics::Impl::RecordTimer(
 void Metrics::Impl::PrintStats(const Summary& summary) const {
     LOG_INFO("Execute '{}' for {} items cost: {:.3f} ms, "
              "avg: {:.3f} ms/item, p95/p99: {:.3f}/{:.3f} ms/item "
-             "(window: {} items / {:.1f} ms), "
+             "(window: {} samples / {:.1f} ms), "
              "min/max: {:.3f}/{:.3f} ms/item",
              summary.name, summary.count, summary.sum,
              summary.average, summary.p95, summary.p99,
-             summary.windowItems, summary.windowSpanMs,
+             summary.windowSamples, summary.windowSpanMs,
              summary.min, summary.max);
 }
 

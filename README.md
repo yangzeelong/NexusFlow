@@ -545,7 +545,7 @@ auto& metrics = GetContext()->GetMetrics();        // per pipeline, not global
 nexusflow::Summary summary;
 if (metrics.GetSummary("detect.infer", summary)) {
     // summary.count, summary.sum, summary.average, summary.min, summary.max,
-    // summary.p95, summary.p99, summary.last, summary.windowItems,
+    // summary.p95, summary.p99, summary.last, summary.windowSamples,
     // summary.windowSpanMs
 }
 ```
@@ -553,10 +553,11 @@ if (metrics.GetSummary("detect.infer", summary)) {
 `Summary::sum` is the raw sum of the recorded values. The remaining numeric fields
 describe a single item: a sample recorded with `items = N` contributes `value / N`
 per item, so the average and tail stay comparable even when one call covers a
-batch. The p95/p99 cover a recent window (`windowItems` samples spanning
-`windowSpanMs` milliseconds) while min/max cover the whole run. Both percentiles
-come from the same ordered window, and `windowItems` travels with the number
-because a p99 over 20 items is just the slowest of those 20, not a tail.
+batch. The p95/p99 cover a recent window (`windowSamples` recorded samples
+spanning `windowSpanMs` milliseconds) while min/max cover the whole run. Both
+percentiles come from the same ordered window, and `windowSamples` travels with
+the number because a p99 over 20 samples is just the slowest of those 20, not a
+tail.
 
 There is deliberately no throughput field: a rate is `count` divided by wall-clock
 time, and these samples are cumulative, so they cannot tell how long the run has

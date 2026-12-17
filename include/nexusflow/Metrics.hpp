@@ -17,6 +17,9 @@ struct CounterSnapshot {
 /// Aggregated view of one named sample series. `sum` is the raw sum of the
 /// recorded values; the remaining numeric fields describe one item, where a
 /// sample recorded with `items = N` contributes value / N per item.
+/// `count` is the cumulative item count (a sample with items=N adds N);
+/// `windowSamples` is the number of sample records in the recent window, not
+/// the sum of their items.
 struct Summary {
     std::string name;
     std::uint64_t count = 0;
@@ -27,7 +30,7 @@ struct Summary {
     double max = 0.0;
     double p95 = 0.0;
     double p99 = 0.0;
-    std::uint64_t windowItems = 0;
+    std::uint64_t windowSamples = 0;
     double windowSpanMs = 0.0;
     std::string file;
     int line = 0;

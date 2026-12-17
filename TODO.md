@@ -76,7 +76,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 ### 3. `docs/telemetry.md` 补 p99/窗口说明
 
-代码和 `README.md` 已有 p95/p99 + `windowItems`/`windowSpanMs`，`docs/telemetry.md` §3 还没跟上。
+代码和 `README.md` 已有 p95/p99 + `windowSamples`/`windowSpanMs`，`docs/telemetry.md` §3 还没跟上。
 
 - [ ] 更新 §3（**该目录约定不入库**：`git ls-files docs` 必须为 0）
 

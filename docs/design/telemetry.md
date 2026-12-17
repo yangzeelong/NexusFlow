@@ -140,12 +140,12 @@ TIMER_STOP_AVERAGE("detect.infer");
 | 字段 | 含义 |
 | --- | --- |
 | `name` | 指标名 |
-| `count` | 已计数的样本数（一次 `items=N` 就 +N） |
+| `count` | 累计 item 数（每条样本按 `items` 计数，默认 1；一次 `items=N` 就 +N） |
 | `sum` | 所有样本值的累加和（不是 `total`：它是值的累加） |
 | `last` | 最近一次样本的单条值 |
 | `average` / `min` / `max` | 全程的单条样本统计；`average = sum / count` |
 | `p95` / `p99` | 最近 1024 个样本窗口内的分位数，不是全程 |
-| `windowItems` / `windowSpanMs` | 该窗口的样本数与墙钟跨度 |
+| `windowSamples` / `windowSpanMs` | 该窗口内的样本记录数（不是 item 总数）与墙钟跨度 |
 | `file` / `line` | 第一次测量/样本记录的调用点 |
 
 `GetSummary(name, summary)` 返回是否存在该序列；`GetAllSummaries()` 返回全部非空
@@ -209,7 +209,7 @@ std::vector<double> recent = metrics.GetSamples("detect.frames");
 ```
 
 `Summary` 的 `count` / `sum` / `average` / `min` / `max` 表示累计聚合，
-`p95` / `p99` 与 `windowItems` / `windowSpanMs` 表示最近 1024 个样本窗口；
+`p95` / `p99` 与 `windowSamples` / `windowSpanMs` 表示最近 1024 个样本记录窗口；
 `file` / `line` 保留第一次记录的调用点。`GetAllSummaries()` 只返回有样本的序列，
 `GetSamples()` 只返回最近窗口内的原始值（按时间顺序）。没有句柄 API：名字就是键，
 所有写入和读取都经 `Metrics` 的单把互斥锁。

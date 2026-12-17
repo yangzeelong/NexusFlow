@@ -166,9 +166,9 @@ int main() {
             return 1;
         }
         for (const auto& sample : stats) {
-            LOG_INFO("metric {}: count={} avg={:.3f} ms p95={:.3f} ms p99={:.3f} ms window={} items / {:.1f} ms",
+            LOG_INFO("metric {}: count={} avg={:.3f} ms p95={:.3f} ms p99={:.3f} ms window={} samples / {:.1f} ms",
                      sample.name, sample.count, sample.average, sample.p95, sample.p99,
-                     sample.windowItems, sample.windowSpanMs);
+                     sample.windowSamples, sample.windowSpanMs);
         }
 
         // The Timed module logs once per handled message, all through the sink.

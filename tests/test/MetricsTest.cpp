@@ -166,7 +166,9 @@ TEST(MetricsTest, AggregationIsThreadSafe) {
     // 2 ms per measurement spread over 3 items.
     EXPECT_DOUBLE_EQ(stats.average, 2.0 / 3.0);
     EXPECT_DOUBLE_EQ(stats.max, 2.0 / 3.0);
-    EXPECT_EQ(stats.windowItems, static_cast<std::uint64_t>(kThreadCount * kItemsPerThread));
+    // Each AddSample call records one window sample; items only scale count/sum.
+    EXPECT_EQ(stats.windowSamples,
+              static_cast<std::uint64_t>(kThreadCount * kItemsPerThread));
 }
 
 TEST(MetricsTest, RepeatedSampleNamesAccumulateInOneSeries) {
@@ -256,10 +258,10 @@ TEST(MetricsTest, PercentilesCarryTheirWindow) {
         << "a tail percentile that never exceeds p95 would hide the spikes a "
            "pipeline actually stalls on";
 
-    // The window is described, not guessed: its size is what the percentiles
-    // were computed over, and its span is wall time between the oldest and the
-    // newest item still in it.
-    EXPECT_EQ(stats.windowItems, 100U);
+    // The window is described, not guessed: its sample count is what the
+    // percentiles were computed over, and its span is wall time between the
+    // oldest and the newest sample still in it.
+    EXPECT_EQ(stats.windowSamples, 100U);
     EXPECT_GT(stats.windowSpanMs, 0.0);
 }
 
@@ -278,7 +280,7 @@ TEST(MetricsTest, WindowStopsGrowingAtItsCapacity) {
     Summary stats;
     ASSERT_TRUE(metrics.GetSummary("test.percentile.capacity", stats));
     EXPECT_EQ(stats.count, 2000U);
-    EXPECT_EQ(stats.windowItems, 1024U);
+    EXPECT_EQ(stats.windowSamples, 1024U);
     EXPECT_DOUBLE_EQ(stats.sum, 10784.0);
     EXPECT_DOUBLE_EQ(stats.min, 1.0);
     EXPECT_DOUBLE_EQ(stats.max, 10.0);

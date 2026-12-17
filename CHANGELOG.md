@@ -238,7 +238,8 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `MetricsCollector::Instance()` → `Metrics::Instance()`，`StartAverage()`/`EndAverage()` →
   `StartTimer()`/`EndTimer()`，`Intern()`/`AddItems()`/`GetStats()`/`Snapshot()` →
   `AddSample()`/`GetSummary()`/`GetAllSummaries()`，`Scope()` → `ScopeTimer()`（返回
-  `TimerScope`），`CounterSnapshots()` → `GetAllCounters()`；`MetricSamples` → `Summary`；
+  `TimerScope`），`CounterSnapshots()` → `GetAllCounters()`；`MetricSamples` → `Summary`
+  （`MetricSamples::windowItems` → `Summary::windowSamples`，后者计数的是窗口内样本记录数）；
   删除 `TimerHandle`/`CounterHandle` 以及 `PipelineContext` 的 `Profiler()`、`Intern()`、
   `Record()`、`GetReportedMetrics()`、`GetReportedMetricCount()`、`FindMetric()`、
   `ForEachMetric()`，改用 `PipelineContext::GetMetrics()`。
