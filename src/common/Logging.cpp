@@ -208,7 +208,10 @@ std::uint64_t NativeThreadId() {
 #if defined(_WIN32)
     return static_cast<std::uint64_t>(::GetCurrentThreadId());
 #elif defined(__linux__)
-    return static_cast<std::uint64_t>(::syscall(SYS_gettid));
+    // gettid() is a syscall on glibc < 2.30; the id never changes for a thread.
+    static thread_local const std::uint64_t tid =
+        static_cast<std::uint64_t>(::syscall(SYS_gettid));
+    return tid;
 #else
     return static_cast<std::uint64_t>(std::hash<std::thread::id>()(std::this_thread::get_id()));
 #endif
