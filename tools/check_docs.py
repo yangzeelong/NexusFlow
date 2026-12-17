@@ -9,8 +9,8 @@ Checks:
   1. Every example directory has an add_subdirectory() entry and is listed in
      examples/README.md; every add_subdirectory() target exists.
   2. Every required document exists.
-  3. Relative markdown links in the required documents and in docs/releases/*.md
-     point at existing paths.
+  3. Relative markdown links in the required documents and in every markdown
+     file under docs/ point at existing paths (fenced code is skipped).
 
 Exit code is 0 when everything is consistent, 1 otherwise.
 """
@@ -72,21 +72,42 @@ def check_examples():
             errors.append("examples/README.md: does not mention {}".format(name))
 
 
-def check_links():
-    documents = list(REQUIRED_DOCUMENTS)
-    releases_dir = os.path.join(ROOT, "docs", "releases")
-    if os.path.isdir(releases_dir):
-        for name in sorted(os.listdir(releases_dir)):
+def all_documents():
+    """Every markdown file whose relative links must resolve.
+
+    Starts from the required documents and adds every file under docs/ so a
+    link added to a design note, ADR, guide page or benchmark report is checked
+    too. Historical reports are not exempt: a dead link is a dead link.
+    """
+    documents = set(REQUIRED_DOCUMENTS)
+    docs_dir = os.path.join(ROOT, "docs")
+    for current, _dirs, files in os.walk(docs_dir):
+        for name in sorted(files):
             if name.endswith(".md"):
-                document = os.path.join("docs", "releases", name)
-                if document not in documents:
-                    documents.append(document)
-    for document in documents:
+                documents.add(os.path.relpath(os.path.join(current, name), ROOT).replace(os.sep, "/"))
+    return sorted(documents)
+
+
+def without_code_fences(text):
+    """Drops fenced code blocks so examples are not parsed as links."""
+    kept = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def check_links():
+    for document in all_documents():
         path = os.path.join(ROOT, document)
         if not os.path.exists(path):
             errors.append("{}: required document is missing".format(document))
             continue
-        for target in LINK.findall(read(path)):
+        for target in LINK.findall(without_code_fences(read(path))):
             if target.startswith(("http://", "https://", "mailto:", "#")):
                 continue
             clean = target.split("#", 1)[0]
