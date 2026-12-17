@@ -76,7 +76,7 @@ protected:
 TEST(WorkerProfilingTest, ProfileTimersRecordTheSourceProcessTimer) {
     auto module = std::make_shared<ProfiledSourceModule>("profiled_source");
     Config config;
-    config.Add<bool>("moduleProfiler", true);
+    config.Add<bool>("moduleMetrics", true);
     ModuleRuntime worker(module, config);
 
     ASSERT_EQ(worker.Start(), ErrorCode::SUCCESS);
@@ -96,7 +96,7 @@ TEST(WorkerProfilingTest, ProfileTimersRecordTheSourceProcessTimer) {
 TEST(WorkerProfilingTest, ProfileTimersRecordWaitAndBatchProcessTimers) {
     auto module = std::make_shared<ProfiledSinkModule>("profiled_sink");
     Config config;
-    config.Add<bool>("moduleProfiler", true);
+    config.Add<bool>("moduleMetrics", true);
     ModuleRuntime worker(module, config);
 
     MessageQueue queue(64);
@@ -125,7 +125,7 @@ TEST(WorkerProfilingTest, ProfileTimersRecordWaitAndBatchProcessTimers) {
 TEST(WorkerProfilingTest, ProfileProfilerRecordsDroppedAndFailedCounters) {
     auto sink = std::make_shared<ProfiledSinkModule>("profiled_dropped");
     Config config;
-    config.Add<bool>("moduleProfiler", true);
+    config.Add<bool>("moduleMetrics", true);
     ModuleRuntime worker(sink, config);
     worker.RecordDropped(3);
 
@@ -149,19 +149,19 @@ TEST(WorkerProfilingTest, ProfileProfilerRecordsDroppedAndFailedCounters) {
 // A profiler key has to be a plain ASCII identifier: the label is derived from a
 // free-form module name, so punctuation, spaces and case are folded away.
 TEST(WorkerProfilingTest, ProfilingLabelsAreNormalizedIntoIdentifiers) {
-    EXPECT_EQ(ModuleRuntime::NormalizeProfilingLabel("detect"), "DETECT");
-    EXPECT_EQ(ModuleRuntime::NormalizeProfilingLabel("CV.Detect-2"), "CV_DETECT_2");
-    EXPECT_EQ(ModuleRuntime::NormalizeProfilingLabel(" cam_0 "), "_CAM_0_");
+    EXPECT_EQ(ModuleRuntime::NormalizeMetricsLabel("detect"), "DETECT");
+    EXPECT_EQ(ModuleRuntime::NormalizeMetricsLabel("CV.Detect-2"), "CV_DETECT_2");
+    EXPECT_EQ(ModuleRuntime::NormalizeMetricsLabel(" cam_0 "), "_CAM_0_");
     // An identifier may not start with a digit.
-    EXPECT_EQ(ModuleRuntime::NormalizeProfilingLabel("2cam"), "_2CAM");
-    EXPECT_EQ(ModuleRuntime::NormalizeProfilingLabel(""), "");
+    EXPECT_EQ(ModuleRuntime::NormalizeMetricsLabel("2cam"), "_2CAM");
+    EXPECT_EQ(ModuleRuntime::NormalizeMetricsLabel(""), "");
     // A multibyte character is one character, so it yields exactly one '_'
     // (UTF-8 for a CJK character is three bytes; per-byte replacement gave three).
-    EXPECT_EQ(ModuleRuntime::NormalizeProfilingLabel("\xE6\xA3\x80"), "_");
-    EXPECT_EQ(ModuleRuntime::NormalizeProfilingLabel("detect.\xE6\xA3\x80"), "DETECT__");
+    EXPECT_EQ(ModuleRuntime::NormalizeMetricsLabel("\xE6\xA3\x80"), "_");
+    EXPECT_EQ(ModuleRuntime::NormalizeMetricsLabel("detect.\xE6\xA3\x80"), "DETECT__");
     // Therefore a multibyte name no longer collides with a literal run of '_'.
-    EXPECT_NE(ModuleRuntime::NormalizeProfilingLabel("\xE6\xA3\x80"),
-              ModuleRuntime::NormalizeProfilingLabel("___"));
+    EXPECT_NE(ModuleRuntime::NormalizeMetricsLabel("\xE6\xA3\x80"),
+              ModuleRuntime::NormalizeMetricsLabel("___"));
 }
 
 namespace {
@@ -183,7 +183,7 @@ TEST(WorkerProfilingTest, InitRejectsProfiledModulesWhoseLabelsCollide) {
     auto source = std::make_shared<ProfiledIdleModule>("detect.v1");
     auto sink = std::make_shared<ProfiledIdleModule>("detect_v1");
     Config profileConfig;
-    profileConfig.Add<bool>("moduleProfiler", true);
+    profileConfig.Add<bool>("moduleMetrics", true);
     auto pipeline = PipelineBuilder()
                         .AddModule(source)
                         .AddModule(sink)
@@ -201,7 +201,7 @@ TEST(WorkerProfilingTest, InitIgnoresModuleNamesWhenProfilingIsOff) {
     auto source = std::make_shared<ProfiledIdleModule>("detect.v2");
     auto sink = std::make_shared<ProfiledIdleModule>("detect_v2");
     Config profileConfig;
-    profileConfig.Add<bool>("moduleProfiler", true);
+    profileConfig.Add<bool>("moduleMetrics", true);
     auto pipeline = PipelineBuilder()
                         .AddModule(source)
                         .AddModule(sink)
@@ -220,7 +220,7 @@ TEST(WorkerProfilingTest, InitAcceptsMultibyteModuleNamesThatDifferFromUnderscor
     auto source = std::make_shared<ProfiledIdleModule>("\xE6\xA3\x80");
     auto sink = std::make_shared<ProfiledIdleModule>("___");
     Config profileConfig;
-    profileConfig.Add<bool>("moduleProfiler", true);
+    profileConfig.Add<bool>("moduleMetrics", true);
     auto pipeline = PipelineBuilder()
                         .AddModule(source)
                         .AddModule(sink)

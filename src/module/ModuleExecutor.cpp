@@ -33,7 +33,7 @@ constexpr int kStepTurns = 16;
 
 ModuleExecutor::ModuleExecutor(ModuleRuntime& runtime) : m_runtime(runtime) {}
 
-ModuleExecutor::InvocationResult ModuleExecutor::InvokeOnce(Message& message, ModuleProfiler::ProcessScope* processScope,
+ModuleExecutor::InvocationResult ModuleExecutor::InvokeOnce(Message& message, ModuleMetrics::ProcessScope* processScope,
                                                             bool joined) {
     Module& module = *m_runtime.m_module;
     try {
@@ -54,7 +54,7 @@ ModuleExecutor::InvocationResult ModuleExecutor::InvokeOnce(Message& message, Mo
         }
         m_runtime.m_counters.AddProcessCall();
         m_runtime.m_counters.AddFailed();
-        m_runtime.m_moduleProfiler.RecordFailed();
+        m_runtime.m_moduleMetrics.RecordFailed();
         RecordExecutionError(e.what());
         module.NotifyError(ErrorCode::FAILURE, e.what());
     } catch (...) {
@@ -69,7 +69,7 @@ ModuleExecutor::InvocationResult ModuleExecutor::InvokeOnce(Message& message, Mo
         }
         m_runtime.m_counters.AddProcessCall();
         m_runtime.m_counters.AddFailed();
-        m_runtime.m_moduleProfiler.RecordFailed();
+        m_runtime.m_moduleMetrics.RecordFailed();
         RecordExecutionError("unknown exception");
         module.NotifyError(ErrorCode::FAILURE, "unknown exception");
     }
@@ -102,8 +102,8 @@ void ModuleExecutor::RunLoop() {
                 if (isSourceModule) {
                     bool produced = false;
                     {
-                        ModuleProfiler::ProcessScope processScope =
-                            runtime.m_moduleProfiler.BeginProcess(false, __FILE__, __LINE__);
+                        ModuleMetrics::ProcessScope processScope =
+                            runtime.m_moduleMetrics.BeginProcess(false, __FILE__, __LINE__);
                         InvocationResult invocation = InvokeOnce(emptyMessage, &processScope);
                         produced = invocation.produced;
                         // Hand the counters to snapshot readers once per iteration.
@@ -128,8 +128,8 @@ void ModuleExecutor::RunLoop() {
                     // one invocation.
                     bool hasMessage = false;
                     {
-                        ModuleProfiler::WaitScope waitScope =
-                            runtime.m_moduleProfiler.BeginWait(__FILE__, __LINE__);
+                        ModuleMetrics::WaitScope waitScope =
+                            runtime.m_moduleMetrics.BeginWait(__FILE__, __LINE__);
                         hasMessage = PullMessage(inputMessage, runtime.m_options.inputWait);
                     }
                     if (!hasMessage) {
@@ -143,8 +143,8 @@ void ModuleExecutor::RunLoop() {
                         break;
                     }
 
-                    ModuleProfiler::ProcessScope processScope =
-                        runtime.m_moduleProfiler.BeginProcess(true, __FILE__, __LINE__);
+                    ModuleMetrics::ProcessScope processScope =
+                        runtime.m_moduleMetrics.BeginProcess(true, __FILE__, __LINE__);
                     // InvokeOnce owns the exception/counter/OnError protocol; the
                     // scope stays open until after the failure handling, exactly
                     // as the original stage timer did.
@@ -267,8 +267,8 @@ void ModuleExecutor::RunJoin() {
                 const std::size_t present = group.parts.size();
                 runtime.m_counters.AddDropped(present);
                 runtime.m_counters.AddJoinExpired(present);
-                runtime.m_moduleProfiler.RecordDropped(present);
-                runtime.m_moduleProfiler.RecordJoinExpired(present);
+                runtime.m_moduleMetrics.RecordDropped(present);
+                runtime.m_moduleMetrics.RecordJoinExpired(present);
                 joinDroppedThisPass += present;
                 it = groups.erase(it);
             } else {
@@ -301,7 +301,7 @@ void ModuleExecutor::RunJoin() {
     }
     if (cachedMessages > 0) {
         runtime.m_counters.AddDropped(cachedMessages);
-        runtime.m_moduleProfiler.RecordDropped(cachedMessages);
+        runtime.m_moduleMetrics.RecordDropped(cachedMessages);
     }
     groups.clear();
     runtime.m_counters.PublishCounters();
@@ -425,7 +425,7 @@ bool ModuleExecutor::DropPulledMessageIfStopping() {
     // A message pulled concurrently with Stop() must be accounted as dropped,
     // not started in a new Process() call after stopping was observed.
     runtime.m_counters.AddDropped(1);
-    runtime.m_moduleProfiler.RecordDropped(1);
+    runtime.m_moduleMetrics.RecordDropped(1);
     runtime.m_counters.PublishCounters();
     return true;
 }

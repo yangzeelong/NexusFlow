@@ -20,7 +20,7 @@ struct ModuleRunOptions {
     std::chrono::milliseconds joinTimeout{60000};
     int sourceIdleMs = 1;
     bool syncInputs = false;
-    bool moduleProfiler = false;
+    bool moduleMetrics = false;
     std::string configError;
 
     static ModuleRunOptions Load(const Config& config, const std::string& moduleName);

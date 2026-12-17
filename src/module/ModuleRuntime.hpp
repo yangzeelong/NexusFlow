@@ -5,7 +5,7 @@
 #include "dispatcher/Dispatcher.hpp"
 #include "module/ModuleCounters.hpp"
 #include "module/ModuleExecutor.hpp"
-#include "module/ModuleProfiler.hpp"
+#include "module/ModuleMetrics.hpp"
 #include "module/ModuleRunOptions.hpp"
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Logging.hpp>
@@ -35,10 +35,9 @@ namespace core { class ThreadPool; }
  *        ownership, exit state and snapshot queries.
  *
  * The actual execution kernel lives in ModuleExecutor, parsed configuration in
- * ModuleRunOptions, counters in ModuleCounters and the two timing views in
- * ModuleProfiler (aggregate timers) and
- * MessageProfiler (per-message timing, owned by Module). ModuleRuntime only
- * hosts these collaborators and forwards the small query surface used by
+ * ModuleRunOptions, counters in ModuleCounters and aggregate timers in
+ * ModuleMetrics. Per-message timing lives privately in Module. ModuleRuntime
+ * only hosts these collaborators and forwards the small query surface used by
  * Pipeline, ThreadPool and white-box tests.
  */
 class ModuleRuntime : public std::enable_shared_from_this<ModuleRuntime> {
@@ -176,7 +175,7 @@ public:
     /// Bumps the drop counter.
     void RecordDropped(std::uint64_t count = 1) {
         m_counters.RecordDropped(count);
-        m_moduleProfiler.RecordDropped(count);
+        m_moduleMetrics.RecordDropped(count);
     }
 
     std::uint64_t JoinExpiredCount() const { return m_counters.JoinExpiredCount(); }
@@ -191,28 +190,28 @@ public:
     /// run does not report how the previous one ended.
     void ResetStopTiming() { m_lastExitLoopMs.store(0, std::memory_order_relaxed); }
 
-    // --- Profiling (aggregate ModuleProfiler view) ---
+    // --- Metrics (aggregate ModuleMetrics view) ---
 
-    /// True when this module opted into per-module profiler timers.
-    bool ProfilingEnabled() const { return m_moduleProfiler.Enabled(); }
+    /// True when this module opted into per-module aggregate timers.
+    bool MetricsEnabled() const { return m_moduleMetrics.Enabled(); }
 
     /// Label this module reports its process timer under ("<MODULE>_PROCESS");
-    /// empty when profiling is off.
-    const std::string& ProcessTimerLabel() const { return m_moduleProfiler.ProcessLabel(); }
+    /// empty when metrics are off.
+    const std::string& ProcessTimerLabel() const { return m_moduleMetrics.ProcessLabel(); }
 
     /// Label this module reports its wait timer under ("<MODULE>_WAIT"); empty
-    /// when profiling is off.
-    const std::string& WaitTimerLabel() const { return m_moduleProfiler.WaitLabel(); }
+    /// when metrics are off.
+    const std::string& WaitTimerLabel() const { return m_moduleMetrics.WaitLabel(); }
 
     /**
-     * @brief Normalizes a module name into a profiler label fragment.
+     * @brief Normalizes a module name into a metrics label fragment.
      * @details ASCII letters and digits are kept (letters upper-cased), every
      * other character becomes '_', and a label that would start with a digit is
      * prefixed with '_'. Two modules whose names normalize to the same fragment
      * would share one aggregate, so Pipeline::Init() rejects that collision
      * before any run starts instead of silently merging their timings.
      */
-    static std::string NormalizeProfilingLabel(const std::string& moduleName);
+    static std::string NormalizeMetricsLabel(const std::string& moduleName);
 
     /**
      * @brief Records that a module's blocking call came back without work.
@@ -224,7 +223,7 @@ private:
 
     /// Registry the work loop reports to: the pipeline context's own registry
     /// when one is attached, otherwise the process-wide singleton.
-    profiling::MetricsCollector& Profiler();
+    profiling::MetricsCollector& MetricsRegistry();
 
     /// Publishes the loop exit exactly once and wakes any waiters.
     void PublishExit();
@@ -265,7 +264,7 @@ private:
 
     ModuleRunOptions m_options;
     ModuleCounters m_counters;
-    ModuleProfiler m_moduleProfiler;
+    ModuleMetrics m_moduleMetrics;
     ModuleExecutor m_executor;
 };
 

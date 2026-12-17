@@ -283,7 +283,7 @@ TEST(PipelineContextTest, ContextCanBeDetachedWithoutBreakingTheModule) {
 
 // The per-hop timing chain is a pipeline-wide switch on the context: off by
 // default, and chainable with the context's other setters.
-TEST(PipelineContextTest, MessageProfilerSwitchIsOffByDefaultAndChainable) {
+TEST(PipelineContextTest, MessageMetricsSwitchIsOffByDefaultAndChainable) {
     ScopedGlobalSink quiet(std::make_shared<NullSink>());
     auto source = std::make_shared<ContextSourceModule>("context-source");
     auto sink = std::make_shared<ContextSinkModule>("context-sink");
@@ -292,14 +292,14 @@ TEST(PipelineContextTest, MessageProfilerSwitchIsOffByDefaultAndChainable) {
 
     auto context = pipeline->GetContext();
     ASSERT_NE(context, nullptr);
-    EXPECT_FALSE(context->MessageProfilerEnabled());
+    EXPECT_FALSE(context->MessageMetricsEnabled());
 
-    PipelineContext& chained = context->EnableMessageProfiler();
+    PipelineContext& chained = context->EnableMessageMetrics();
     EXPECT_EQ(&chained, context.get());
-    EXPECT_TRUE(context->MessageProfilerEnabled());
+    EXPECT_TRUE(context->MessageMetricsEnabled());
 
     // The setters chain, so a caller can configure a pipeline in one expression.
-    EXPECT_EQ(&context->SetSink(std::make_shared<NullSink>()).EnableMessageProfiler(), context.get());
+    EXPECT_EQ(&context->SetSink(std::make_shared<NullSink>()).EnableMessageMetrics(), context.get());
 
-    EXPECT_FALSE(context->EnableMessageProfiler(false).MessageProfilerEnabled());
+    EXPECT_FALSE(context->EnableMessageMetrics(false).MessageMetricsEnabled());
 }

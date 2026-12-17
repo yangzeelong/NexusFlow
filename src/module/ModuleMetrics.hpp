@@ -1,5 +1,5 @@
-#ifndef NEXUSFLOW_MODULE_MODULE_PROFILER_HPP
-#define NEXUSFLOW_MODULE_MODULE_PROFILER_HPP
+#ifndef NEXUSFLOW_MODULE_MODULE_METRICS_HPP
+#define NEXUSFLOW_MODULE_MODULE_METRICS_HPP
 
 #include <nexusflow/MetricsCollector.hpp>
 
@@ -9,27 +9,27 @@
 namespace nexusflow {
 
 /**
- * @class ModuleProfiler
+ * @class ModuleMetrics
  * @brief Aggregate <MODULE>_WAIT / <MODULE>_PROCESS timers and
  *        <MODULE>_DROPPED / <MODULE>_FAILED / <MODULE>_JOIN_EXPIRED counters
  *        for one module.
  *
- * Internal component behind the `moduleProfiler` config switch. It owns the
+ * Internal component behind the `moduleMetrics` config switch. It owns the
  * normalized label names, their interned timer handles and the small RAII
  * scopes used by the dedicated source/stage loops. When disabled no clock is
  * read and no registry lock is taken.
  */
-class ModuleProfiler {
+class ModuleMetrics {
 public:
     class WaitScope {
     public:
         WaitScope() = default;
-        WaitScope(WaitScope&& other) noexcept : m_profiler(other.m_profiler) { other.m_profiler = nullptr; }
+        WaitScope(WaitScope&& other) noexcept : m_metrics(other.m_metrics) { other.m_metrics = nullptr; }
         WaitScope& operator=(WaitScope&& other) noexcept {
             if (this != &other) {
                 End();
-                m_profiler = other.m_profiler;
-                other.m_profiler = nullptr;
+                m_metrics = other.m_metrics;
+                other.m_metrics = nullptr;
             }
             return *this;
         }
@@ -38,27 +38,27 @@ public:
         ~WaitScope() { End(); }
 
         void End() {
-            if (m_profiler != nullptr) {
-                m_profiler->EndWait();
-                m_profiler = nullptr;
+            if (m_metrics != nullptr) {
+                m_metrics->EndWait();
+                m_metrics = nullptr;
             }
         }
 
     private:
-        friend class ModuleProfiler;
-        explicit WaitScope(ModuleProfiler* profiler) : m_profiler(profiler) {}
-        ModuleProfiler* m_profiler = nullptr;
+        friend class ModuleMetrics;
+        explicit WaitScope(ModuleMetrics* metrics) : m_metrics(metrics) {}
+        ModuleMetrics* m_metrics = nullptr;
     };
 
     class ProcessScope {
     public:
         ProcessScope() = default;
-        ProcessScope(ProcessScope&& other) noexcept : m_profiler(other.m_profiler) { other.m_profiler = nullptr; }
+        ProcessScope(ProcessScope&& other) noexcept : m_metrics(other.m_metrics) { other.m_metrics = nullptr; }
         ProcessScope& operator=(ProcessScope&& other) noexcept {
             if (this != &other) {
                 End();
-                m_profiler = other.m_profiler;
-                other.m_profiler = nullptr;
+                m_metrics = other.m_metrics;
+                other.m_metrics = nullptr;
             }
             return *this;
         }
@@ -67,21 +67,21 @@ public:
         ~ProcessScope() { End(); }
 
         void End() {
-            if (m_profiler != nullptr) {
-                m_profiler->EndProcess();
-                m_profiler = nullptr;
+            if (m_metrics != nullptr) {
+                m_metrics->EndProcess();
+                m_metrics = nullptr;
             }
         }
 
     private:
-        friend class ModuleProfiler;
-        explicit ProcessScope(ModuleProfiler* profiler) : m_profiler(profiler) {}
-        ModuleProfiler* m_profiler = nullptr;
+        friend class ModuleMetrics;
+        explicit ProcessScope(ModuleMetrics* metrics) : m_metrics(metrics) {}
+        ModuleMetrics* m_metrics = nullptr;
     };
 
-    ModuleProfiler() = default;
-    ModuleProfiler(const ModuleProfiler&) = delete;
-    ModuleProfiler& operator=(const ModuleProfiler&) = delete;
+    ModuleMetrics() = default;
+    ModuleMetrics(const ModuleMetrics&) = delete;
+    ModuleMetrics& operator=(const ModuleMetrics&) = delete;
 
     void Init(const std::string& moduleName, bool enabled, profiling::MetricsCollector& registry);
 
@@ -115,4 +115,4 @@ private:
 
 } // namespace nexusflow
 
-#endif // NEXUSFLOW_MODULE_MODULE_PROFILER_HPP
+#endif // NEXUSFLOW_MODULE_MODULE_METRICS_HPP

@@ -126,7 +126,7 @@ ErrorCode Pipeline::Impl::ValidateProfilerLabels() const {
     // not involved: they never intern a label.
     std::unordered_map<std::string, std::string> profilerLabels;
     for (const auto& actor : actorOrderedNodes) {
-        if (!actor || !actor->ProfilingEnabled()) {
+        if (!actor || !actor->MetricsEnabled()) {
             continue;
         }
         const std::string* const labels[] = {&actor->ProcessTimerLabel(), &actor->WaitTimerLabel()};

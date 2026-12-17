@@ -99,7 +99,7 @@ struct Options {
     /// diamond: branch_0 sleeps this many microseconds, the straggler that keeps
     /// joined groups half-complete.
     int stragglerUs = 0;
-    /// Enable the per-message timing chain (`PipelineContext::EnableMessageProfiler`).
+    /// Enable the per-message timing chain (`PipelineContext::EnableMessageMetrics`).
     bool timings = false;
     /// 0 = one thread per module (the framework default). Greater than zero
     /// hosts every non-join module on a shared pool of this many threads.
@@ -793,7 +793,7 @@ Sample RunOnce(const Options& options, const TopologyShape& shape, const Payload
 
     if (options.timings) {
         // Before Start(): every worker reads the switch on its first message.
-        built.pipeline->GetContext()->EnableMessageProfiler();
+        built.pipeline->GetContext()->EnableMessageMetrics();
     }
 
     const std::size_t rssStart = ResidentBytes();

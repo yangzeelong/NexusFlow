@@ -5,7 +5,9 @@
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/ModuleTypes.hpp>
+#include <nexusflow/common/Timer.hpp>
 
+#include <map>
 #include <memory>
 #include <string>
 
@@ -19,7 +21,6 @@ namespace nexusflow {
 class Pipeline;
 class PipelineContext;
 class ModuleRuntime;
-class MessageProfiler;
 }
 
 namespace nexusflow {
@@ -30,8 +31,8 @@ namespace nexusflow {
  *
  * A Module focuses on the business logic of one message. It passively receives
  * data through Process() and emits at most one logical output through
- * Broadcast()/SendTo(). Threading, queue I/O and execution are owned by the
- * framework; the module only hosts its profile-timing helpers.
+ * Broadcast()/SendTo(). Threading, queue I/O, execution and timing are owned
+ * by the framework.
  */
 class Module {
 public:
@@ -89,30 +90,6 @@ public:
      * Passing nullptr detaches the module (used by standalone tests).
      */
     void AttachContext(std::shared_ptr<PipelineContext> context);
-
-    /**
-     * @brief Enables or disables per-message timing for this module.
-     *
-     * When enabled, every committed output message carries the accumulated
-     * per-stage elapsed times (`MessageMeta::GetMessageTimings()`), and the
-     * worker copies the upstream map on every hop. That copy is not free, so
-     * the chain is off unless the pipeline asks for it
-     * (`PipelineContext::EnableMessageProfiler()`) or a module opts in here.
-     */
-    void SetMessageProfilerEnabled(bool enabled);
-
-    /**
-     * @brief Returns whether this module itself opted into per-message timing.
-     */
-    bool MessageProfilerEnabled() const;
-
-    /**
-     * @brief True when per-message timings should be recorded for this module.
-     * @details Either the owning pipeline's context asked for them
-     * (PipelineContext::EnableMessageProfiler()) or this module opted in via
-     * SetMessageProfilerEnabled(). Off by default in both places.
-     */
-    bool CapturesMessageProfiler() const;
 
     /**
      * @brief Returns the context attached by the framework, or nullptr when the
@@ -199,6 +176,10 @@ private:
     void EmitPendingDropNotice();
 
     void CommitStagedOutput(StagedOutput& output, bool captureTiming);
+    void BeginMessageTiming(const MessageMeta& inputMeta);
+    double EndMessageTiming();
+    void CommitMessageTiming(MessageMeta& outputMeta) const;
+    void DiscardMessageTiming();
     void StageBroadcast(const Message& message);
     void StageBroadcast(Message&& message);
     void StageSendTo(StagedOutput&& output);
@@ -207,9 +188,12 @@ private:
     void SetDispatcher(const std::shared_ptr<dispatcher::Dispatcher>& dispatcher);
 
     std::string m_moduleName;
-    /// Per-message timing helper; owned here because the map travels with the
-    /// committed output message. Incomplete type in this header.
-    std::unique_ptr<MessageProfiler> m_messageProfiler;
+    /// Per-message timing state for the invocation in flight. The timing map
+    /// travels with the committed output message, so its state lives here.
+    bool m_messageTimingCapturing = false;
+    time::TimePoint m_messageTimingStart;
+    double m_messageTimingElapsedMs = 0.0;
+    std::map<std::string, double> m_messageTimingInput;
 
     // Set by the owning pipeline; null for standalone modules.
     std::shared_ptr<PipelineContext> m_context;
@@ -223,7 +207,6 @@ private:
     ModuleRuntime* m_runtime = nullptr;
 
     bool m_inProcess = false;
-    bool m_messageProfilerEnabled = false;
     /// The invocation's one output slot.
     bool m_hasStagedOutput = false;
     StagedOutput m_stagedOutput;
