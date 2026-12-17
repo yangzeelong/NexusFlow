@@ -68,9 +68,11 @@ public:
     std::string GetModuleName() const { return m_module->GetModuleName(); }
 
     /// Edges this runtime writes to, as the loop and the pool see them.
-    std::vector<ViewPtr<MessageQueue>> GetOutputQueues() const {
+    /// A reference: Pipeline::Push() reads it once per injected message.
+    const std::vector<ViewPtr<MessageQueue>>& GetOutputQueues() const {
+        static const std::vector<ViewPtr<MessageQueue>> kNoOutputs;
         if (!m_dispatcher) {
-            return std::vector<ViewPtr<MessageQueue>>();
+            return kNoOutputs;
         }
         return m_dispatcher->GetOutputQueues();
     }

@@ -123,6 +123,9 @@ public:
         // case is the common linear topology, and fan-out avoids walking the
         // hash map node by node on every message.
         m_subscribers.push_back(Subscriber{&inserted.first->first, queue});
+        // The same edges as a cache-friendly list, handed out by
+        // GetOutputQueues() (Pipeline::Push() walks it once per message).
+        m_outputQueues.push_back(queue);
         // One refusal counter per edge. Only touched on a refusal and on a
         // snapshot, never on the successful hot path.
         m_edgeDropCurrent.emplace(queue.operator->(), std::make_shared<std::atomic<std::uint64_t>>(0U));
@@ -130,15 +133,13 @@ public:
 
     /**
      * @brief Returns the edges this dispatcher writes to.
+     * @details A reference, not a copy: Pipeline::Push() reads this list once per
+     * injected message from the caller's thread, and rebuilding the vector there
+     * cost one heap allocation per message. The list is filled by AddSubscriber()
+     * during wiring and never mutated afterwards, so the reference stays valid
+     * for the life of the dispatcher.
      */
-    std::vector<ViewPtr<MessageQueue>> GetOutputQueues() const {
-        std::vector<ViewPtr<MessageQueue>> queues;
-        queues.reserve(m_subscribers.size());
-        for (const auto& subscriber : m_subscribers) {
-            queues.push_back(subscriber.queue);
-        }
-        return queues;
-    }
+    const std::vector<ViewPtr<MessageQueue>>& GetOutputQueues() const { return m_outputQueues; }
 
     /**
      * @brief Marks that the pipeline is shutting down, which stops the
@@ -286,6 +287,8 @@ private:
     /// Flat subscriber view for the broadcast hot path. Entries point at the
     /// stable keys of m_subscriberMap and are appended once at setup.
     std::vector<Subscriber> m_subscribers;
+    /// The same queues without the names; see GetOutputQueues().
+    std::vector<ViewPtr<MessageQueue>> m_outputQueues;
     /// One kDropCurrent refusal counter per output edge, keyed by queue. The
     /// owning worker thread is the only writer; a snapshot reader fences first.
     std::unordered_map<const MessageQueue*, std::shared_ptr<std::atomic<std::uint64_t>>> m_edgeDropCurrent;

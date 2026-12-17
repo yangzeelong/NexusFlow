@@ -257,7 +257,7 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
     // as it does for a module's own sends: drop-oldest replaces, drop refuses,
     // block waits for room.
     const QueueFullPolicy policy = context ? context->GetQueueFullPolicy() : QueueFullPolicy::kBlock;
-    const auto outputQueues = actor->GetOutputQueues();
+    const auto& outputQueues = actor->GetOutputQueues();
     // Non-blocking fan-out must not deliver to an earlier edge and then refuse a
     // later one. The caller is the only producer of these SPSC edges, so a room
     // pre-check is stable: consumers only free space between it and the pushes.
