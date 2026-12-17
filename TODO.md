@@ -28,7 +28,7 @@
 仍在生效的不变式：
 
 ```text
-edge.pushedTotal == edge.poppedTotal + edge.size + edge.discardedTotal
+edge.poppedTotal + edge.size <= edge.pushedTotal <= edge.poppedTotal + edge.size + edge.discardedTotal
 ```
 
 - `discardedTotal` 只记在边上，**不要**计入任何模块的 `droppedTotal`：生产者已经把它算进

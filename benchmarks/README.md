@@ -89,7 +89,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
   中位数 + 三次重复的范围 + 波动百分比；`unstable=1` 表示吞吐波动超过 `--max-spread`（默认 10%），这一档别直接读，先重跑。
 - 每次运行一行 **`cov,`**（覆盖率断言）：
   `cov,<label>,<baseline>,<modules>,<branches>,<capacity>,<rep>,<pushed>,<popped>,<discarded>,<residual>,<sink_popped>,<delivered>,<processed>,<dropped>,<failed>,<join_expired>,<dropped_mid_run>,<join_expired_mid_run>,<stop_ms>,<ok>`。
-  判据：**跑动中** `dropped`/`failed`/`join_expired` 必须为 0；`pushed == popped + discarded + residual`；sink 收到的条数与 `delivered` 对得上（融合路径按 `branches` 折算）。
+  判据：**跑动中** `dropped`/`failed`/`join_expired` 必须为 0；`popped + residual <= pushed <= popped + residual + discarded`（双边不等式：`discarded` 里还包含"队列已关闭、推送被拒"的条数，那些从未进过 `pushed`，所以不能写成等式）；sink 收到的条数与 `delivered` 对得上（融合路径按 `branches` 折算）。
   不满足就打印 `COVERAGE MISMATCH` 并让退出码为 1。停机尾部为关队列而丢掉的那几条只报不判错（`dropped`/`failure` 列照实给）。
 
 `--payload` 档位：`none` / `1080p-rgb`（5.937 MiB）/ `1080p-yuv420`（2.969 MiB）/ `2k-rgb`（QHD 2560×1440，10.547 MiB）/ `2k-yuv420`（5.273 MiB）。

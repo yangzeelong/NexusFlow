@@ -83,13 +83,16 @@ pipeline->ResetMetrics();   // 只清 maxSize，*Total 不回退
 
 ```text
 source.processTotal >= source 成功产出的条数 + source.droppedTotal   // 空转也计一次调用
-edge.pushedTotal == edge.poppedTotal + edge.size
+edge.poppedTotal + edge.size <= edge.pushedTotal
+edge.pushedTotal <= edge.poppedTotal + edge.size + edge.discardedTotal
 edge.poppedTotal >= sink.processTotal
 ```
 
 第一条是**不等式而不是等式**：Source 每次调用最多产出一条消息，但没有产出时也照样算一次
-`Process` 调用，所以调用数只会大于等于产出数。第三条同理，这是故意的：消费者先把消息
-`poppedTotal` 取走（先 +1），再进入 `Process` 记账，`Stop()` 不打断已经进入的调用，所以一次
+`Process` 调用，所以调用数只会大于等于产出数。边的账本是**双边不等式**：`discardedTotal`
+里还包含"队列已关闭、推送被拒"的条数，那些从未进过 `pushedTotal`，所以 `pushed` 只能被
+`popped + size + discarded` 上界，不能写成一个等式（契约见 `EdgeSnapshot::discardedTotal`）。
+第三条同理，这是故意的：消费者先把消息 `poppedTotal` 取走（先 +1），再进入 `Process` 记账，`Stop()` 不打断已经进入的调用，所以一次
 运行**允许**在「已取走但还没记账」这个缝隙里结束。等式形式
 （`sink.processTotal + sink.droppedTotal == edge.poppedTotal`）只在消费者真的空闲、且把
 Stop 前已取走的消息计入 `droppedTotal` 时才成立，测试里会偶发失败。

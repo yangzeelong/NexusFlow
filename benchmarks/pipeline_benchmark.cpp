@@ -536,8 +536,12 @@ Stat Summarize(std::vector<double> values) {
 /**
  * @brief Reads the pipeline's counters and checks that nothing went missing.
  *
- * `pushed == popped + discarded + residual` is the identity Stats.hpp promises;
- * the sink-side check ties the sink's own count back to the graph: the sink is
+ * Every message that entered an edge is popped, still queued, or discarded at
+ * Stop. `discardedTotal` also counts pushes a closed queue refused, and those
+ * never entered `pushedTotal`, so the ledger is a two-sided bound rather than an
+ * equality: `popped + residual <= pushed <= popped + residual + discarded`
+ * (see EdgeSnapshot::discardedTotal).
+ * The sink-side check ties the sink's own count back to the graph: the sink is
  * handed one message per logical frame, except on the join path, where it is
  * handed one joined message per branch group.
  */
@@ -594,8 +598,10 @@ Coverage CoverageOf(const nexusflow::PipelineSnapshot& midRun, const nexusflow::
     // still counted and reported on the `cov,` line, they just no longer fail the
     // run. Everything else must hold even then.
     const bool nothingLost = dropsAllowed || coverage.midDropped == 0;
-    coverage.ok = nothingLost && coverage.midFailed == 0 && coverage.midJoinExpired == 0 &&
-                  coverage.pushed == coverage.popped + coverage.discarded + coverage.residual && sinkMatches;
+    const std::uint64_t accounted = coverage.popped + coverage.residual;
+    const bool ledgerOk = coverage.pushed >= accounted && coverage.pushed <= accounted + coverage.discarded;
+    coverage.ok = nothingLost && coverage.midFailed == 0 && coverage.midJoinExpired == 0 && ledgerOk &&
+                  sinkMatches;
     return coverage;
 }
 
