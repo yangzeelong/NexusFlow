@@ -79,7 +79,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 `--cpus N` 用 `SetProcessAffinityMask`（Windows）/ `sched_setaffinity`（Linux）把进程绑到前 N 个逻辑核，0 表示不绑；`affinity:` 横幅会打印实际绑定。HARNESS 的阶梯矩阵默认不绑核。
 
-`--timings` 打开框架的逐跳计时链（`PipelineContext::EnableModuleTimings()`），默认关闭；打开后吞吐会明显下降，只用于确认瓶颈位置，不要和关闭档混在同一张表里。`--log-level trace|debug|info|warn|err|off` 控制日志，基准默认 `warn`。
+`--timings` 打开框架的逐消息计时链（`PipelineContext::EnableMessageProfiler()`），默认关闭；打开后吞吐会明显下降，只用于确认瓶颈位置，不要和关闭档混在同一张表里。`--log-level trace|debug|info|warn|err|off` 控制日志，基准默认 `warn`。
 
 除了每次运行一行的 `csv,`，还有两种行：
 
@@ -247,7 +247,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 | 进程线程数 | **8**（其中 3 个是模块 worker） |
 
 **改动说明**：本次收尾改了三处——每消息级日志 DEBUG→TRACE、默认日志级别 DEBUG→INFO、逐模块计时链改为按需开启
-（`PipelineContext::EnableModuleTimings()`，默认关）。前两项不影响本基准（基准运行在 INFO，且日志不在热路径）；
+（`PipelineContext::EnableMessageProfiler()`，默认关）。前两项不影响本基准（基准运行在 INFO，且日志不在热路径）；
 第三项是本轮吞吐变化的主因：**开启时 capacity=8 中位约 1.33M msg/s，关闭后约 2.97M msg/s（约 2.2×）**。
 （另一次 A/B 的关闭组测到 3.58M，本机同条件波动约 ±15%，比较时请同批测量。）
 

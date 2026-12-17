@@ -99,7 +99,7 @@ struct Options {
     /// diamond: branch_0 sleeps this many microseconds, the straggler that keeps
     /// joined groups half-complete.
     int stragglerUs = 0;
-    /// Enable the module per-hop timing chain (`PipelineContext::EnableModuleTimings`).
+    /// Enable the per-message timing chain (`PipelineContext::EnableMessageProfiler`).
     bool timings = false;
     /// 0 = one thread per module (the framework default). Greater than zero
     /// hosts every non-join module on a shared pool of this many threads.
@@ -793,7 +793,7 @@ Sample RunOnce(const Options& options, const TopologyShape& shape, const Payload
 
     if (options.timings) {
         // Before Start(): every worker reads the switch on its first message.
-        built.pipeline->GetContext()->EnableModuleTimings();
+        built.pipeline->GetContext()->EnableMessageProfiler();
     }
 
     const std::size_t rssStart = ResidentBytes();
@@ -1011,7 +1011,7 @@ int main(int argc, char* argv[]) {
         const int iterations = options.microIdleSource;
         const Clock::time_point started = Clock::now();
         for (int i = 0; i < iterations; ++i) {
-            keepAlive += runtime->RunStep() ? 1u : 0u;
+            keepAlive += runtime->RunStep().didWork ? 1u : 0u;
         }
         const double elapsedNs =
             static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count());

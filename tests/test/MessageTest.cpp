@@ -227,14 +227,14 @@ TEST_F(MessageTest, CloneCreatesAnIndependentHolder) {
 
 TEST_F(MessageTest, CloneCopiesMetadata) {
     auto original = MakeMessage(42, "SourceA");
-    original.MetaData().SetModuleTimingMs("stage", 1.25);
+    original.MetaData().SetMessageTimingMs("stage", 1.25);
 
     auto cloned = original.Clone();
 
     EXPECT_EQ(cloned.GetMetaData().sourceName, original.GetMetaData().sourceName);
     EXPECT_EQ(cloned.GetMetaData().messageId, original.GetMetaData().messageId);
-    ASSERT_EQ(cloned.GetMetaData().GetModuleTimings().count("stage"), 1u);
-    EXPECT_DOUBLE_EQ(cloned.GetMetaData().GetModuleTimings().at("stage"), 1.25);
+    ASSERT_EQ(cloned.GetMetaData().GetMessageTimings().count("stage"), 1u);
+    EXPECT_DOUBLE_EQ(cloned.GetMetaData().GetMessageTimings().at("stage"), 1.25);
 }
 
 TEST_F(MessageTest, CloneOfCopyConstructiblePayloadUsesCopyConstruction) {
@@ -320,12 +320,12 @@ TEST_F(MessageTest, MessageMetaTimingMapIsStillCopyOnWriteAcrossMessageCopies) {
     Message original = MakeMessage(std::string("payload"));
     Message copy = original;
 
-    copy.MetaData().SetModuleTimingMs("copy_stage", 3.0);
+    copy.MetaData().SetMessageTimingMs("copy_stage", 3.0);
 
-    EXPECT_TRUE(original.MetaData().GetModuleTimings().empty())
+    EXPECT_TRUE(original.MetaData().GetMessageTimings().empty())
         << "adding a timing on one alias must not touch the other";
-    ASSERT_EQ(copy.MetaData().GetModuleTimings().count("copy_stage"), 1u);
-    EXPECT_DOUBLE_EQ(copy.MetaData().GetModuleTimings().at("copy_stage"), 3.0);
+    ASSERT_EQ(copy.MetaData().GetMessageTimings().count("copy_stage"), 1u);
+    EXPECT_DOUBLE_EQ(copy.MetaData().GetMessageTimings().at("copy_stage"), 3.0);
 }
 
 // --- §7.6 Concurrency: read-only sharing and externally synchronised writes ---

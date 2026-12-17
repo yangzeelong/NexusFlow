@@ -58,7 +58,7 @@ public:
 
     /// Per-pipeline timer registry. Modules instrumented with the TIMER_* macros
     /// still report to the process-wide registry; use Profiler() directly (or
-    /// the worker's `profileTimers` path) when timings must stay isolated.
+    /// the worker's `moduleProfiler` path) when timings must stay isolated.
     profiling::MetricsCollector& Profiler() { return m_profiler; }
 
     /**
@@ -121,24 +121,24 @@ public:
     }
 
     /**
-     * @brief Enables or disables the per-hop stage timing chain for this pipeline.
+     * @brief Enables or disables per-message profiling for this pipeline.
      *
      * When enabled, every message a module dispatches carries the accumulated
-     * per-stage elapsed times (`MessageMeta::GetModuleTimings()`). That chain
-     * deep-copies a map on every hop: measured on a 3-stage linear pipeline it
-     * cost roughly 2x the end-to-end throughput, so it is **off by default**.
+     * per-stage elapsed times (`MessageMeta::GetMessageTimings()`). That chain
+     * copies a map on every hop: measured on a 3-stage linear pipeline it cost
+     * roughly 2x the end-to-end throughput, so it is **off by default**.
      *
      * Chainable with the other setters:
-     *     pipeline->GetContext()->SetSink(sink).EnableModuleTimings();
+     *     pipeline->GetContext()->SetSink(sink).EnableMessageProfiler();
      *
      * Safe to call while the pipeline runs; modules observe the change on their
      * next message. A module can also opt in on its own through
-     * Module::SetModuleTimingsEnabled().
+     * Module::SetMessageProfilerEnabled().
      */
-    PipelineContext& EnableModuleTimings(bool enabled = true);
+    PipelineContext& EnableMessageProfiler(bool enabled = true);
 
-    /// Whether this pipeline's modules record per-hop stage timings.
-    bool ModuleTimingsEnabled() const;
+    /// Whether this pipeline's modules record per-message stage timings.
+    bool MessageProfilerEnabled() const;
 
     /**
      * @brief Sets how many host threads drive the modules of this pipeline.
@@ -193,6 +193,7 @@ public:
 private:
     friend class Pipeline;
     friend class ModuleRuntime;
+    friend class ModuleExecutor;
 
     /// Per-run execution result: reset by Pipeline::Start(), updated by the
     /// first module invocation that fails during the run, and exposed through
@@ -223,9 +224,9 @@ private:
     mutable std::mutex m_runErrorMutex;
     ErrorCode m_runErrorCode = ErrorCode::SUCCESS;
     std::string m_runErrorMessage;
-    /// See EnableModuleTimings(): pressing this switch is the only pipeline-wide
-    /// reason to pay for the per-hop timing map.
-    std::atomic<bool> m_moduleTimingsEnabled{false};
+    /// See EnableMessageProfiler(): pressing this switch is the only pipeline-wide
+    /// reason to pay for the per-message timing map.
+    std::atomic<bool> m_messageProfilerEnabled{false};
     /// 0 means one thread per module; see WithThreadPoolSize().
     std::atomic<std::size_t> m_threadPoolSize{0};
     /// See WithThreadPoolMapping(); stored as int like the other enums.

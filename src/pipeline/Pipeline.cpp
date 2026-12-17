@@ -570,7 +570,7 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
     }
 
     // Modules before their edges: a module records a message as processed only
-    // after ProcessTimed() returned, while the message reached its edge from
+    // after InvokeProcess() returned, while the message reached its edge from
     // inside that same call. Reading modules first therefore keeps a reader from
     // seeing an edge that already holds a message the module has not counted yet.
     metrics.modules.reserve(m_pImpl->actorOrderedNodes.size());

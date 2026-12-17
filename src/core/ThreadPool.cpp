@@ -192,14 +192,13 @@ void ThreadPool::Loop(std::size_t index) {
         for (auto it = mine.rbegin(); it != mine.rend(); ++it) {
             const std::shared_ptr<ModuleRuntime>& worker = *it;
             for (int turn = 0; turn < kTurnBudget; ++turn) {
-                if (!worker->RunStep()) {
+                PoolStepResult step = worker->RunStep();
+                blocked = blocked || step.blocked;
+                if (!step.didWork) {
                     break;
                 }
                 didWork = true;
                 ++turns;
-            }
-            if (worker->BlockedOnOutputs()) {
-                blocked = true;
             }
         }
         if (didWork) {

@@ -42,7 +42,7 @@ private:
     nexusflow::log::Level m_previous;
 };
 
-// Emits one message only when told to, so ProcessTimed can be checked for both
+// Emits one message only when told to, so InvokeProcess can be checked for both
 // outcomes without a pipeline.
 // Throws on its first invocation and then behaves like a normal idle source.
 class ThrowingSourceModule : public Module {
@@ -94,7 +94,7 @@ protected:
         processCalls.fetch_add(1, std::memory_order_relaxed);
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         if (m_reportWait) {
-            NoteBlockedWait();
+            ReportBlockedWaitEnded();
         }
     }
 
@@ -229,7 +229,7 @@ TEST(WorkerBehaviorTest, PullRotatesAcrossInputsSoAColdInputIsNotStarved) {
     }
     cold.push(MakeMessage(99));
 
-    EXPECT_TRUE(worker.RunStep());
+    EXPECT_TRUE(worker.RunStep().didWork);
 
     EXPECT_EQ(cold.getSize(), std::size_t(0)) << "rotation must reach the cold input within one step";
     EXPECT_LT(hot.getSize(), std::size_t(100)) << "the hot input was consumed too";
@@ -238,7 +238,7 @@ TEST(WorkerBehaviorTest, PullRotatesAcrossInputsSoAColdInputIsNotStarved) {
 }
 
 // The pool uses the return value to decide whether to keep spending turns on a
-// module: true means this step advanced work, false means there was nothing to do.
+// module: didWork means this step advanced work, blocked means output room ran out.
 TEST(WorkerBehaviorTest, RunStepReportsAWorkSignalOnlyWhenItAdvances) {
     auto module = std::make_shared<ProcessCountingModule>("run_step_recorder");
     Config config;
@@ -247,11 +247,11 @@ TEST(WorkerBehaviorTest, RunStepReportsAWorkSignalOnlyWhenItAdvances) {
     worker.AddInputQueue("in", makeViewPtr(&input));
     worker.PrepareForStart();
 
-    EXPECT_FALSE(worker.RunStep()) << "an empty input must report no work";
+    EXPECT_FALSE(worker.RunStep().didWork) << "an empty input must report no work";
     EXPECT_EQ(module->processed.load(std::memory_order_relaxed), 0);
 
     ASSERT_TRUE(input.push(MakeMessage(1)));
-    EXPECT_TRUE(worker.RunStep()) << "a pulled message is work";
+    EXPECT_TRUE(worker.RunStep().didWork) << "a pulled message is work";
 
     worker.Stop();
 }
@@ -269,7 +269,7 @@ TEST(WorkerBehaviorTest, RunStepRefusesJoinModules) {
     worker.AddInputQueue("right", makeViewPtr(&right));
     worker.PrepareForStart();
 
-    EXPECT_FALSE(worker.RunStep());
+    EXPECT_FALSE(worker.RunStep().didWork);
     EXPECT_EQ(module->processed.load(std::memory_order_relaxed), 0);
 
     worker.Stop();
@@ -331,7 +331,7 @@ TEST(WorkerBehaviorTest, ProcessTotalCountsSourceTurnsThatProduceNothing) {
     worker.PrepareForStart();
 
     // No input queue and no output: the source is invoked once and emits nothing.
-    EXPECT_FALSE(worker.RunStep()) << "an empty source turn is not work";
+    EXPECT_FALSE(worker.RunStep().didWork) << "an empty source turn is not work";
     EXPECT_EQ(worker.ProcessTotalCount(), std::uint64_t(1));
     EXPECT_EQ(worker.FailedCount(), std::uint64_t(0));
     EXPECT_EQ(module->processed.load(std::memory_order_relaxed), 1);
@@ -350,7 +350,7 @@ TEST(WorkerBehaviorTest, SuccessfulStageInvocationCountsOneCallAndNoFailure) {
     worker.PrepareForStart();
     ASSERT_TRUE(input.push(MakeMessage(1)));
 
-    EXPECT_TRUE(worker.RunStep());
+    EXPECT_TRUE(worker.RunStep().didWork);
     EXPECT_EQ(worker.ProcessTotalCount(), std::uint64_t(1));
     EXPECT_EQ(worker.FailedCount(), std::uint64_t(0));
     EXPECT_EQ(worker.ProcessTotalCount() - worker.FailedCount(), std::uint64_t(1))
@@ -369,7 +369,7 @@ TEST(WorkerBehaviorTest, ThrowingProcessAdvancesProcessTotalAndFailedTotal) {
     ModuleRuntime worker(module, config);
     worker.PrepareForStart();
 
-    EXPECT_FALSE(worker.RunStep()) << "a throwing turn advanced no work";
+    EXPECT_FALSE(worker.RunStep().didWork) << "a throwing turn advanced no work";
     EXPECT_EQ(worker.ProcessTotalCount(), std::uint64_t(1));
     EXPECT_EQ(worker.FailedCount(), std::uint64_t(1));
     EXPECT_EQ(worker.ProcessTotalCount() - worker.FailedCount(), std::uint64_t(0));
@@ -600,4 +600,3 @@ TEST(WorkerBehaviorTest, JoinTimeoutStillCountsThePartialGroup) {
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
-

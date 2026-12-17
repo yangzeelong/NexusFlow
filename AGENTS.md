@@ -38,7 +38,7 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | --- | --- |
 | 消息容器 / 共享 Holder / 显式 Clone | `include/nexusflow/Message.hpp` |
 | 版本宏 / 运行时版本 | `include/nexusflow/Version.hpp`（构建时由 `cmake/Version.hpp.in` 生成） |
-| 模块基类（`Process` 单消息单输出 / 广播发送；`OnStop`/`OnError`/`OnDropped` 生命周期钩子；逐跳计时链默认关闭，用 `PipelineContext::EnableModuleTimings()` 打开） | `include/nexusflow/Module.hpp`、`include/nexusflow/ModuleTypes.hpp` |
+| 模块基类（`Process` 单消息单输出 / 广播发送；`OnError`/`OnDropped` 生命周期钩子；逐消息计时默认关闭，用 `PipelineContext::EnableMessageProfiler()` 打开） | `include/nexusflow/Module.hpp`、`include/nexusflow/ModuleTypes.hpp` |
 | 流水线对外 API | `include/nexusflow/Pipeline.hpp`、`include/nexusflow/PipelineBuilder.hpp` |
 | 交付参数（容量 / 队列满策略） | `PipelineBuilder::Build(capacity)` 或 YAML `graph.messageQueueCapacity`；`PipelineContext::WithQueueFullPolicy`；YAML `graph.queueFullPolicy` |
 | 流水线实现 / 模块线程编排 | `src/pipeline/impl/PipelineImpl.hpp`、`src/module/ModuleRuntime.hpp`、`src/core/ThreadPool.hpp` |

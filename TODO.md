@@ -123,6 +123,24 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 - [ ] 日志走 early-return 检查，或只在开启 profile 时才构造
 - [ ] timings 按需收集（未开启时跳过整条 `m_activeInputTimingMs` 链路）
 
+### 10. Metrics 命名与专用 Metrics 重构（待讨论）
+
+背景：`ModuleProfiler` 目前同时持有始终开启的 `ModuleCounters` 与可选的
+`PROCESS`/`WAIT` 聚合计时，`MessageProfiler` 实际负责逐消息 timing map，
+`MetricsCollector` 仍包含自动打印策略等与“专用 Metrics”关系不大的机制。
+名称与职责尚未收口。
+
+当前状态：`ModuleProfiler` 始终记录 `PROCESS`/`WAIT` 聚合耗时，计数由模块
+`ModuleCounters` 维护并镜像到 `ModuleProfiler`/`MetricsCollector`；
+`MessageProfiler` 负责逐消息 timing map。聚合与逐消息输出的职责、命名仍待收口。
+
+- [ ] 确认模块侧命名：`ModuleProfiler` → `ModuleMetrics`，`MessageProfiler` → `MessageTimings`，配置键 `moduleProfiler` → `moduleTimings`
+- [ ] 确认是否把 `profiling::MetricsCollector` 替换为专用轻量 `metrics::Registry`（去掉 `TimerPrintPolicy` / 自动打印 / thread-local 启停等重机制），以及是否保留 p95/p99 滑窗
+- [ ] 确认是否把 `PipelineContext::Metric` 自报指标并入同一 metrics registry
+- [ ] 讨论结论回写 Notion 讨论页 §8 后再决定是否实施
+
+讨论记录：<https://app.notion.com/p/4394b0170606818b9b36eb9b7017ad21> §8。
+
 ---
 
 ## P2 — 质量与工程化
