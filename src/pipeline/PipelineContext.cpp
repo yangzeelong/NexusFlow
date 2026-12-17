@@ -55,10 +55,6 @@ PipelineContext& PipelineContext::EnableMessageMetrics(bool enabled) {
     return *this;
 }
 
-bool PipelineContext::MessageMetricsEnabled() const {
-    return m_messageMetricsEnabled.load(std::memory_order_relaxed);
-}
-
 PipelineContext& PipelineContext::EnableStrictLifecycle(bool enabled) {
     m_strictLifecycle.store(enabled, std::memory_order_relaxed);
     return *this;
