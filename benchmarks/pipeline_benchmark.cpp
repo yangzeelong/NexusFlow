@@ -584,7 +584,11 @@ Coverage CoverageOf(const nexusflow::PipelineSnapshot& midRun, const nexusflow::
     // a group that drains incomplete costs fewer, so it is checked as a range.
     bool sinkMatches = false;
     if (messagesPerFrame == 1) {
-        sinkMatches = coverage.sinkPopped == delivered;
+        // A message popped right before Stop() may never reach Process(): it is
+        // charged to the sink's droppedTotal (AGENTS.md section 5), so the sink
+        // is allowed to have popped more than it delivered, up to that count.
+        const std::uint64_t extra = coverage.sinkPopped > delivered ? coverage.sinkPopped - delivered : 0;
+        sinkMatches = coverage.sinkPopped >= delivered && extra <= coverage.dropped;
     } else {
         // Join: a frame normally costs `branches` pops, an incomplete group at
         // shutdown costs fewer, and the messages a half-finished group left in
