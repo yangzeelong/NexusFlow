@@ -1,6 +1,6 @@
 # 9 - Device memory payload
 
-A payload whose `shared_ptr` points at device memory is the case ADR-005 calls
+A payload whose `shared_ptr` points at device memory is the case ADR 0009 calls
 out: a copy of the payload is not a copy of the device allocation.
 
 - Copying a `Message` shares the payload holder; copying the *payload* duplicates

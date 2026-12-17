@@ -1,8 +1,8 @@
 # NexusFlow 运行期指标速查（telemetry.md）
 
 本文件与实现同源，随代码一起入库（见 [`../README.md`](../README.md)），
-所以可以随便改。它记录的是**现在已经落地的代码**，不是设计草案；设计讨论见
-[`telemetry-design.md`](telemetry-design.md)。
+所以可以随便改。它记录的是**现在已经落地的代码**；命名与并发规则的权威表述在
+[`../../AGENTS.md` §5](../../AGENTS.md)，设计取舍见 [`../adr/`](../adr/README.md)。
 
 ---
 
@@ -216,24 +216,19 @@ std::vector<double> recent = metrics.GetSamples("detect.frames");
 
 ---
 
-## 5. 并发模型（为什么热路径上 `++` 不加锁）
+## 5. 并发模型
 
-| 计数器 | 写者 | 读者 |
-| --- | --- | --- |
-| `ModuleRuntime::m_processedCount` / `m_droppedCount` / `m_fusionExpiredCount` / `m_failedCount` | 该模块的 loop 线程 | `ModuleRuntime::*Count()` → `GetSnapshot()` |
-| `Dispatcher::m_droppedCount` | 该模块的 worker 线程（`Broadcast`/`SendTo` 都在这里跑） | `Dispatcher::DroppedCount()` |
-| `SpscQueue` 的 `pushed`/`popped` | 生产者的 `m_tail`、消费者的 `m_head` | `GetStats()` |
-| `SpscQueue::m_highWaterMark` | 生产者 | `GetStats()` |
+计数器的类型、内存序与发布/观察规则以 [`../../AGENTS.md` §5](../../AGENTS.md) 为准，
+本节只留速查：模块计数在 `ModuleCounters`（`std::atomic<std::uint64_t>`，写端
+relaxed `fetch_add`，读端先 `ObserveCounters()` 再 relaxed `load`）；边的
+`pushedTotal` / `poppedTotal` / `maxSize` 由 `SpscQueue` 内的原子持有；`Dispatcher`
+的丢帧计数按边各持一个原子。
 
-- 只有一个写者 ⇒ 普通 `uint64_t` + `++`。实测（`build/t_counter_bench.exe`，
-  200,000,000 次）：`atomic fetch_add(relaxed)` 3.34–3.38 ns/次，普通 `++`（带
-  volatile 观察点）0.18–0.33 ns/次 —— 差一个数量级。注意 `/O2` 会把"没人读的普通
-  计数循环"整个删掉（`atomic_signal_fence` 拦不住，必须写进 `volatile` 变量），
-  所以裸基准只有在有观察点时才可信。
-- 写者每个循环迭代结束 `PublishCounters()`（release fence）发布一次；读者先
-  `ObserveCounters()`（acquire fence）再读普通变量。
-- `ModuleRuntime::RecordDropped()` 这类"对外可写"的入口会被第二个线程调用时，
-  自动切到 `m_writerMutex` + 原子加的慢路径：写者数量是**检测**出来的，不是约定。
+- 写者每个循环迭代结束调一次 `PublishCounters()`（release fence）；读者先
+  `ObserveCounters()`（acquire fence）再读。两对 fence 之间没有原子握手，可见性由
+  每个计数器自身的 relaxed 原子保证，fence 只影响重排。
+- `RecordDropped()` 这类"对外可写"的入口第一次被第二个线程调用时，用一次 CAS 把
+  `m_counterWriters` 由 1 翻到 0：写者数量是**检测**出来的，不是约定。
 - 读到的组合可能从未同时成立（见 §2），所以顺序固定为模块 → 边。
 
 ---

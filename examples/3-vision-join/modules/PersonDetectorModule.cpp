@@ -51,7 +51,7 @@ void PersonDetectorModule::Process(nexusflow::Message& inputMessage) {
         return;
     }
     // VideoDecoder feeds both detectors the same shared payload; take an own copy
-    // before writing (ADR-005: Mut no longer detaches a shared payload).
+    // before writing (ADR 0009: Mut no longer detaches a shared payload).
     nexusflow::Message detections = inputMessage.Clone();
     auto& message = detections.Mut<InferenceMessage>();
     message.boxes = DetectInfer(frame->videoFrame.frameId);

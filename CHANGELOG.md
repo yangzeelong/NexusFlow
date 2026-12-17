@@ -11,7 +11,7 @@ Pipeline 生命周期收敛为单一同步、立即停止语义（ADR-006）：�
 Drain、`OnStop` 模块回调与 `PipelineContext` 停止 token，统计快照改用 `code`/`msg` 表达
 本轮执行结果。
 
-Message 不再承担 Copy-on-Write（ADR-005）：复制共享 Payload Holder，可变访问直接写共享
+Message 不再承担 Copy-on-Write（ADR-0009）：复制共享 Payload Holder，可变访问直接写共享
 Payload，独立副本只能通过显式 `Clone()` 取得。
 
 ### Removed
