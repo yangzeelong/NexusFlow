@@ -41,7 +41,7 @@
 - **on-CPU**：线程在 CPU 上跑的时候，时间花在哪些函数上；
 - **off-CPU**：线程**不在** CPU 上的时候，卡在哪个调用上（`sched_switch` 事件）。
 
-on-CPU 的结论：池自己的循环（`ThreadPool::Loop` + `StepOnce` + `OutputRoom`）占 21%，
+on-CPU 的结论：池自己的循环（`ThreadPool::Loop` + `RunStep` + `OutputRoom`）占 21%，
 剩下的大头是队列交接。这些能解释一部分差距，但不够。
 
 off-CPU 的结论很干净：7 条 worker 线程总共只“离岗”了 0.54 秒，

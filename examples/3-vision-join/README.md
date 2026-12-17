@@ -33,9 +33,9 @@ group waits for `joinTimeoutMs` (200 ms here) and is then abandoned:
 
 The same loss appears in `ModuleSnapshot::joinExpiredTotal` and
 `ModuleSnapshot::droppedTotal` for `HeadPersonFusion`; the other two frames of
-each three still fuse normally. Because the timeout abandons messages, the stop
-report says `reason=failed` even though this is the intended demo. Set
-`dropEvery: 0` for a lossless run whose report is `reason=normal`.
+each three still fuse normally. The timeout abandons messages, so the loss shows
+up in `joinExpiredTotal` and `droppedTotal`; the snapshot's `code` stays
+`SUCCESS` because no `Process()` threw. Set `dropEvery: 0` for a lossless run.
 
 ## What to look at
 

@@ -34,8 +34,8 @@
 
 1. **累计量必须带后缀**，其余一律不加（不发明 `*Current`、`*Peak`、
    `highWaterMark`）。
-2. **快照与聚合结构分名**：运行期快照用 `*Snapshot`（如 `CounterSnapshot`），
-   队列计数用 `QueueCounters`，采样聚合用 `Summary`。对外指标入口统一为
+2. **快照与聚合结构分名**：运行期快照用 `*Snapshot`（`EdgeSnapshot` / `ModuleSnapshot` /
+   `PipelineSnapshot`），队列计数用 `QueueStats`，采样聚合用 `Summary`。对外指标入口统一为
    `nexusflow::Metrics` 类（`include/nexusflow/Metrics.hpp`）；不要再新增
    别的 `Metrics*Collector`/`Profiler` 包装层。
 3. **模块自报指标名必须带模块名前缀**（`"detect.frames"`），context 是整条流水线
@@ -45,8 +45,7 @@
 
 ## 2. 快照（`include/nexusflow/Stats.hpp`）
 
-取法：`Pipeline::GetSnapshot()`（旧名 `GetMetrics()` 仍可用，但已
-`[[deprecated]]`）。它是**纯值**，每秒拿一次不心疼。
+取法：`Pipeline::GetSnapshot()`。它是**纯值**，每秒拿一次不心疼。
 
 ```cpp
 nexusflow::PipelineSnapshot snap = pipeline->GetSnapshot();
@@ -277,6 +276,6 @@ Start-Process .\build\tests\Release\nexusflow_tests.exe -PassThru -WindowStyle H
 - 动了计数器/快照：必须跑 `PipelineMetricsTest.*`（里面有跨层对账的
   `EdgeCountersReconcileWithBothEnds`）与 `PipelineContextTest.*`。
 - 动了热路径（`ModuleRuntime.cpp` 的迭代体、`SpscQueue`、`Dispatcher`）：再跑
-  `build\perf-probe\build\Release\pipeline_benchmark.exe --benchmark_min_time=3s`
-  对比吞吐/延迟（当前基线 ~1.837–1.859M msg/s、9.18–9.94 µs）。
+  `pipeline_benchmark --benchmark_min_time=3s` 对比吞吐/延迟。前后数字必须同机、同
+  commit、同参数，不要引用别的机器上的绝对值。
 - 改了源码里被变异测试改过的文件，先删对应的 `.obj` 再编译，否则 exe 里还是旧的断言。

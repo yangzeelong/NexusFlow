@@ -50,8 +50,8 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | 计数器/快照的命名与并发规则 | 本文件 §5 |
 | 容器/工具（Any、队列、Optional、ViewPtr、Timer） | `include/nexusflow/common/*.hpp` |
 | 日志 | `include/nexusflow/Logging.hpp`（公开门面：Level/LoggerParam/LogRecord/LogSink/SetSink，不 include spdlog）+ `src/common/Logging.cpp`（spdlog 后端） |
-| 每 pipeline 上下文（日志 sink / Metrics / 停止令牌） | `include/nexusflow/PipelineContext.hpp`、`src/pipeline/PipelineContext.cpp` |
-| 单测 | `tests/test/*.cpp` |
+| 每 pipeline 上下文（日志 sink / Metrics） | `include/nexusflow/PipelineContext.hpp`、`src/pipeline/PipelineContext.cpp` |
+| 单测 | `tests/test/<area>/*.cpp` |
 
 ---
 
@@ -150,20 +150,20 @@ cmake --build build --config Release --parallel 16
   `sumMs`。
 - 除公开入口 `Metrics` 外，不要再造 `Stats` / `Metrics` 这种泛称做结构体名：快照用 `*Snapshot`
   （`EdgeSnapshot`/`ModuleSnapshot`/`PipelineSnapshot`），队列计数用
-  `QueueCounters`，样本统计用 `Summary`。
+  `QueueStats`，样本统计用 `Summary`。
 - 模块自报指标名必须带模块名前缀（`"detect.frames"`），因为 context 是整条流水线共享的。
 
 **并发**
 
 - `Metrics` 的计数器和样本都由实例内部的互斥锁保护，不是无锁热路径；模块/队列的
-  运行期计数器（`ModuleCounters`、`QueueCounters`）仍是 `std::atomic<uint64_t>`：写用
+  运行期计数器（`ModuleCounters`、`QueueStats`）仍是 `std::atomic<uint64_t>`：写用
   relaxed `fetch_add`，读用 relaxed `load`。之所以
   不是"普通 `uint64_t` + `++`"：两侧只有一对 fence、中间没有任何原子对象时，fence-to-fence
   并不建立 happens-before，按标准就是 data race。注意 relaxed `fetch_add` 在 x86 上仍是
   一条**带 lock 前缀的 `lock xadd`**（locked RMW），不是普通 `add`；relaxed 省的是环绕的
   屏障，不是 lock 前缀本身。热路径成本以目标编译器生成的汇编与实测为准。
 - 写者每个循环迭代结束调一次 `PublishCounters()` 发布；读者先调
-  `ObserveCounters()`（acquire fence）再读。`Worker::PublishCounters()` 与
+  `ObserveCounters()`（acquire fence）再读。`ModuleCounters::PublishCounters()` 与
   `Dispatcher` 内部都用 **release fence**。注意这对 fence 之间没有原子握手，
   fence-to-fence 并不建立 happens-before；快照的可见性由每个计数器自身的 relaxed
   原子保证，fence 只影响重排。每个计数器各自单调，但**跨计数器的快照是近似的**：

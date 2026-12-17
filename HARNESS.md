@@ -148,8 +148,9 @@ PR 汇报必须包含 **Documentation Consistency**：
 
 ### 4.4 文档存放与长期决策
 
-`docs/` 只放两类：`platform/`（会随平台版本变的**事实**）与 `design/`（与实现同源的
-**设计**）。复盘、长文、跨项目对比放 `engineering-notes`，本仓只维护链接。
+`docs/` 按用途分目录：`platform/`（会随平台版本变的**事实**）、`design/`（与实现同源的
+**设计**）、`guide/`（面向使用者的操作指南）、`releases/`（发布说明存档）、`adr/`（决策记录）、
+`blog/`（本仓维护的两篇长文）。复盘、跨项目对比放 `engineering-notes`，本仓只维护链接。
 
 会活过 PR 的决策写成 ADR，放 `docs/adr/`，一页纸：状态 / 背景 / 决定 /
 后果 / 备选 / 什么时候该重看。

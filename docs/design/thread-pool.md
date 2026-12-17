@@ -69,7 +69,7 @@ else                         { sleep_for(1ms); }
 
 ## 5. 观测
 
-`Pipeline::GetThreadPoolStats()` → `ThreadPoolStats{rounds, turns, blockedRounds, idleRounds}`，
+`Pipeline::GetThreadPoolStats()` → `ThreadPoolSnapshot{rounds, turns, blockedRounds, idleRounds}`，
 基准在 `Stop()` 之前打印 `poolstats,<label>,<rep>,...`。
 
 - `rounds`：一次槽循环；`turns`：一次成功的 `RunStep`；
@@ -107,14 +107,14 @@ ModuleRuntime ──▶ Module
               ──▶ PipelineContext
 ```
 
-- `ModuleRuntime` 反向只持裸指针：`core::ThreadPool* m_pool`（`src/module/ModuleRuntime.hpp:394`，
-  `AttachThreadPool()` 在 `:108` 赋值），不参与 pool 的所有权。
+- `ModuleRuntime` 反向只持裸指针：`core::ThreadPool* m_pool`（`src/module/ModuleRuntime.hpp`
+  的 `m_pool`，由 `AttachThreadPool()` 赋值），不参与 pool 的所有权。
 - `Module` 与 `PipelineContext` 都不回指 Pipeline、Impl 或 ThreadPool：`PipelineContext` 的成员
-  只有日志 sink、`Metrics` 与停止令牌（`include/nexusflow/PipelineContext.hpp`）。
+  只有日志 sink 与 `Metrics`（`include/nexusflow/PipelineContext.hpp`）。
 - `ThreadPool` 的两个 `shared_ptr` 容器只用于本轮运行；`StopAndJoin()` 先 join 线程，再依次
   清空 `m_threads`、`m_workers[*]`、`m_registered`（`src/core/ThreadPool.cpp:142-155`）。
 
 结论：所有权图是 DAG，从 `ModuleRuntime` 出发没有任何路径回到 `Pipeline::Impl` 或
 `ThreadPool`，因此不存在强引用环。`Stop()` 的顺序（先按 Source→Sink 停每个 runtime 并等它的
 loop 退出，再 `StopAndJoin()`）也保证 pool 里的 `shared_ptr` 不会在 worker 仍在 `RunStep()`
-时被释放。注册/停止路径由 `ThreadPoolTest` 与 `PipelineStopBehaviorTest` 覆盖。
+时被释放。注册/停止路径由 `ThreadPoolTest` 与 `PipelineStopTest` 覆盖。
