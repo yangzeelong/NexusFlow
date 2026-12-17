@@ -5,6 +5,8 @@
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow/PipelineContext.hpp>
+#include <nexusflow/Stats.hpp>
+#include <nexusflow/ThreadPoolMapping.hpp>
 
 #include <gtest/gtest.h>
 
@@ -170,4 +172,55 @@ TEST(ThreadPoolTest, JoinModuleKeepsItsOwnThread) {
     std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
     EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     EXPECT_GT(sink->joinedBatches.load(std::memory_order_relaxed), 0u);
+}
+
+// The pool counters are the only public view of how a slot spends its time:
+// rounds, successful turns, and the blocked/idle split.
+TEST(ThreadPoolTest, SnapshotReportsRoundsTurnsAndTheBlockedIdleSplit) {
+    auto source = std::make_shared<PoolSourceModule>("source");
+    auto stage = std::make_shared<PoolStageModule>("stage");
+    auto sink = std::make_shared<PoolSinkModule>("sink");
+    auto pipeline = BuildLinearChain(source, stage, sink);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->WithThreadPoolSize(2);
+    ASSERT_EQ(pipeline->GetContext()->GetThreadPoolSize(), std::size_t(2));
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
+
+    // Pool stats are readable only while the pool exists: Stop() destroys it and
+    // the snapshot turns into zeros.
+    const ThreadPoolSnapshot stats = pipeline->GetThreadPoolStats();
+    EXPECT_GT(stats.rounds, 0u) << "a pooled run must have executed rounds";
+    EXPECT_GT(stats.turns, 0u) << "a pooled run must have completed work turns";
+    EXPECT_LE(stats.blockedRounds, stats.rounds)
+        << "a blocked round is still a round";
+    EXPECT_LE(stats.idleRounds, stats.rounds)
+        << "an idle round is still a round";
+
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    EXPECT_EQ(pipeline->GetThreadPoolStats().turns, 0u)
+        << "Stop() destroys the pool, so its counters are gone";
+}
+
+// kRoundRobin deals stages out one by one instead of in contiguous blocks; the
+// pipeline must still deliver, and the selection must be readable back.
+TEST(ThreadPoolTest, RoundRobinMappingDeliversAndIsReported) {
+    auto source = std::make_shared<PoolSourceModule>("source");
+    auto stage = std::make_shared<PoolStageModule>("stage");
+    auto sink = std::make_shared<PoolSinkModule>("sink");
+    auto pipeline = BuildLinearChain(source, stage, sink);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->WithThreadPoolSize(2);
+    pipeline->GetContext()->WithThreadPoolMapping(ThreadPoolMapping::kRoundRobin);
+    ASSERT_EQ(pipeline->GetContext()->GetThreadPoolMapping(), ThreadPoolMapping::kRoundRobin);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
+    const std::uint64_t turnsWhileRunning = pipeline->GetThreadPoolStats().turns;
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+
+    EXPECT_GT(source->emitted.load(std::memory_order_relaxed), 0u);
+    EXPECT_GT(sink->received.load(std::memory_order_relaxed), 0u);
+    EXPECT_GT(turnsWhileRunning, 0u);
 }
