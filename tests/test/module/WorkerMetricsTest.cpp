@@ -7,8 +7,8 @@
 #include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow/common/ViewPtr.hpp>
 
-#include "../../src/base/Define.hpp"
-#include "../../src/module/ModuleRuntime.hpp"
+#include "base/Define.hpp"
+#include "module/ModuleRuntime.hpp"
 
 #include <gtest/gtest.h>
 

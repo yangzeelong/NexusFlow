@@ -6,8 +6,8 @@
 
 #include <gtest/gtest.h>
 
-#include "../../src/base/Define.hpp"
-#include "../../src/module/ModuleRuntime.hpp"
+#include "base/Define.hpp"
+#include "module/ModuleRuntime.hpp"
 #include <nexusflow/Config.hpp>
 
 #include <nexusflow/Config.hpp>

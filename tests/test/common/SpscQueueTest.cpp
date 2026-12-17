@@ -1,4 +1,4 @@
-#include "../../src/base/Define.hpp"
+#include "base/Define.hpp"
 
 #include <nexusflow/common/ConcurrentQueue.hpp>
 #include <nexusflow/common/SpscQueue.hpp>

@@ -8,7 +8,7 @@
 #include <nexusflow/PipelineContext.hpp>
 #include <nexusflow/QueueFullPolicy.hpp>
 #include <nexusflow/Stats.hpp>
-#include "../../src/module/ModuleRuntime.hpp"
+#include "module/ModuleRuntime.hpp"
 
 #include <gtest/gtest.h>
 
