@@ -130,7 +130,7 @@ void Module::CommitStagedOutput(StagedOutput& output, bool captureTiming) {
 
 void Module::BeginMessageTiming(const MessageMeta& inputMeta) {
     m_messageTimingCapturing = true;
-    m_messageTimingInput = inputMeta.GetMessageTimings();
+    m_messageTimingInput = &inputMeta.GetMessageTimings();
     m_messageTimingStart = time::Now();
 }
 
@@ -144,11 +144,11 @@ double Module::EndMessageTiming() {
 }
 
 void Module::CommitMessageTiming(MessageMeta& outputMeta) const {
-    if (!m_messageTimingCapturing) {
+    if (!m_messageTimingCapturing || m_messageTimingInput == nullptr) {
         return;
     }
     auto& timings = outputMeta.MutableMessageTimings();
-    for (const auto& entry : m_messageTimingInput) {
+    for (const auto& entry : *m_messageTimingInput) {
         if (timings.find(entry.first) == timings.end()) {
             timings[entry.first] = entry.second;
         }
@@ -159,9 +159,7 @@ void Module::CommitMessageTiming(MessageMeta& outputMeta) const {
 void Module::DiscardMessageTiming() {
     m_messageTimingCapturing = false;
     m_messageTimingElapsedMs = 0.0;
-    if (!m_messageTimingInput.empty()) {
-        m_messageTimingInput.clear();
-    }
+    m_messageTimingInput = nullptr;
 }
 
 void Module::StageBroadcast(const Message& message) {
