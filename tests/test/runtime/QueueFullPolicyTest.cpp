@@ -73,6 +73,7 @@ TEST(QueueFullPolicyTest, DefaultPolicyBlocksInsteadOfDropping) {
     std::shared_ptr<TickingSource> source;
     std::shared_ptr<SlowSink> sink;
     auto pipeline = BuildSlowPair(&source, &sink);
+    ASSERT_NE(pipeline, nullptr);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
     std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
@@ -88,6 +89,7 @@ TEST(QueueFullPolicyTest, DropNewestCountsDropsAndKeepsProducing) {
     std::shared_ptr<TickingSource> source;
     std::shared_ptr<SlowSink> sink;
     auto pipeline = BuildSlowPair(&source, &sink);
+    ASSERT_NE(pipeline, nullptr);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
     pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
@@ -148,6 +150,7 @@ TEST(QueueFullPolicyTest, DropOldestKeepsNewestAndChargesTheEdge) {
                         .AddModule(sink)
                         .Connect(source->GetModuleName(), sink->GetModuleName())
                         .Build(kCapacity);
+    ASSERT_NE(pipeline, nullptr);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
     pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropOldest);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
@@ -221,6 +224,7 @@ TEST(QueueFullPolicyTest, SendToDropDoesNotBlockOnFullQueue) {
                         .AddModule(sink)
                         .Connect("sendto-source", "sendto-sink")
                         .Build(kCapacity);
+    ASSERT_NE(pipeline, nullptr);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
     pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
@@ -240,6 +244,7 @@ TEST(QueueFullPolicyTest, PoolDropKeepsProcessingInsteadOfThrottling) {
     std::shared_ptr<TickingSource> source;
     std::shared_ptr<SlowSink> sink;
     auto pipeline = BuildSlowPair(&source, &sink);
+    ASSERT_NE(pipeline, nullptr);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
     pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
     pipeline->GetContext()->WithThreadPoolSize(1);
