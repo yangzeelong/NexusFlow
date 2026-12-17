@@ -7,15 +7,16 @@ CPU 横评的正式结果（测试机配置、编译选项、用例细节、各�
 
 ### 目录内容
 
-`benchmarks/` 里放两个基准目标，**源码都在这一层**（不再有子目录）：
+`benchmarks/` 顶层放两个基准目标的源码与文档，两者共用的采集/拓扑/基线头文件在
+`harness/` 下：
 
 | 文件 | 目标 | 说明 |
 | --- | --- | --- |
 | `BenchmarkMessage.cpp` + `benchmark_main.cpp` | `nexusflow_benchmarks` | Google Benchmark 微基准：消息创建/广播（拷贝）/数据访问两种实现对比；以及 `BM_MessageCopy` / `BM_MessageBorrow` / `BM_MessageMut` / `BM_MessageClone` / `BM_MessageCloneCustom` 在 64 B / 1 KB / 1 MB 载荷上的开销（Copy 与 Mut 断言不复制载荷） |
 | `pipeline_benchmark.cpp` | `pipeline_benchmark` | 端到端吞吐与延迟扫描：`--topology diamond|linear|inject`、`--baseline`、`--observe`、`--modules`、`--branches`、`--capacity`、`--payload`、`--payload-fresh`、`--sync-inputs`、`--workload`、`--cpus`、`--push-mode`、`--straggler-us`、`--pool-size`、`--queue-full`、`--timings`、`--fps` / `--burst --period-ms`（源端定速/突发，diamond|linear）、`--duration`、`--repeat`；自己带 `main()`。框架自身的参数扫描与跨框架横评见 [`PERFORMANCE.md`](PERFORMANCE.md)（中文 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md)） |
-| `LatencyHistogram.hpp` / `ProcessCpuTime.hpp` / `ProcessMemory.hpp` | — | 对数桶直方图（P50/P99）、CPU 时间与常驻内存采集 |
-| `BenchmarkNodes.hpp` / `BenchmarkTopology.hpp` | — | 基准用的模块与拓扑构造器（线性 / 扇出扇入 / 外部注入）；`WorkloadModule` 提供 delay / compute / memory 三种负载 |
-| `RawPipeline.hpp` | — | 裸线程 + 裸 `SpscQueue` 的同构基线，用于把框架成本拆成三层 |
+| `harness/LatencyHistogram.hpp` / `harness/ProcessCpuTime.hpp` / `harness/ProcessMemory.hpp` | — | 对数桶直方图（P50/P99）、CPU 时间与常驻内存采集 |
+| `harness/BenchmarkNodes.hpp` / `harness/BenchmarkTopology.hpp` | — | 基准用的模块与拓扑构造器（线性 / 扇出扇入 / 外部注入）；`WorkloadModule` 提供 delay / compute / memory 三种负载 |
+| `harness/RawPipeline.hpp` | — | 裸线程 + 裸 `SpscQueue` 的同构基线，用于把框架成本拆成三层 |
 | `comparison/` | — | 跨框架横评的独立程序（raw / TBB ×2 / Taskflow / FastFlow），自带构建脚本、不参与 CMake；用例与命令见 [`comparison/CASES.md`](comparison/CASES.md) |
 
 ```powershell
@@ -49,7 +50,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 倒数第 2 列 `cycles_per_msg` 是补充指标：`cpu/msg × TSC`，TSC 频率由 `tsc` 行给出（三窗校准）；ARM 上恒为 0，不伪造。口径见下文「测量协议」§4。
 最后一列 `pool` 是池化线程数（0 = 每模块一线程，`--pool-size N` 开启）。
 
-`--baseline raw|raw-alloc|raw-message` 跑**裸线程 + 裸 SpscQueue** 的同构基线（[`RawPipeline.hpp`](RawPipeline.hpp)），用来把"框架成本"和"机器成本"分开：同拓扑、同容量、同阻塞语义，一个 stage 一个线程。三档口径，用于三层拆分：
+`--baseline raw|raw-alloc|raw-message` 跑**裸线程 + 裸 SpscQueue** 的同构基线（[`harness/RawPipeline.hpp`](harness/RawPipeline.hpp)），用来把"框架成本"和"机器成本"分开：同拓扑、同容量、同阻塞语义，一个 stage 一个线程。三档口径，用于三层拆分：
 
 - `raw`：消息是普通结构体，**不分配**——任何框架成本的下界；
 - `raw-alloc`：每条消息 `make_shared` 一个 payload 包装（同框架 `MakeMessage()` 的分配量）；

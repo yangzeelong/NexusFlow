@@ -17,7 +17,7 @@
   在 `Start()` 后、`Stop()` 后取差；
 - `cpuSeconds` 是**进程** CPU（`GetProcessTimes` / `getrusage`），包含所有线程，
   也包含自旋与空转；
-- `tscHz` 由 `benchmarks/TscClock.hpp` 用三个 20 ms 窗口取最大值校准（本机 3.4176 GHz）。
+- `tscHz` 由 `benchmarks/harness/TscClock.hpp` 用三个 20 ms 窗口取最大值校准（本机 3.4176 GHz）。
 
 ## 2. 三条恒等式（自检用）
 
@@ -45,4 +45,4 @@ cyclesPerMsg = cpuPerMsgUs × tscGhz × 1000
 - `benchmarks/README.md`：CSV 39 列的 schema；
 - `benchmarks/README.md` 的「测量协议」§4：四条定义、三条恒等式、GB 口径的坑；
 - `benchmarks/PERFORMANCE.zh-CN.md`（第二部分 §1.2）：cycles/消息的读数示例；
-- `benchmarks/ProcessCpuTime.hpp` / `ProcessMemory.hpp` / `TscClock.hpp`：实现。
+- `benchmarks/harness/ProcessCpuTime.hpp` / `ProcessMemory.hpp` / `TscClock.hpp`：实现。

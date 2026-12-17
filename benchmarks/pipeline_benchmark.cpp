@@ -14,11 +14,11 @@
 // is one per logical frame; for a fan-in that does not synchronise it is one per
 // branch message. The line says which topology produced it.
 
-#include "BenchmarkTopology.hpp"
-#include "ProcessCpuTime.hpp"
-#include "ProcessMemory.hpp"
-#include "RawPipeline.hpp"
-#include "TscClock.hpp"
+#include "harness/BenchmarkTopology.hpp"
+#include "harness/ProcessCpuTime.hpp"
+#include "harness/ProcessMemory.hpp"
+#include "harness/RawPipeline.hpp"
+#include "harness/TscClock.hpp"
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Module.hpp>
