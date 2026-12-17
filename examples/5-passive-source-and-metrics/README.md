@@ -12,7 +12,7 @@ Source (passive) -> Worker -> Sink
 - `Worker` records `Worker.latencyMs` through
   `PipelineContext::Intern()` / `Record()`.
 - `Sink` prints the per-hop timings collected because the pipeline enabled
-  `EnableModuleTimings()`.
+  `EnableMessageProfiler()`.
 
 ## Run
 
@@ -30,6 +30,6 @@ and the reported metrics.
   non-blocking variant.
 - `Intern()` is called once in `Init()`; the hot path records under a handle, so
   no string is hashed per message.
-- `EnableModuleTimings()` is off by default because the per-hop chain deep-copies
+- `EnableMessageProfiler()` is off by default because the per-hop chain deep-copies
   a map on every hop.
 - `Pipeline::GetSnapshot()` reports per-edge and per-module counters.

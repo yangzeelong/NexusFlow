@@ -31,7 +31,7 @@ using namespace nexusflow;
 namespace {
 
 // A source that produces one message every 10 ms. It owns its own wait, so it
-// does not need NoteBlockedWait(): every Process() call produces work.
+// does not need ReportBlockedWaitEnded(): every Process() call produces work.
 class SourceModule : public Module {
 public:
     explicit SourceModule(const std::string& name) : Module(name) {}

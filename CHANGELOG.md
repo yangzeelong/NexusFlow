@@ -84,6 +84,11 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - 微基准新增 `BM_MessageCopy` / `BM_MessageBorrow` / `BM_MessageMut` / `BM_MessageClone` /
   `BM_MessageCloneCustom`（64 B / 1 KB / 1 MB），并用载荷拷贝计数器断言 Copy 与 Mut 不复制
   Payload。
+- 新增 `profiling::MetricsCollector` 计数器接口：`CounterSnapshot`、`CounterHandle`、
+  `InternCounter()`、`IncrementCounter()`、`GetCounter()`、`CounterSnapshots()`；
+  counter 与 timer 句柄属于独立命名空间。启用 `moduleProfiler` 的模块还会自动记录
+  `<MODULE>_DROPPED`、`<MODULE>_FAILED`、`<MODULE>_JOIN_EXPIRED` 累计计数，不进入
+  `MetricSamples`。
 
 ### Changed
 
@@ -97,7 +102,7 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `4-lifecycle-hooks`、`10-payload-lifetime`、`11-restart-semantics`、`12-strict-lifecycle`、
   `14-try-push` 与 README/示例文档同步迁移。
 - `README`、`AGENTS.md`、`benchmarks/README.md` 与性能博客不再把 `Message` 描述为 COW 容器。
-  `MessageMeta::moduleTimingMs` 的 map-level COW 保持不变，与本变更无关。
+  `MessageMeta::messageTimingMs` 的 map-level COW 保持不变，与本变更无关。
 - 示例 1（`1-basic-graph`，原 `1-how-to-use`）与示例 3（`3-vision-join`，原
   `3-joined-vision-pipeline`）的分叉分支改为先取独立载荷再写入；此前它们依赖 `Mut` 的隐式 detach，
   去掉 COW 后共享 Payload 会互相污染。
@@ -116,7 +121,26 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   决定是否跳出当前槽的 turn 预算，不新增状态查询接口；`kStepTurns` / `kTurnBudget` 数值不变。
 - 模块级 profiling 标签改为模块名在前的大写形式：`Worker.Process.<module>` →
   `<MODULE>_PROCESS`、`Worker.Wait.<module>` → `<MODULE>_WAIT`。模块名按 ASCII 标识符规则
-  规范化，`Pipeline::Init()` 预检启用 `profileTimers` 的模块标签冲突。
+  规范化，`Pipeline::Init()` 预检启用 `moduleProfiler` 的模块标签冲突。
+- `ModuleRuntime` 保留为门面与宿主（接线、生命周期、线程归属、退出处理、查询转发），
+  执行内核拆为唯一有状态内部类 `ModuleExecutor`；配置解析结果和计数器降为纯值对象
+  `ModuleRunOptions`、`ModuleCounters`。模块侧计时拆成 `ModuleProfiler`（聚合
+  `PROCESS`/`WAIT` 与计数器镜像）和 `MessageProfiler`（逐消息 timing map）。
+  `RunStep()` 返回 `PoolStepResult{didWork, blocked}`，取代 `RunStep()` +
+  `BlockedOnOutputs()` 的成对协议；`ThreadPool` 在轮次内聚合阻塞状态。以上均为
+  `src/` 内部实现，`Process(Message&)` 签名与线程模型不变。
+- **breaking**：逐消息计时与模块计时开关统一改名：
+  `MessageMeta::moduleTimingMs` / `GetModuleTimings()` / `MutableModuleTimings()` /
+  `SetModuleTimingMs()` → `messageTimingMs` / `GetMessageTimings()` /
+  `MutableMessageTimings()` / `SetMessageTimingMs()`；
+  `PipelineContext::EnableModuleTimings()` / `ModuleTimingsEnabled()` →
+  `EnableMessageProfiler()` / `MessageProfilerEnabled()`；
+  `Module::SetModuleTimingsEnabled()` / `ModuleTimingsEnabled()` /
+  `CapturesModuleTimings()` → `SetMessageProfilerEnabled()` / `MessageProfilerEnabled()` /
+  `CapturesMessageProfiler()`；`Module::NoteBlockedWait()` → `ReportBlockedWaitEnded()`，
+  `Module::DiscardPendingOutputs()` → `ResetInterruptedInvocation()`。
+  配置键 `profileTimers` 改为 `moduleProfiler`；仍使用旧键的模块在启动配置检查时直接
+  报错并提示改用新键，不会静默关闭。
 - Process 统计改为按调用次数：`ModuleSnapshot::processTotal`（原 `processedTotal`）统计全部
   `Process` 调用，成功与失败都计入，Source 空输出与 Join 调用同样算一次；`failedTotal` 是
   它的子集，成功数由两者相减得出。删除内部手工记账入口 `RecordFailed()`：失败只由真实
@@ -187,6 +211,16 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   同时处理 `/` 与 `\\`）；`SpscQueue::IsOverwriteOldest()` → 由调用方在自己的
   配置/状态里记录；`SpscQueue::isEventDriven()` → 生产者直接用
   `waitForRoom()` 做超时等待，不再查询消费者是否阻塞。
+- 计时 API 与配置迁移：`MessageMeta::moduleTimingMs` → `messageTimingMs`，
+  `GetModuleTimings()`/`MutableModuleTimings()`/`SetModuleTimingMs()` →
+  `GetMessageTimings()`/`MutableMessageTimings()`/`SetMessageTimingMs()`；
+  `PipelineContext::EnableModuleTimings()`/`ModuleTimingsEnabled()` →
+  `EnableMessageProfiler()`/`MessageProfilerEnabled()`；
+  `Module::SetModuleTimingsEnabled()`/`ModuleTimingsEnabled()`/`CapturesModuleTimings()` →
+  `SetMessageProfilerEnabled()`/`MessageProfilerEnabled()`/`CapturesMessageProfiler()`；
+  `Module::NoteBlockedWait()` → `ReportBlockedWaitEnded()`，
+  `Module::DiscardPendingOutputs()` → `ResetInterruptedInvocation()`；
+  YAML/`Config` 的 `profileTimers` → `moduleProfiler`（旧键会使模块启动失败并提示新键名）。
 
 ## [2.0.0-preview.1] - 2026-12-04
 

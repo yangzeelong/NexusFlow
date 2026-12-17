@@ -43,7 +43,7 @@ protected:
         // The dispatcher adds the producing module's elapsed time before the
         // message leaves the source stage, so it must be visible here when the
         // timing chain is enabled.
-        if (inputMessage.GetMetaData().GetModuleTimings().count("source") > 0) {
+        if (inputMessage.GetMetaData().GetMessageTimings().count("source") > 0) {
             messagesWithSourceTiming.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -63,7 +63,7 @@ TEST(PipelineTimingTest, OutputMessagesCarryUpstreamModuleTimings) {
                         .Connect(source->GetModuleName(), sink->GetModuleName())
                         .Build(8);
     ASSERT_NE(pipeline, nullptr);
-    pipeline->GetContext()->EnableModuleTimings();
+    pipeline->GetContext()->EnableMessageProfiler();
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
     std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
@@ -75,8 +75,8 @@ TEST(PipelineTimingTest, OutputMessagesCarryUpstreamModuleTimings) {
 
 // Pins the shipped default. Propagating stage timings deep-copies a map on every
 // hop, which measured roughly 2x the end-to-end throughput, so a pipeline that
-// never calls PipelineContext::EnableModuleTimings() must not pay it.
-TEST(PipelineTimingTest, ModuleTimingsAreOffByDefault) {
+// never calls PipelineContext::EnableMessageProfiler() must not pay it.
+TEST(PipelineTimingTest, MessageProfilingIsOffByDefault) {
     auto source = std::make_shared<TimingSourceModule>("source");
     auto sink = std::make_shared<TimingSinkModule>("sink");
 

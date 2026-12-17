@@ -1,7 +1,7 @@
 // Demonstrates:
 //   - a passive source fed from the application thread with Pipeline::Push()
 //   - custom per-module metrics through PipelineContext::Intern()/Record()
-//   - per-hop stage timings (EnableModuleTimings, off by default)
+//   - per-message timings (EnableMessageProfiler, off by default)
 //   - the run-time snapshot (Pipeline::GetSnapshot)
 
 #include <nexusflow/Logging.hpp>
@@ -81,7 +81,7 @@ protected:
             return;
         }
         ++m_count;
-        const auto& timings = inputMessage.GetMetaData().GetModuleTimings();
+        const auto& timings = inputMessage.GetMetaData().GetMessageTimings();
         LOG_EVERY_N(INFO, 10, "[{}] received {}; upstream stages timed={}", GetModuleName(),
                     inputMessage.Borrow<int>(), timings.size());
     }
@@ -113,7 +113,7 @@ int main() {
         auto context = pipeline->GetContext();
         // Per-hop timings are off by default because the chain deep-copies a map
         // on every hop; this example turns them on to show the data.
-        context->EnableModuleTimings();
+        context->EnableMessageProfiler();
 
         example::StartOrThrow(*pipeline);
 

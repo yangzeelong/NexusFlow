@@ -101,6 +101,62 @@ MetricsCollector::TimerHandle MetricsCollector::FindInterned(
     return found == m_names.end() ? 0 : found->second;
 }
 
+MetricsCollector::CounterHandle MetricsCollector::InternCounter(const std::string& name) {
+    if (name.empty()) return 0;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto found = m_counterNames.find(name);
+    if (found != m_counterNames.end()) return found->second;
+
+    m_counterSlots.push_back(CounterSlot{name, 0});
+    const CounterHandle handle = static_cast<CounterHandle>(m_counterSlots.size());
+    m_counterNames.emplace(m_counterSlots.back().name, handle);
+    return handle;
+}
+
+void MetricsCollector::IncrementCounter(const std::string& name, uint64_t delta) {
+    if (delta == 0) return;
+    IncrementCounter(InternCounter(name), delta);
+}
+
+void MetricsCollector::IncrementCounter(CounterHandle handle, uint64_t delta) {
+    if (handle == 0 || delta == 0) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (handle > static_cast<CounterHandle>(m_counterSlots.size())) return;
+    m_counterSlots[static_cast<std::size_t>(handle - 1)].total += delta;
+}
+
+bool MetricsCollector::GetCounter(const std::string& name, CounterSnapshot& counter) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto found = m_counterNames.find(name);
+    if (found == m_counterNames.end()) return false;
+    const CounterSlot& slot = m_counterSlots[static_cast<std::size_t>(found->second - 1)];
+    counter.name = slot.name;
+    counter.total = slot.total;
+    return true;
+}
+
+bool MetricsCollector::GetCounter(CounterHandle handle, CounterSnapshot& counter) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (handle == 0 || handle > static_cast<CounterHandle>(m_counterSlots.size())) return false;
+    const CounterSlot& slot = m_counterSlots[static_cast<std::size_t>(handle - 1)];
+    counter.name = slot.name;
+    counter.total = slot.total;
+    return true;
+}
+
+std::vector<CounterSnapshot> MetricsCollector::CounterSnapshots() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<CounterSnapshot> snapshot;
+    snapshot.reserve(m_counterSlots.size());
+    for (const auto& slot : m_counterSlots) {
+        CounterSnapshot counter;
+        counter.name = slot.name;
+        counter.total = slot.total;
+        snapshot.push_back(std::move(counter));
+    }
+    return snapshot;
+}
+
 MetricsCollector::Slot* MetricsCollector::FindSlot(TimerHandle handle) {
     if (handle == 0 || handle > static_cast<TimerHandle>(m_slots.size())) {
         return nullptr;
@@ -351,6 +407,9 @@ void MetricsCollector::Print() const {
     for (const auto& stats : Snapshot()) {
         PrintStats(stats);
     }
+    for (const auto& counter : CounterSnapshots()) {
+        LOG_INFO("Counter '{}' total: {}", counter.name, counter.total);
+    }
 }
 
 void MetricsCollector::PrintStats(const MetricSamples& stats) const {
@@ -421,6 +480,9 @@ void MetricsCollector::Reset() {
         // would after the name had never been seen.
         for (auto& slot : m_slots) {
             slot.aggregate = Aggregate();
+        }
+        for (auto& slot : m_counterSlots) {
+            slot.total = 0;
         }
     }
     std::lock_guard<std::mutex> lock(m_reportMutex);

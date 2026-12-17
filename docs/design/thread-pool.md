@@ -11,9 +11,9 @@
   启动线程；`Stop()` 在按拓扑顺序等待全部模块的 Runtime 退出之后 `StopAndJoin()` 并清空池。
 - 融合（join）模块**不进池**，仍独占线程：`ModuleRuntime::HasJoinInputs()` 为真时走原有
   `m_workThread`。
-- 计数契约不变：每个模块仍固定由**同一条**宿主线程 `RunStep()`，所以
-  `AGENTS.md §5` 的“每计数器单写者”成立（plain 自增 + `PublishCounters()` 的
-  release/acquire bookend）。
+- 计数契约不变：每个模块仍固定由**同一条**宿主线程调用 `RunStep()`，计数器是
+  `std::atomic<uint64_t>` 的 relaxed 读写，`PublishCounters()` 用 release fence，
+  快照读取用 acquire fence（详见 `AGENTS.md §5`）。
 
 ## 2. 映射：谁和谁共享一条线程
 
@@ -32,16 +32,18 @@
 ## 3. `RunStep()`：非阻塞单步
 
 ```
-stopFlag  → MarkExited()，返回 false
-join 模块 → 返回 false（不进池）
-source    → ProcessTimed(empty) 一次，成功则 AddProcessed(1)
-stage     → room = OutputRoom(); if room == 0 → false
-            TryPullMessage()（只 tryPop，不等待）→ 空则 false
-            ProcessTimed(message) 一次 → AddProcessed(1)
-每步 PublishCounters()（每轮只发一次已测过无收益，已回退）
+stopFlag  → MarkExited()，返回 PoolStepResult{}
+join 模块 → 返回 PoolStepResult{}（不进池）
+source    → 最多 16 个 turn：InvokeProcess(empty) 一次，成功则 AddProcessCall()
+stage     → room = OutputRoom(); if room == 0 → blocked=true
+            TryPullMessage()（只 tryPop，不等待）→ 空则停止
+            InvokeProcess(message) 一次，成功则 AddProcessCall()
+每步返回 PoolStepResult{didWork, blocked}；池线程聚合 blocked
 ```
 
-5.0 起框架不再攒批：一步处理一条消息、一次 `Process()` 至多一个逻辑输出。
+`RunStep()` 的返回值取代了原来的 `RunStep() + BlockedOnOutputs()` 成对协议。一次 `RunStep()`
+最多推进 16 个 turn，每个 turn 至多一次 `Process()` 调用，产出至多一个逻辑输出；
+`didWork` 为真时发布计数器。`ThreadPool` 每个模块每轮最多调用 16 次 `RunStep()`。
 `OutputRoom()` 返回**最紧**的有界输出边剩余槽位（无界边忽略，全无界返回
 `SIZE_MAX`）。因为每条边只有一个生产者、每次调用最多发一条，room 只增不减，
 所以按 room 单步执行精确且**零溢出、零丢弃**。

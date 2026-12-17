@@ -5,12 +5,9 @@
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/ModuleTypes.hpp>
-#include <nexusflow/common/Timer.hpp>
 
 #include <memory>
-#include <map>
-#include <vector>
-#include <unordered_map>
+#include <string>
 
 // --- Forward Declarations ---
 // Forward-declare internal and framework classes to keep this header clean.
@@ -22,6 +19,7 @@ namespace nexusflow {
 class Pipeline;
 class PipelineContext;
 class ModuleRuntime;
+class MessageProfiler;
 }
 
 namespace nexusflow {
@@ -30,43 +28,22 @@ namespace nexusflow {
  * @class Module
  * @brief An abstract base class for a processing unit within a data pipeline.
  *
- * A Module focuses exclusively on the business logic of "what to do with data."
- * It passively receives data through its `process` methods and sends results
- * via protected APIs. All threading, data I/O, and lifecycle management are
- * handled прозрачно by the framework.
+ * A Module focuses on the business logic of one message. It passively receives
+ * data through Process() and emits at most one logical output through
+ * Broadcast()/SendTo(). Threading, queue I/O and execution are owned by the
+ * framework; the module only hosts its profile-timing helpers.
  */
 class Module {
 public:
-    /**
-     * @brief Constructs a Module with a given name.
-     * @param name A unique identifier for this module instance.
-     */
     explicit Module(std::string name);
-
-    /**
-     * @brief Virtual destructor to ensure proper cleanup of derived classes.
-     */
     virtual ~Module();
 
-    // Modules are unique components and should not be copied or moved.
     Module(const Module&) = delete;
     Module& operator=(const Module&) = delete;
 
     // --- Lifecycle ---
     virtual ErrorCode Configure(const Config& config);
-
-    /**
-     * @brief User-defined initialization logic.
-     * Called by the framework once before the pipeline starts.
-     * @return An ErrorCode indicating success or failure.
-     */
     virtual ErrorCode Init();
-
-    /**
-     * @brief User-defined resource cleanup logic.
-     * Called by the framework once after the pipeline has stopped.
-     * @return An ErrorCode indicating success or failure.
-     */
     virtual ErrorCode DeInit();
 
     /**
@@ -76,7 +53,7 @@ public:
      * was interrupted leaves them behind, and delivering them in the middle of
      * the next run would emit a message to a pipeline that never asked for it.
      */
-    void DiscardPendingOutputs();
+    void ResetInterruptedInvocation();
 
     /**
      * @brief Whether this module is a passive source: a boundary module whose
@@ -88,8 +65,7 @@ public:
      *
      * A module that owns its own wait (a decoder blocking on the next frame)
      * is *not* passive: it produces from its own Process(), and should call
-     * NoteBlockedWait() instead.
-     * @return false by default.
+     * ReportBlockedWaitEnded() instead.
      */
     virtual bool IsPassiveSource() const { return false; }
 
@@ -101,16 +77,10 @@ public:
      * @details One invocation may emit zero or one logical output. Calling
      * Broadcast()/SendTo() twice in one call marks the invocation invalid and
      * throws a contract error; the staged output is never committed.
-     * @param inputMessage The message to be processed, passed in by the framework.
      */
     virtual void Process(Message& inputMessage) = 0;
 
     // --- Getter and Setter ---
-
-    /**
-     * @brief Gets the unique name of the module.
-     * @return A const reference to the module's name.
-     */
     const std::string& GetModuleName() const;
 
     /**
@@ -121,31 +91,28 @@ public:
     void AttachContext(std::shared_ptr<PipelineContext> context);
 
     /**
-     * @brief Enables or disables the per-hop timing chain for this module.
+     * @brief Enables or disables per-message timing for this module.
      *
-     * When enabled, every message this module dispatches carries the accumulated
-     * per-stage elapsed times (`MessageMeta::GetModuleTimings()`), and the worker
-     * copies the upstream map on every hop. That copy is not free: measured on a
-     * 3-stage linear pipeline it costs roughly 2x the end-to-end throughput, so
+     * When enabled, every committed output message carries the accumulated
+     * per-stage elapsed times (`MessageMeta::GetMessageTimings()`), and the
+     * worker copies the upstream map on every hop. That copy is not free, so
      * the chain is off unless the pipeline asks for it
-     * (`PipelineContext::EnableModuleTimings()`) or a single module opts in here.
-     * This setter is the per-module override for a pipeline-wide switch.
+     * (`PipelineContext::EnableMessageProfiler()`) or a module opts in here.
      */
-    void SetModuleTimingsEnabled(bool enabled);
+    void SetMessageProfilerEnabled(bool enabled);
 
     /**
-     * @brief Returns whether this module records and propagates per-stage timings.
+     * @brief Returns whether this module itself opted into per-message timing.
      */
-    bool ModuleTimingsEnabled() const;
+    bool MessageProfilerEnabled() const;
 
     /**
-     * @brief True when per-hop timings should be recorded for this module.
+     * @brief True when per-message timings should be recorded for this module.
      * @details Either the owning pipeline's context asked for them
-     * (PipelineContext::EnableModuleTimings) or this single module opted in via
-     * SetModuleTimingsEnabled(). Off by default in both places, because the chain
-     * deep-copies a map on every hop.
+     * (PipelineContext::EnableMessageProfiler()) or this module opted in via
+     * SetMessageProfilerEnabled(). Off by default in both places.
      */
-    bool CapturesModuleTimings() const;
+    bool CapturesMessageProfiler() const;
 
     /**
      * @brief Returns the context attached by the framework, or nullptr when the
@@ -158,7 +125,6 @@ protected:
 
     /**
      * @brief Broadcasts a message to all connected downstream outputs.
-     * @param msg The message to be sent.
      */
     void Broadcast(const Message& msg);
 
@@ -166,16 +132,13 @@ protected:
      * @brief Broadcasts a message, moving it into the last downstream queue.
      * @details Equivalent to Broadcast(const Message&) but avoids one copy for
      * the last subscriber. After the call the message is in a moved-from state.
-     * @param msg The message to be sent.
      */
     void Broadcast(Message&& msg);
 
     /**
      * @brief Sends a message to a specific downstream output.
-     * @param outputName The name of the output port to send the message to.
-     * @param msg The message to be sent.
-     * @return true when the message was handed to the output port (or queued for
-     * dispatch); false when the port is unknown or its queue is shut down.
+     * @return true when the message was handed to the output port (or staged);
+     * false when the port is unknown or its queue is shut down.
      */
     bool SendTo(const std::string& outputName, const Message& msg);
 
@@ -206,92 +169,71 @@ protected:
      * @details A source module that owns its own wait — a decoder blocking on the
      * next frame, a reader blocking on a socket — calls this when that wait ended
      * without work. The worker then skips its idle backoff once, because the wait
-     * the module just performed is the backoff. Without this the pipeline would
-     * wait twice per empty turn, and a source that blocks until the pipeline
-     * stops would spend the whole timeout in the backoff.
-     *
-     * Has no effect for a module that does not look at its input: every
-     * non-source module pulls through the worker, and that pull already says it.
+     * the module just performed is the backoff.
      */
-    void NoteBlockedWait();
+    void ReportBlockedWaitEnded();
 
 private:
     friend class ModuleRuntime;
+    friend class ModuleExecutor;
 
-    /**
-     * @brief Framework-internal entry that measures one module invocation.
-     *
-     * Only the Worker calls this: it resets the single output slot, runs
-     * Process(), stamps the elapsed time, rejects an invalid invocation and
-     * commits the staged output. Keeping it private is what stops a module from
-     * bypassing the single-output contract by calling Process() directly.
-     * @return true if the invocation emitted an output message.
-     */
-    bool ProcessTimed(Message& inputMessage);
-
-    /// Invokes OnError(), swallowing an exception thrown by the hook itself.
-    void NotifyError(ErrorCode code, const std::string& message);
-
-    /// Invokes OnDropped() with sending forbidden; no-op unless HasDropEvents().
-    void NotifyDropped(const DropInfo& info);
-
-    /// Flushes a drop recorded by the dispatcher during the last invocation.
-    void FlushDroppedEvents();
-
-    struct PendingOutput {
+    struct StagedOutput {
         bool named = false;
         std::string outputName;
         Message message;
     };
 
-    void DispatchOutput(PendingOutput& output, double elapsedMs, bool captureTiming);
+    /**
+     * @brief Framework-internal entry that runs one module invocation.
+     * @return true if the invocation emitted an output message.
+     */
+    bool InvokeProcess(Message& inputMessage);
 
-    /// Stages an unnamed output without building a temporary PendingOutput.
-    /// The hot path (Broadcast) would otherwise construct and destroy a
-    /// std::string and a Message on every message.
-    void StageUnnamedOutput(const Message& message);
-    void StageUnnamedOutput(Message&& message);
+    /// Invokes OnError(), swallowing an exception thrown by the hook itself.
+    void NotifyError(ErrorCode code, const std::string& message);
 
-    /// Stages this invocation's single output. A second call marks the invocation
-    /// invalid (so a business catch cannot commit the first output) and throws.
-    void StageOutput(PendingOutput&& output);
+    /// Invokes OnDropped() with sending forbidden; no-op unless OnDropped is opted in.
+    void NotifyDropped(const DropInfo& info);
 
-    /// Drops the staged output and the per-invocation bookkeeping.
-    void ClearPendingOutput();
+    /// Flushes a drop recorded by the dispatcher during the last invocation.
+    void EmitPendingDropNotice();
 
-    // A private setter for the internal handle, callable only by the Pipeline.
+    void CommitStagedOutput(StagedOutput& output, bool captureTiming);
+    void StageBroadcast(const Message& message);
+    void StageBroadcast(Message&& message);
+    void StageSendTo(StagedOutput&& output);
+    void ClearStagedOutput();
+
     void SetDispatcher(const std::shared_ptr<dispatcher::Dispatcher>& dispatcher);
 
     std::string m_moduleName;
+    /// Per-message timing helper; owned here because the map travels with the
+    /// committed output message. Incomplete type in this header.
+    std::unique_ptr<MessageProfiler> m_messageProfiler;
 
     // Set by the owning pipeline; null for standalone modules.
     std::shared_ptr<PipelineContext> m_context;
-    /// Raw view of m_context for the hot path: CapturesModuleTimings() must not
-    /// pay a shared_ptr refcount round trip per message.
+    /// Raw view of m_context for the hot path.
     PipelineContext* m_contextRaw = nullptr;
 
     // The internal dispatcher handle.
     std::shared_ptr<dispatcher::Dispatcher> m_dispatcherPtr;
 
-    // Set by the runtime for this module; see NoteBlockedWait().
+    // Set by the runtime for this module; see ReportBlockedWaitEnded().
     ModuleRuntime* m_runtime = nullptr;
 
-    bool m_processing = false;
-    bool m_moduleTimingsEnabled = false;  ///< Off by default: see SetModuleTimingsEnabled().
-    /// The invocation's one output slot; see StageOutput().
-    bool m_hasPendingOutput = false;
-    PendingOutput m_pendingOutput;
-    /// Set when a second Broadcast/SendTo happens in one invocation. Even if the
-    /// module catches the contract error, ProcessTimed refuses to commit.
-    bool m_invocationInvalid = false;
+    bool m_inProcess = false;
+    bool m_messageProfilerEnabled = false;
+    /// The invocation's one output slot.
+    bool m_hasStagedOutput = false;
+    StagedOutput m_stagedOutput;
+    /// Set when a second Broadcast/SendTo happens in one invocation.
+    bool m_contractViolated = false;
     /// True inside OnError/OnDropped: sending is a contract violation.
-    bool m_callbackForbidsSend = false;
+    bool m_inHookCallback = false;
     /// Cached HasDropEvents(): the drop path must not pay a virtual call per
-    /// message when the module never asked for drop notices. Set by the Worker.
-    bool m_dropEventsEnabled = false;
-    /// Start of the current invocation, for the per-message elapsed time.
-    time::TimePoint m_activeStart;
-    std::map<std::string, double> m_activeInputTimingMs;
+    /// message when the module never asked for drop notices.
+    bool m_dropNoticesEnabled = false;
 };
 
 } // namespace nexusflow

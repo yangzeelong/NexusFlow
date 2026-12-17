@@ -103,13 +103,13 @@ PipelineContext::RunErrorState PipelineContext::GetRunError() const {
     return state;
 }
 
-PipelineContext& PipelineContext::EnableModuleTimings(bool enabled) {
-    m_moduleTimingsEnabled.store(enabled, std::memory_order_relaxed);
+PipelineContext& PipelineContext::EnableMessageProfiler(bool enabled) {
+    m_messageProfilerEnabled.store(enabled, std::memory_order_relaxed);
     return *this;
 }
 
-bool PipelineContext::ModuleTimingsEnabled() const {
-    return m_moduleTimingsEnabled.load(std::memory_order_relaxed);
+bool PipelineContext::MessageProfilerEnabled() const {
+    return m_messageProfilerEnabled.load(std::memory_order_relaxed);
 }
 
 PipelineContext& PipelineContext::EnableStrictLifecycle(bool enabled) {

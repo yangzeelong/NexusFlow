@@ -6,38 +6,38 @@
 
 using namespace nexusflow;
 
-TEST(MessageMetaTest, ModuleTimingsAreCopyOnWrite) {
+TEST(MessageMetaTest, MessageTimingsAreCopyOnWrite) {
     MessageMeta meta;
-    meta.SetModuleTimingMs("first", 1.5);
+    meta.SetMessageTimingMs("first", 1.5);
 
     // Copies share the timing map until one of them writes to it.
     MessageMeta copy = meta;
-    copy.SetModuleTimingMs("second", 2.5);
+    copy.SetMessageTimingMs("second", 2.5);
 
-    EXPECT_EQ(meta.GetModuleTimings().size(), 1u);
-    EXPECT_EQ(meta.GetModuleTimings().count("second"), 0u);
-    ASSERT_EQ(meta.GetModuleTimings().count("first"), 1u);
-    EXPECT_DOUBLE_EQ(meta.GetModuleTimings().at("first"), 1.5);
+    EXPECT_EQ(meta.GetMessageTimings().size(), 1u);
+    EXPECT_EQ(meta.GetMessageTimings().count("second"), 0u);
+    ASSERT_EQ(meta.GetMessageTimings().count("first"), 1u);
+    EXPECT_DOUBLE_EQ(meta.GetMessageTimings().at("first"), 1.5);
 
-    EXPECT_EQ(copy.GetModuleTimings().size(), 2u);
-    EXPECT_DOUBLE_EQ(copy.GetModuleTimings().at("second"), 2.5);
+    EXPECT_EQ(copy.GetMessageTimings().size(), 2u);
+    EXPECT_DOUBLE_EQ(copy.GetMessageTimings().at("second"), 2.5);
 }
 
 TEST(MessageMetaTest, EmptyTimingsAreReadableWithoutAllocating) {
     MessageMeta meta;
-    EXPECT_TRUE(meta.GetModuleTimings().empty());
-    EXPECT_EQ(meta.moduleTimingMs, nullptr);
+    EXPECT_TRUE(meta.GetMessageTimings().empty());
+    EXPECT_EQ(meta.messageTimingMs, nullptr);
 }
 
 TEST(MessageMetaTest, CopiedMessageAddsTimingsWithoutTouchingTheOriginal) {
     Message original = MakeMessage(std::string("payload"));
     Message copy = original;
 
-    copy.MetaData().SetModuleTimingMs("copy_stage", 3.0);
+    copy.MetaData().SetMessageTimingMs("copy_stage", 3.0);
 
-    EXPECT_TRUE(original.MetaData().GetModuleTimings().empty());
-    ASSERT_EQ(copy.MetaData().GetModuleTimings().count("copy_stage"), 1u);
-    EXPECT_DOUBLE_EQ(copy.MetaData().GetModuleTimings().at("copy_stage"), 3.0);
+    EXPECT_TRUE(original.MetaData().GetMessageTimings().empty());
+    ASSERT_EQ(copy.MetaData().GetMessageTimings().count("copy_stage"), 1u);
+    EXPECT_DOUBLE_EQ(copy.MetaData().GetMessageTimings().at("copy_stage"), 3.0);
 }
 
 TEST(MessageMetaTest, SourceNameComparesWithStdStringInBothOrders) {

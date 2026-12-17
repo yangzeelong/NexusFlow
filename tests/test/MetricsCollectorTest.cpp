@@ -10,6 +10,7 @@
 using nexusflow::profiling::TimerPrintPolicy;
 using nexusflow::profiling::MetricsCollector;
 using nexusflow::profiling::MetricSamples;
+using nexusflow::profiling::CounterSnapshot;
 
 TEST(MetricsCollectorTest, CountsOneItemPerMeasurementByDefault) {
     auto& registry = MetricsCollector::Instance();
@@ -49,6 +50,34 @@ TEST(MetricsCollectorTest, DeclaredItemsNormalizeEveryDuration) {
     EXPECT_DOUBLE_EQ(stats.minMs, 10.0);
     EXPECT_DOUBLE_EQ(stats.maxMs, 10.0);
     EXPECT_DOUBLE_EQ(stats.p95Ms, 10.0);
+}
+
+TEST(MetricsCollectorTest, CountersAccumulateSeparatelyFromTimers) {
+    auto& registry = MetricsCollector::Instance();
+    registry.Reset();
+
+    const auto handle = registry.InternCounter("test.counter");
+    ASSERT_NE(handle, 0U);
+    EXPECT_EQ(registry.InternCounter("test.counter"), handle);
+    registry.IncrementCounter(handle, 2);
+    registry.IncrementCounter("test.counter", 3);
+
+    CounterSnapshot counter;
+    ASSERT_TRUE(registry.GetCounter("test.counter", counter));
+    EXPECT_EQ(counter.name, "test.counter");
+    EXPECT_EQ(counter.total, 5U);
+    ASSERT_TRUE(registry.GetCounter(handle, counter));
+    EXPECT_EQ(counter.total, 5U);
+
+    // A counter is not a timer and never appears in the timer views.
+    MetricSamples stats;
+    EXPECT_FALSE(registry.GetStats("test.counter", stats));
+    EXPECT_EQ(registry.CounterSnapshots().size(), 1U);
+    EXPECT_EQ(registry.CounterSnapshots()[0].total, 5U);
+
+    registry.Reset();
+    ASSERT_TRUE(registry.GetCounter(handle, counter));
+    EXPECT_EQ(counter.total, 0U);
 }
 
 TEST(MetricsCollectorTest, SupportsScopedAndIncrementedItems) {
@@ -264,5 +293,3 @@ TEST(MetricsCollectorTest, WindowStopsGrowingAtItsCapacity) {
     EXPECT_DOUBLE_EQ(stats.p95Ms, 10.0);
     EXPECT_DOUBLE_EQ(stats.p99Ms, 10.0);
 }
-
-

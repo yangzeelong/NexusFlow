@@ -1,11 +1,12 @@
 #include "nexusflow/Module.hpp"
 #include "dispatcher/Dispatcher.hpp"
+#include "module/MessageProfiler.hpp"
+#include "module/ModuleRuntime.hpp"
 #include "nexusflow/Config.hpp"
 #include "nexusflow/ErrorCode.hpp"
-#include "nexusflow/Message.hpp"
 #include "nexusflow/Logging.hpp"
+#include "nexusflow/Message.hpp"
 #include "nexusflow/PipelineContext.hpp"
-#include "module/ModuleRuntime.hpp"
 
 #include <chrono>
 #include <stdexcept>
@@ -14,126 +15,105 @@
 
 namespace nexusflow {
 
-Module::Module(std::string name) : m_moduleName(std::move(name)) {
-    // Initialize the module with the given name.
+Module::Module(std::string name)
+    : m_moduleName(std::move(name)), m_messageProfiler(new MessageProfiler(m_moduleName)) {
     LOG_TRACE("Module '{}' created.", m_moduleName);
 }
 
 Module::~Module() {
-    // Ensure the module is stopped before destruction.
     LOG_TRACE("Module '{}' destroying...", m_moduleName);
-};
+}
 
 ErrorCode Module::Configure(const Config& config) {
     (void)config; // the base implementation does not need any settings
-    // Initialize the module.
-    LOG_TRACE("Module '{}' initializing...", m_moduleName);
+    LOG_TRACE("Module '{}' configuring...", m_moduleName);
     return ErrorCode::SUCCESS;
 }
 
 ErrorCode Module::Init() {
-    // Initialize the module.
     LOG_TRACE("Module '{}' initializing...", m_moduleName);
     return ErrorCode::SUCCESS;
 }
 
 ErrorCode Module::DeInit() {
-    // De-initialize the module.
     LOG_TRACE("Module '{}' de-initializing...", m_moduleName);
     return ErrorCode::SUCCESS;
 }
 
-void Module::DiscardPendingOutputs() {
-    if (!m_hasPendingOutput && !m_processing && !m_invocationInvalid) {
-        return;
-    }
-    if (m_hasPendingOutput) {
+void Module::ResetInterruptedInvocation() {
+    if (m_hasStagedOutput) {
         LOG_WARN("Module '{}' discards an output that a stopped run never dispatched.", m_moduleName);
     }
-    ClearPendingOutput();
-    m_activeInputTimingMs.clear();
-    m_processing = false;
+    ClearStagedOutput();
+    m_inProcess = false;
+    m_messageProfiler->Discard();
 }
 
-bool Module::ProcessTimed(Message& inputMessage) {
+bool Module::InvokeProcess(Message& inputMessage) {
     // One invocation, one output slot. A previous call that was abandoned must not
     // leak its output into this one; normal completions already cleared it, so
     // skip the reset on the common path.
-    if (m_hasPendingOutput || m_invocationInvalid) {
-        ClearPendingOutput();
-    }
-    // Copying the upstream timing map on every message is the single largest cost
-    // of the framework hot path (measured at ~2x throughput on a 3-stage
-    // pipeline), so it only happens when someone opted in.
-    const bool captureTiming = CapturesModuleTimings();
-    if (captureTiming) {
-        m_activeInputTimingMs = inputMessage.GetMetaData().GetModuleTimings();
-    }
-    // No else-clear: the map is emptied at the end of every timing-enabled
-    // invocation (and on its exception paths), so it is already empty when
-    // timing is off.
-    m_processing = true;
-    if (captureTiming) {
-        m_activeStart = time::Now();
+    if (m_hasStagedOutput || m_contractViolated) {
+        ClearStagedOutput();
     }
 
+    // Copying the upstream timing map on every message is the single largest cost
+    // of the framework hot path, so it only happens when someone opted in.
+    const bool captureTiming = CapturesMessageProfiler();
+    if (captureTiming) {
+        m_messageProfiler->Begin(inputMessage.GetMetaData());
+    }
+
+    m_inProcess = true;
     try {
         Process(inputMessage);
     } catch (...) {
-        m_processing = false;
-        ClearPendingOutput();
+        m_inProcess = false;
+        ClearStagedOutput();
         if (captureTiming) {
-            m_activeInputTimingMs.clear();
+            m_messageProfiler->Discard();
         }
         throw;
     }
 
-    const double elapsedMs = captureTiming
-                                 ? std::chrono::duration<double, std::milli>(time::Now() - m_activeStart).count()
-                                 : 0.0;
-    m_processing = false;
+    const double elapsedMs = captureTiming ? m_messageProfiler->End() : 0.0;
+    m_inProcess = false;
 
-    if (m_invocationInvalid) {
+    if (m_contractViolated) {
         // The module caught the contract error from its second send. The first
         // output is still staged, but committing it would let a violation look
         // successful: drop it and report the invocation as failed.
-        ClearPendingOutput();
+        ClearStagedOutput();
         if (captureTiming) {
-            m_activeInputTimingMs.clear();
+            m_messageProfiler->Discard();
         }
         throw std::logic_error("Module '" + m_moduleName +
                                "' emitted more than one output in a single Process(); "
                                "one input yields at most one logical output.");
     }
 
-    const bool produced = m_hasPendingOutput;
-    if (m_hasPendingOutput) {
-        DispatchOutput(m_pendingOutput, elapsedMs, captureTiming);
-        // Reset in place: assigning a temporary PendingOutput would construct and
+    const bool produced = m_hasStagedOutput;
+    if (m_hasStagedOutput) {
+        CommitStagedOutput(m_stagedOutput, captureTiming);
+        // Reset in place: assigning a temporary StagedOutput would construct and
         // destroy a std::string and a Message on every message.
-        ClearPendingOutput();
+        ClearStagedOutput();
     }
     if (captureTiming) {
-        m_activeInputTimingMs.clear();
+        m_messageProfiler->Discard();
     }
-    FlushDroppedEvents();
+    EmitPendingDropNotice();
 
     LOG_TRACE("ModuleTiming: module='{}' elapsed_ms={:.3f}", m_moduleName, elapsedMs);
     return produced;
 }
 
-void Module::DispatchOutput(PendingOutput& output, double elapsedMs, bool captureTiming) {
+void Module::CommitStagedOutput(StagedOutput& output, bool captureTiming) {
     // Move, do not copy: the staged message is reset right after this call, and
     // a copy would pay one shared_ptr refcount round trip per hop.
     Message routed = std::move(output.message);
     if (captureTiming) {
-        auto& timings = routed.MetaData().MutableModuleTimings();
-        for (const auto& entry : m_activeInputTimingMs) {
-            if (timings.find(entry.first) == timings.end()) {
-                timings[entry.first] = entry.second;
-            }
-        }
-        timings[m_moduleName] = elapsedMs;
+        m_messageProfiler->Commit(routed.MetaData());
     }
 
     if (output.named) {
@@ -150,38 +130,38 @@ void Module::DispatchOutput(PendingOutput& output, double elapsedMs, bool captur
     }
 }
 
-void Module::StageUnnamedOutput(const Message& message) {
-    if (m_hasPendingOutput) {
-        m_invocationInvalid = true;
+void Module::StageBroadcast(const Message& message) {
+    if (m_hasStagedOutput) {
+        m_contractViolated = true;
         throw std::logic_error("Module '" + m_moduleName +
                                "' emitted more than one output in a single Process(); "
                                "one input yields at most one logical output.");
     }
-    m_pendingOutput.named = false;
-    m_pendingOutput.outputName.clear();
-    m_pendingOutput.message = message;
-    m_hasPendingOutput = true;
+    m_stagedOutput.named = false;
+    m_stagedOutput.outputName.clear();
+    m_stagedOutput.message = message;
+    m_hasStagedOutput = true;
 }
 
-void Module::StageUnnamedOutput(Message&& message) {
-    if (m_hasPendingOutput) {
-        m_invocationInvalid = true;
+void Module::StageBroadcast(Message&& message) {
+    if (m_hasStagedOutput) {
+        m_contractViolated = true;
         throw std::logic_error("Module '" + m_moduleName +
                                "' emitted more than one output in a single Process(); "
                                "one input yields at most one logical output.");
     }
-    m_pendingOutput.named = false;
-    m_pendingOutput.outputName.clear();
-    m_pendingOutput.message = std::move(message);
-    m_hasPendingOutput = true;
+    m_stagedOutput.named = false;
+    m_stagedOutput.outputName.clear();
+    m_stagedOutput.message = std::move(message);
+    m_hasStagedOutput = true;
 }
 
 void Module::Broadcast(const Message& message) {
-    if (m_callbackForbidsSend) {
+    if (m_inHookCallback) {
         throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
     }
-    if (m_processing) {
-        StageUnnamedOutput(message);
+    if (m_inProcess) {
+        StageBroadcast(message);
         return;
     }
     if (m_dispatcherPtr != nullptr) {
@@ -193,11 +173,11 @@ void Module::Broadcast(const Message& message) {
 }
 
 void Module::Broadcast(Message&& message) {
-    if (m_callbackForbidsSend) {
+    if (m_inHookCallback) {
         throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
     }
-    if (m_processing) {
-        StageUnnamedOutput(std::move(message));
+    if (m_inProcess) {
+        StageBroadcast(std::move(message));
         return;
     }
     if (m_dispatcherPtr != nullptr) {
@@ -209,11 +189,11 @@ void Module::Broadcast(Message&& message) {
 }
 
 bool Module::SendTo(const std::string& outputName, const Message& msg) {
-    if (m_callbackForbidsSend) {
+    if (m_inHookCallback) {
         throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
     }
-    if (m_processing) {
-        StageOutput(PendingOutput{true, outputName, msg});
+    if (m_inProcess) {
+        StageSendTo(StagedOutput{true, outputName, msg});
         return true;
     }
     if (m_dispatcherPtr != nullptr) {
@@ -233,44 +213,44 @@ void Module::AttachContext(std::shared_ptr<PipelineContext> context) {
 
 std::shared_ptr<PipelineContext> Module::GetContext() const { return m_context; }
 
-void Module::SetModuleTimingsEnabled(bool enabled) { m_moduleTimingsEnabled = enabled; }
+void Module::SetMessageProfilerEnabled(bool enabled) {
+    m_messageProfilerEnabled = enabled;
+    m_messageProfiler->SetEnabled(enabled);
+}
 
-bool Module::ModuleTimingsEnabled() const { return m_moduleTimingsEnabled; }
+bool Module::MessageProfilerEnabled() const { return m_messageProfilerEnabled; }
 
-bool Module::CapturesModuleTimings() const {
-    if (m_moduleTimingsEnabled) {
-        return true;
-    }
-    return m_contextRaw != nullptr && m_contextRaw->ModuleTimingsEnabled();
+bool Module::CapturesMessageProfiler() const {
+    return m_messageProfiler->Enabled() || (m_contextRaw != nullptr && m_contextRaw->MessageProfilerEnabled());
 }
 
 void Module::SetDispatcher(const std::shared_ptr<dispatcher::Dispatcher>& dispatcher) { m_dispatcherPtr = dispatcher; }
 
-void Module::StageOutput(PendingOutput&& output) {
-    if (m_hasPendingOutput) {
+void Module::StageSendTo(StagedOutput&& output) {
+    if (m_hasStagedOutput) {
         // Mark first, throw second: a business catch that swallows this must not
         // turn a violation into a successful single-output invocation.
-        m_invocationInvalid = true;
+        m_contractViolated = true;
         throw std::logic_error("Module '" + m_moduleName +
                                "' emitted more than one output in a single Process(); "
                                "one input yields at most one logical output.");
     }
-    m_pendingOutput = std::move(output);
-    m_hasPendingOutput = true;
+    m_stagedOutput = std::move(output);
+    m_hasStagedOutput = true;
 }
 
-void Module::ClearPendingOutput() {
-    m_hasPendingOutput = false;
-    m_invocationInvalid = false;
-    // Reset in place: assigning a temporary PendingOutput would construct and
+void Module::ClearStagedOutput() {
+    m_hasStagedOutput = false;
+    m_contractViolated = false;
+    // Reset in place: assigning a temporary StagedOutput would construct and
     // destroy a std::string and a Message on every message.
-    m_pendingOutput.named = false;
-    m_pendingOutput.outputName.clear();
-    m_pendingOutput.message = Message();
+    m_stagedOutput.named = false;
+    m_stagedOutput.outputName.clear();
+    m_stagedOutput.message = Message();
 }
 
 void Module::NotifyError(ErrorCode code, const std::string& message) {
-    m_callbackForbidsSend = true;
+    m_inHookCallback = true;
     try {
         OnError(ModuleError{code, message});
     } catch (const std::exception& e) {
@@ -278,14 +258,14 @@ void Module::NotifyError(ErrorCode code, const std::string& message) {
     } catch (...) {
         LOG_ERROR("Module '{}' threw an unknown exception from OnError.", m_moduleName);
     }
-    m_callbackForbidsSend = false;
+    m_inHookCallback = false;
 }
 
 void Module::NotifyDropped(const DropInfo& info) {
-    if (!m_dropEventsEnabled) {
+    if (!m_dropNoticesEnabled) {
         return;
     }
-    m_callbackForbidsSend = true;
+    m_inHookCallback = true;
     try {
         OnDropped(info);
     } catch (const std::exception& e) {
@@ -293,11 +273,11 @@ void Module::NotifyDropped(const DropInfo& info) {
     } catch (...) {
         LOG_ERROR("Module '{}' threw an unknown exception from OnDropped.", m_moduleName);
     }
-    m_callbackForbidsSend = false;
+    m_inHookCallback = false;
 }
 
-void Module::FlushDroppedEvents() {
-    if (!m_dropEventsEnabled || m_dispatcherPtr == nullptr) {
+void Module::EmitPendingDropNotice() {
+    if (!m_dropNoticesEnabled || m_dispatcherPtr == nullptr) {
         return;
     }
     dispatcher::Dispatcher::DropEvent event;
@@ -314,9 +294,9 @@ void Module::FlushDroppedEvents() {
     NotifyDropped(info);
 }
 
-void Module::NoteBlockedWait() {
+void Module::ReportBlockedWaitEnded() {
     if (m_runtime) {
-        m_runtime->NoteBlockedWait();
+        m_runtime->ReportBlockedWaitEnded();
     }
 }
 

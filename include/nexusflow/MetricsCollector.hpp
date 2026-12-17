@@ -67,6 +67,13 @@ struct MetricSamples {
     std::string Where() const;
 };
 
+/// One cumulative counter value. Counters are event counts, not timer samples:
+/// they carry no durations, percentiles or window.
+struct CounterSnapshot {
+    std::string name;
+    uint64_t total = 0;
+};
+
 /// When a timer reports. The registry always accumulates; the policy only
 /// decides how often a line is logged and which numbers that line carries.
 struct TimerPrintPolicy {
@@ -90,6 +97,10 @@ struct TimerPrintPolicy {
 class MetricsCollector {
 public:
     class ScopedTimer;
+
+    /// Interned counter name. Counter handles and timer handles are separate
+    /// namespaces; a counter never appears in timer snapshots.
+    using CounterHandle = uint64_t;
 
     /// Interned timer name. Intern() resolves a name to a handle once, so a
     /// measurement can then address the timer by handle: the handle forms of
@@ -124,6 +135,15 @@ public:
 
     bool GetStats(const std::string& name, MetricSamples& stats) const;
     std::vector<MetricSamples> Snapshot() const;
+
+    // Counter registry: monotonic event counts. Increment only adds to the
+    // counter; Reset() clears it like timer samples.
+    CounterHandle InternCounter(const std::string& name);
+    void IncrementCounter(const std::string& name, uint64_t delta = 1);
+    void IncrementCounter(CounterHandle handle, uint64_t delta = 1);
+    bool GetCounter(const std::string& name, CounterSnapshot& counter) const;
+    bool GetCounter(CounterHandle handle, CounterSnapshot& counter) const;
+    std::vector<CounterSnapshot> CounterSnapshots() const;
 
     void Print() const;
     bool PrintIfDue(uint64_t intervalMs = 1000);
@@ -262,6 +282,11 @@ private:
         Aggregate aggregate;
     };
 
+    struct CounterSlot {
+        std::string name;
+        uint64_t total = 0;
+    };
+
     struct CompletedSample {
         std::string name;
         double elapsedMs = 0.0;
@@ -322,6 +347,8 @@ private:
     /// name -> handle, so the name forms resolve in one hash lookup. Guarded by
     /// m_mutex together with m_slots, which interning appends to.
     std::unordered_map<std::string, TimerHandle> m_names;
+    std::vector<CounterSlot> m_counterSlots;
+    std::unordered_map<std::string, CounterHandle> m_counterNames;
     mutable std::mutex m_reportMutex;
     std::chrono::steady_clock::time_point m_lastReport;
 };

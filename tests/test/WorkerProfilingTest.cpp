@@ -51,6 +51,23 @@ protected:
     }
 };
 
+/// Throws on its first invocation, then behaves like a normal source.
+class ProfiledFailOnceModule : public Module {
+public:
+    explicit ProfiledFailOnceModule(const std::string& name) : Module(name) {}
+
+    std::atomic<int> calls{0};
+
+protected:
+    void Process(Message& inputMessage) override {
+        (void)inputMessage;
+        if (calls.fetch_add(1, std::memory_order_relaxed) == 0) {
+            throw std::runtime_error("expected profiling test failure");
+        }
+        Broadcast(MakeMessage(1));
+    }
+};
+
 } // namespace
 
 // Profiling is opt-in per module. These two tests cover both loop shapes: a
@@ -59,7 +76,7 @@ protected:
 TEST(WorkerProfilingTest, ProfileTimersRecordTheSourceProcessTimer) {
     auto module = std::make_shared<ProfiledSourceModule>("profiled_source");
     Config config;
-    config.Add<bool>("profileTimers", true);
+    config.Add<bool>("moduleProfiler", true);
     ModuleRuntime worker(module, config);
 
     ASSERT_EQ(worker.Start(), ErrorCode::SUCCESS);
@@ -79,7 +96,7 @@ TEST(WorkerProfilingTest, ProfileTimersRecordTheSourceProcessTimer) {
 TEST(WorkerProfilingTest, ProfileTimersRecordWaitAndBatchProcessTimers) {
     auto module = std::make_shared<ProfiledSinkModule>("profiled_sink");
     Config config;
-    config.Add<bool>("profileTimers", true);
+    config.Add<bool>("moduleProfiler", true);
     ModuleRuntime worker(module, config);
 
     MessageQueue queue(64);
@@ -103,6 +120,30 @@ TEST(WorkerProfilingTest, ProfileTimersRecordWaitAndBatchProcessTimers) {
     // The batch path declares one item per message, so the count follows the
     // messages rather than the iterations.
     EXPECT_GE(stats.items, 1U);
+}
+
+TEST(WorkerProfilingTest, ProfileProfilerRecordsDroppedAndFailedCounters) {
+    auto sink = std::make_shared<ProfiledSinkModule>("profiled_dropped");
+    Config config;
+    config.Add<bool>("moduleProfiler", true);
+    ModuleRuntime worker(sink, config);
+    worker.RecordDropped(3);
+
+    auto& registry = profiling::MetricsCollector::Instance();
+    profiling::CounterSnapshot counter;
+    ASSERT_TRUE(registry.GetCounter("PROFILED_DROPPED_DROPPED", counter));
+    EXPECT_EQ(counter.total, 3U);
+
+    auto failing = std::make_shared<ProfiledFailOnceModule>("profiled_fail_once");
+    ModuleRuntime failingWorker(failing, config);
+    ASSERT_EQ(failingWorker.Start(), ErrorCode::SUCCESS);
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    failingWorker.Stop();
+
+    EXPECT_GT(failing->calls.load(std::memory_order_relaxed), 1);
+    ASSERT_TRUE(registry.GetCounter("PROFILED_FAIL_ONCE_FAILED", counter));
+    EXPECT_EQ(counter.total, 1U);
+    EXPECT_EQ(failingWorker.FailedCount(), 1U);
 }
 
 // A profiler key has to be a plain ASCII identifier: the label is derived from a
@@ -142,7 +183,7 @@ TEST(WorkerProfilingTest, InitRejectsProfiledModulesWhoseLabelsCollide) {
     auto source = std::make_shared<ProfiledIdleModule>("detect.v1");
     auto sink = std::make_shared<ProfiledIdleModule>("detect_v1");
     Config profileConfig;
-    profileConfig.Add<bool>("profileTimers", true);
+    profileConfig.Add<bool>("moduleProfiler", true);
     auto pipeline = PipelineBuilder()
                         .AddModule(source)
                         .AddModule(sink)
@@ -160,7 +201,7 @@ TEST(WorkerProfilingTest, InitIgnoresModuleNamesWhenProfilingIsOff) {
     auto source = std::make_shared<ProfiledIdleModule>("detect.v2");
     auto sink = std::make_shared<ProfiledIdleModule>("detect_v2");
     Config profileConfig;
-    profileConfig.Add<bool>("profileTimers", true);
+    profileConfig.Add<bool>("moduleProfiler", true);
     auto pipeline = PipelineBuilder()
                         .AddModule(source)
                         .AddModule(sink)
@@ -179,7 +220,7 @@ TEST(WorkerProfilingTest, InitAcceptsMultibyteModuleNamesThatDifferFromUnderscor
     auto source = std::make_shared<ProfiledIdleModule>("\xE6\xA3\x80");
     auto sink = std::make_shared<ProfiledIdleModule>("___");
     Config profileConfig;
-    profileConfig.Add<bool>("profileTimers", true);
+    profileConfig.Add<bool>("moduleProfiler", true);
     auto pipeline = PipelineBuilder()
                         .AddModule(source)
                         .AddModule(sink)
