@@ -190,5 +190,5 @@
 - ~~**benchmark 拓扑参数化**（`--modules N`）~~：已做——`--modules`/`--branches`/`--capacity`/`--batch`/`--observe` 阶梯加上三条裸基线（`--baseline raw|raw-alloc|raw-message`），规则见 `benchmarks/README.md` 的「测量协议」节，§3.1 / §3.2 的收益可以直接量。
 - **CI 基准记录**：先只记录数字贴到 PR，不做门禁（托管 runner 噪声大，70% 阈值会假红）。
 - **`ToString()` 补 `AppendTo(std::string&)`**：现在 `GetSnapshot()` 与 `ToString()` 各拼一次字符串。
-- **`MetricSamples` 窗口容量可配**：现在 1024 是编译期常量，p99 可信度直接取决于它。
+- **`Metrics` 样本窗口容量可配**：现在 1024 是编译期常量，p99 可信度直接取决于它。
 - **文档重组（单独一个 PR）**：`TODO.md` → `ROADMAP.md`；把里面的设计长文（停机排水、停止语义）抽成 `DESIGN.md`，已完成的版本记录抽成 `CHANGELOG.md`，并与 README 的 "Stopping a Pipeline" 去重。全仓目前只有 1 处引用 `TODO.md`，改名成本很低。

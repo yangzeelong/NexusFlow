@@ -30,7 +30,7 @@
 
 - `include/nexusflow/Stats.hpp`：`EdgeSnapshot` / `ModuleSnapshot` / `PipelineSnapshot`，
   `Pipeline::GetSnapshot()` / `ResetMetrics()`。
-- `MetricsCollector`（原 `TimerRegistry`）：`Intern` 句柄 + `Record`，`MetricSamples`（含 p95/p99 + 窗口）。
+- `Metrics`（原 `MetricsCollector` / `TimerRegistry`）：计数器 + `Summary`（含 p95/p99 + 窗口）。
 - 计数器单写者化：普通 `uint64_t` + `PublishCounters()`/`ObserveCounters()` 栅栏配对，
   热路径 0.3 ns/次 vs 原子 3.4 ns/次。
 
@@ -66,7 +66,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 .\build\benchmarks\Release\pipeline_benchmark.exe --capacity 8 --benchmark_min_time=3s
 ```
 
-- [ ] 决定：删掉 `perf_probe` 目标，或把它改到 `MetricsCollector`
+- [ ] 决定：删掉 `perf_probe` 目标，或把它改到 `Metrics`
 
 ### 2. 未合并的远程分支需要处置
 
@@ -123,20 +123,18 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 - [ ] 日志走 early-return 检查，或只在开启 profile 时才构造
 - [ ] timings 按需收集（未开启时跳过整条 `m_activeInputTimingMs` 链路）
 
-### 10. Metrics 命名与专用 Metrics 重构（待讨论）
+### 10. Metrics 命名与专用 Metrics 重构（已完成）
 
-背景：`ModuleMetrics` 负责模块级 `PROCESS`/`WAIT` 聚合计时和计数器镜像，
-逐消息 timing map 已并回 `Module` 私有实现；`MetricsCollector` 仍包含自动打印策略
-等与“专用 Metrics”关系不大的机制。
+`nexusflow::Metrics` 现在是公开的单类入口：计数器 `str -> uint64_t` 与样本
+`str -> std::vector<double> / Summary` 分表存储，所有读写都经过 `Metrics` 实例；
+`PipelineContext::GetMetrics()` 持有每 pipeline 隔离的实例。逐消息计时已并回
+`Module` 私有实现，由 `PipelineContext::EnableMessageMetrics()` 控制；`ModuleProfiler`
+已改名为 `ModuleMetrics`，只负责模块级聚合。
 
-当前状态：`ModuleMetrics` 始终记录 `PROCESS`/`WAIT` 聚合耗时，计数由模块
-`ModuleCounters` 维护并镜像到 `ModuleMetrics`/`MetricsCollector`；逐消息计时只由
-`PipelineContext::EnableMessageMetrics()` 控制，不再有 `MessageProfiler` 类或模块级开关。
-
-- [x] 删除模块级逐消息计时 API 与独立 `MessageProfiler` 类，合并进 `Module` 私有实现；配置键 `moduleMetrics`
-- [ ] 确认是否把 `profiling::MetricsCollector` 替换为专用轻量 `metrics::Registry`（去掉 `TimerPrintPolicy` / 自动打印 / thread-local 启停等重机制），以及是否保留 p95/p99 滑窗
-- [ ] 确认是否把 `PipelineContext::Metric` 自报指标并入同一 metrics registry
-- [ ] 讨论结论回写 Notion 讨论页 §8 后再决定是否实施
+- [x] 删除 `MetricsCollector` 与 `profiling` 命名空间，新增 `Metrics`（`Metrics.hpp` / `Metrics.cpp`）
+- [x] 合并 `PipelineContext::Metric` 自报指标到 `Metrics::AddSample()` / `GetSamples()` / `GetSummary()`，删除 `GetReportedMetrics()`、`ForEachMetric()` 等旧接口
+- [x] 删除模块级逐消息计时 API 与独立 `MessageProfiler` 类，合并进 `Module` 私有实现；配置键改为 `moduleMetrics`
+- [x] 讨论结论回写 Notion 讨论页 §8
 
 讨论记录：<https://app.notion.com/p/4394b0170606818b9b36eb9b7017ad21> §8。
 

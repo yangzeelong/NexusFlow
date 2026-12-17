@@ -2,7 +2,7 @@
 //   PipelineContext::SetSink()  installs a log sink for this pipeline's worker
 //                               threads only (the application thread keeps the
 //                               process-wide sink);
-//   PipelineContext::Profiler() is an isolated MetricsCollector whose timers
+//   PipelineContext::GetMetrics() is an isolated Metrics store whose summaries
 //                               report avg/min/max and p95/p99 over a bounded
 //                               window of the most recent items.
 //
@@ -74,7 +74,7 @@ private:
     int m_sequence = 0;
 };
 
-// Times its own work into the pipeline-isolated profiler and logs one record
+// Times its own work into the pipeline-isolated metrics store and logs one record
 // per message, which is what the custom sink will count.
 class TimedModule : public Module {
 public:
@@ -83,8 +83,8 @@ public:
     ErrorCode Init() override {
         auto context = GetContext();
         if (context) {
-            m_profiler = &context->Profiler();
-            m_timer = m_profiler->Intern(GetModuleName() + ".processMs");
+            m_metrics = &context->GetMetrics();
+            m_metricName = GetModuleName() + ".processMs";
         }
         return ErrorCode::SUCCESS;
     }
@@ -101,16 +101,16 @@ protected:
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         const double elapsedMs =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        if (m_profiler != nullptr) {
-            m_profiler->AddItems(m_timer, elapsedMs);
+        if (m_metrics != nullptr) {
+            m_metrics->AddSample(m_metricName, elapsedMs);
         }
         LOG_INFO("[{}] handled {}", GetModuleName(), value);
         Broadcast(MakeMessage(value));
     }
 
 private:
-    profiling::MetricsCollector* m_profiler = nullptr;
-    profiling::MetricsCollector::TimerHandle m_timer = 0;
+    Metrics* m_metrics = nullptr;
+    std::string m_metricName;
 };
 
 class SinkModule : public Module {
@@ -160,23 +160,23 @@ int main() {
 
         LOG_INFO("custom sink: records={} info={} last=\"{}\"", sink->Total(), sink->Info(), sink->Last());
 
-        const std::vector<profiling::MetricSamples> stats = context->Profiler().Snapshot();
+        const std::vector<Summary> stats = context->GetMetrics().GetAllSummaries();
         if (stats.empty()) {
-            LOG_ERROR("the pipeline profiler recorded no timers");
+            LOG_ERROR("the pipeline metrics store recorded no samples");
             return 1;
         }
         for (const auto& sample : stats) {
-            LOG_INFO("timer {}: items={} avg={:.3f} ms p95={:.3f} ms p99={:.3f} ms window={} items / {:.1f} ms",
-                     sample.name, sample.items, sample.AvgItemMs(), sample.p95Ms, sample.p99Ms,
+            LOG_INFO("metric {}: count={} avg={:.3f} ms p95={:.3f} ms p99={:.3f} ms window={} items / {:.1f} ms",
+                     sample.name, sample.count, sample.average, sample.p95, sample.p99,
                      sample.windowItems, sample.windowSpanMs);
         }
 
         // The Timed module logs once per handled message, all through the sink.
-        if (sink->Info() == 0 || stats.front().items == 0) {
-            LOG_ERROR("expected at least one sink record and one timer sample");
+        if (sink->Info() == 0 || stats.front().count == 0) {
+            LOG_ERROR("expected at least one sink record and one metric sample");
             return 1;
         }
-        LOG_INFO("Per-pipeline log sink and profiler verified.");
+        LOG_INFO("Per-pipeline log sink and metrics verified.");
     } catch (const std::exception& e) {
         LOG_CRITICAL("An exception occurred: {}", e.what());
         return 1;

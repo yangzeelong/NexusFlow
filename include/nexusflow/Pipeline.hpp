@@ -206,8 +206,8 @@ public:
     PushResult TryPush(const std::string& sourceName, const Message& msg);
 
     /**
-     * @brief Returns this pipeline's context: per-pipeline log sink, profiler,
-     * timing switches and metrics reported by modules. Available once the
+     * @brief Returns this pipeline's context: per-pipeline log sink, Metrics,
+     * timing switches and message metrics available once the
      * pipeline is built; null after DeInit() released runtime resources.
      */
     std::shared_ptr<PipelineContext> GetContext() const;

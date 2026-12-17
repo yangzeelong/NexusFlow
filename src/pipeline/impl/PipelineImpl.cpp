@@ -118,13 +118,13 @@ ErrorCode Pipeline::Impl::Init() {
     return ErrorCode::SUCCESS;
 }
 
-ErrorCode Pipeline::Impl::ValidateProfilerLabels() const {
-    // Profiler labels are derived from module names, so two profiled modules
+ErrorCode Pipeline::Impl::ValidateMetricsLabels() const {
+    // Metrics labels are derived from module names, so two modules whose names
     // whose names normalize to the same label would write into one aggregate and
     // make the per-module timings meaningless. Reject that before any run starts
     // rather than merging the samples silently. Modules that did not opt in are
-    // not involved: they never intern a label.
-    std::unordered_map<std::string, std::string> profilerLabels;
+    // not involved: they do not publish timers.
+    std::unordered_map<std::string, std::string> metricsLabels;
     for (const auto& actor : actorOrderedNodes) {
         if (!actor || !actor->MetricsEnabled()) {
             continue;
@@ -134,7 +134,7 @@ ErrorCode Pipeline::Impl::ValidateProfilerLabels() const {
             if (label->empty()) {
                 continue;
             }
-            const auto inserted = profilerLabels.emplace(*label, actor->GetModuleName());
+            const auto inserted = metricsLabels.emplace(*label, actor->GetModuleName());
             if (!inserted.second) {
                 LOG_ERROR("Pipeline cannot profile both '{}' and '{}': their timers would share the label '{}'. "
                           "Rename one of the modules so the per-module timings stay separate.",

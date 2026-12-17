@@ -26,59 +26,6 @@ bool PipelineContext::HasOwnSink() const {
     return static_cast<bool>(m_sink);
 }
 
-PipelineContext::MetricHandle PipelineContext::Intern(const std::string& name) {
-    std::lock_guard<std::mutex> lock(m_metricsMutex);
-    const auto existing = m_metricNames.find(name);
-    if (existing != m_metricNames.end()) {
-        return existing->second;
-    }
-    Metric metric;
-    metric.name = name;
-    m_metrics.push_back(std::move(metric));
-    const MetricHandle handle = static_cast<MetricHandle>(m_metrics.size());
-    m_metricNames.emplace(name, handle);
-    return handle;
-}
-
-void PipelineContext::Record(MetricHandle handle, double value) {
-    if (handle == 0) {
-        return;
-    }
-    std::lock_guard<std::mutex> lock(m_metricsMutex);
-    // Resolve inside the lock: a handle is only valid for this context, and a
-    // stale or foreign one must not index into the vector.
-    if (handle > m_metrics.size()) {
-        return;
-    }
-    Metric& metric = m_metrics[static_cast<std::size_t>(handle - 1)];
-    ++metric.samples;
-    metric.total += value;
-    metric.last = value;
-}
-
-void PipelineContext::Record(const std::string& name, double value) { Record(Intern(name), value); }
-
-std::vector<PipelineContext::Metric> PipelineContext::GetReportedMetrics() const {
-    std::lock_guard<std::mutex> lock(m_metricsMutex);
-    return m_metrics;
-}
-
-std::size_t PipelineContext::GetReportedMetricCount() const {
-    std::lock_guard<std::mutex> lock(m_metricsMutex);
-    return m_metrics.size();
-}
-
-const PipelineContext::Metric* PipelineContext::FindMetric(MetricHandle handle) const {
-    if (handle == 0) {
-        return nullptr;
-    }
-    std::lock_guard<std::mutex> lock(m_metricsMutex);
-    if (handle > m_metrics.size()) {
-        return nullptr;
-    }
-    return &m_metrics[static_cast<std::size_t>(handle - 1)];
-}
-
 void PipelineContext::ResetRunError() {
     std::lock_guard<std::mutex> lock(m_runErrorMutex);
     m_runErrorCode = ErrorCode::SUCCESS;

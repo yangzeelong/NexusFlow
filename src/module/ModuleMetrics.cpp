@@ -1,6 +1,6 @@
 #include "ModuleMetrics.hpp"
 
-#include <nexusflow/MetricsCollector.hpp>
+#include <nexusflow/Metrics.hpp>
 
 #include <cstdint>
 
@@ -64,16 +64,14 @@ std::string ModuleMetrics::NormalizeLabel(const std::string& moduleName) {
     return label;
 }
 
-void ModuleMetrics::Init(const std::string& moduleName, bool enabled, profiling::MetricsCollector& registry) {
+void ModuleMetrics::Init(const std::string& moduleName, bool enabled, Metrics& metrics) {
     m_enabled = false;
-    m_registry = nullptr;
+    m_metrics = nullptr;
     m_processLabel.clear();
     m_waitLabel.clear();
-    m_processTimer = 0;
-    m_waitTimer = 0;
-    m_droppedCounter = 0;
-    m_failedCounter = 0;
-    m_joinExpiredCounter = 0;
+    m_droppedLabel.clear();
+    m_failedLabel.clear();
+    m_joinExpiredLabel.clear();
     if (!enabled) {
         return;
     }
@@ -81,63 +79,61 @@ void ModuleMetrics::Init(const std::string& moduleName, bool enabled, profiling:
     const std::string labelName = NormalizeLabel(moduleName);
     m_processLabel = labelName + "_PROCESS";
     m_waitLabel = labelName + "_WAIT";
-    m_processTimer = registry.Intern(m_processLabel);
-    m_waitTimer = registry.Intern(m_waitLabel);
-    m_droppedCounter = registry.InternCounter(labelName + "_DROPPED");
-    m_failedCounter = registry.InternCounter(labelName + "_FAILED");
-    m_joinExpiredCounter = registry.InternCounter(labelName + "_JOIN_EXPIRED");
-    m_registry = &registry;
+    m_droppedLabel = labelName + "_DROPPED";
+    m_failedLabel = labelName + "_FAILED";
+    m_joinExpiredLabel = labelName + "_JOIN_EXPIRED";
+    m_metrics = &metrics;
     m_enabled = true;
 }
 
 ModuleMetrics::ProcessScope ModuleMetrics::BeginProcess(bool countSample, const char* file, int line) {
-    if (!m_enabled || m_registry == nullptr || m_processTimer == 0) {
+    if (!m_enabled || m_metrics == nullptr) {
         return ProcessScope();
     }
     ProcessScope scope(this);
-    m_registry->StartAverage(m_processTimer, profiling::TimerPrintPolicy::EveryMs(kProfileWindowMs), file, line);
+    m_metrics->StartTimer(m_processLabel, TimerPrintPolicy::EveryMs(kProfileWindowMs), file, line);
     if (countSample) {
-        m_registry->IncrementAverage(m_processTimer, 1);
+        m_metrics->IncrementTimerItems(m_processLabel, 1);
     }
     return scope;
 }
 
 ModuleMetrics::WaitScope ModuleMetrics::BeginWait(const char* file, int line) {
-    if (!m_enabled || m_registry == nullptr || m_waitTimer == 0) {
+    if (!m_enabled || m_metrics == nullptr) {
         return WaitScope();
     }
     WaitScope scope(this);
-    m_registry->StartAverage(m_waitTimer, profiling::TimerPrintPolicy::EveryMs(kProfileWindowMs), file, line);
+    m_metrics->StartTimer(m_waitLabel, TimerPrintPolicy::EveryMs(kProfileWindowMs), file, line);
     return scope;
 }
 
 void ModuleMetrics::EndProcess() {
-    if (m_enabled && m_registry != nullptr && m_processTimer != 0) {
-        m_registry->EndAverage(m_processTimer);
+    if (m_enabled && m_metrics != nullptr) {
+        m_metrics->EndTimer(m_processLabel);
     }
 }
 
 void ModuleMetrics::EndWait() {
-    if (m_enabled && m_registry != nullptr && m_waitTimer != 0) {
-        m_registry->EndAverage(m_waitTimer);
+    if (m_enabled && m_metrics != nullptr) {
+        m_metrics->EndTimer(m_waitLabel);
     }
 }
 
 void ModuleMetrics::RecordDropped(std::uint64_t count) {
-    if (m_enabled && m_registry != nullptr && m_droppedCounter != 0 && count > 0) {
-        m_registry->IncrementCounter(m_droppedCounter, count);
+    if (m_enabled && m_metrics != nullptr && count > 0) {
+        m_metrics->IncrementCounter(m_droppedLabel, count);
     }
 }
 
 void ModuleMetrics::RecordFailed(std::uint64_t count) {
-    if (m_enabled && m_registry != nullptr && m_failedCounter != 0 && count > 0) {
-        m_registry->IncrementCounter(m_failedCounter, count);
+    if (m_enabled && m_metrics != nullptr && count > 0) {
+        m_metrics->IncrementCounter(m_failedLabel, count);
     }
 }
 
 void ModuleMetrics::RecordJoinExpired(std::uint64_t count) {
-    if (m_enabled && m_registry != nullptr && m_joinExpiredCounter != 0 && count > 0) {
-        m_registry->IncrementCounter(m_joinExpiredCounter, count);
+    if (m_enabled && m_metrics != nullptr && count > 0) {
+        m_metrics->IncrementCounter(m_joinExpiredLabel, count);
     }
 }
 

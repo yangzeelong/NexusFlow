@@ -207,8 +207,8 @@ PoolStepResult ModuleRuntime::RunStep() {
     return m_executor.RunStep();
 }
 
-profiling::MetricsCollector& ModuleRuntime::MetricsRegistry() {
-    return m_context ? m_context->Profiler() : ::nexusflow::profiling::MetricsCollector::Instance();
+Metrics& ModuleRuntime::MetricsRegistry() {
+    return m_context ? m_context->GetMetrics() : Metrics::Instance();
 }
 
 bool ModuleRuntime::IsWorkerRunning() const {

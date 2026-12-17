@@ -4,17 +4,14 @@
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/QueueFullPolicy.hpp>
 #include <nexusflow/Logging.hpp>
-#include <nexusflow/MetricsCollector.hpp>
+#include <nexusflow/Metrics.hpp>
 #include <nexusflow/ThreadPoolMapping.hpp>
 
 #include <atomic>
 #include <cstddef>
-#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <unordered_map>
-#include <vector>
 
 namespace nexusflow {
 
@@ -56,69 +53,9 @@ public:
     std::shared_ptr<log::LogSink> GetSink() const;
     bool HasOwnSink() const;
 
-    /// Per-pipeline timer registry. Modules instrumented with the TIMER_* macros
-    /// still report to the process-wide registry; use Profiler() directly (or
-    /// the worker's `moduleMetrics` path) when timings must stay isolated.
-    profiling::MetricsCollector& Profiler() { return m_profiler; }
-
-    /**
-     * @brief One accumulated custom metric reported by a module.
-     */
-    struct Metric {
-        std::string name;
-        std::uint64_t samples = 0;
-        double total = 0.0;
-        double last = 0.0;
-
-        double Average() const { return samples == 0 ? 0.0 : total / static_cast<double>(samples); }
-    };
-
-    /// A metric name resolved once, so a module on the hot path pays one map
-    /// lookup instead of hashing a string per sample. 0 means "not resolved".
-    using MetricHandle = std::uint64_t;
-
-    /**
-     * @brief Resolves a metric name to a handle, creating it on first use.
-     * @details A module must prefix its own name ("<module>.<metric>"), because
-     * the context is shared by the whole pipeline and two modules reporting
-     * "latency" would otherwise be indistinguishable. A name without a dot gets
-     * the prefix of the caller-less form "<unnamed>." rejected at the call site
-     * in debug builds only; at runtime the name is kept as given, but
-     * GetReportedMetrics() reports it verbatim, so the convention is the
-     * caller's contract.
-     */
-    MetricHandle Intern(const std::string& name);
-
-    /// Adds one sample to an interned metric. This is the hot-path form: a
-    /// target is recorded under its handle, so no string is hashed per sample.
-    void Record(MetricHandle handle, double value);
-
-    /// Adds one sample to a named metric, interning the name first. Convenient
-    /// for setup code and tests; a hot loop should hold the handle instead.
-    void Record(const std::string& name, double value);
-
-    /// Copies every metric reported so far. Convenient when a caller keeps the
-    /// list; a poller that only renders or counts should take ForEachMetric(),
-    /// which spends one lock and no allocation.
-    std::vector<Metric> GetReportedMetrics() const;
-
-    /// Number of metrics interned so far. Handles are 1..Count(), so this is also
-    /// the highest valid handle.
-    std::size_t GetReportedMetricCount() const;
-
-    /// One metric by handle, or nullptr when the handle was never interned in
-    /// this context. The pointer is only valid until the next Intern().
-    const Metric* FindMetric(MetricHandle handle) const;
-
-    /// Visits every metric under one lock, in intern order. `fn` receives
-    /// `const Metric&` and must not call back into this context.
-    template <typename Fn>
-    void ForEachMetric(Fn&& fn) const {
-        std::lock_guard<std::mutex> lock(m_metricsMutex);
-        for (std::size_t i = 0; i < m_metrics.size(); ++i) {
-            fn(m_metrics[i]);
-        }
-    }
+    /// Metrics owned by this pipeline. Modules use this for custom samples,
+    /// timers and counters so each pipeline's diagnostics stay isolated.
+    Metrics& GetMetrics() { return m_metrics; }
 
     /**
      * @brief Enables or disables per-message profiling for this pipeline.
@@ -211,13 +148,7 @@ private:
     mutable std::mutex m_sinkMutex;
     std::shared_ptr<log::LogSink> m_sink;
 
-    profiling::MetricsCollector m_profiler;
-
-    mutable std::mutex m_metricsMutex;
-    /// Indexed by handle - 1; appended by Intern() and never removed, so a handle
-    /// stays valid for the life of the context.
-    std::vector<Metric> m_metrics;
-    std::unordered_map<std::string, MetricHandle> m_metricNames;
+    Metrics m_metrics;
 
     /// Guards the per-run execution result below.
     mutable std::mutex m_runErrorMutex;

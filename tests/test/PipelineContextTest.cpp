@@ -81,9 +81,7 @@ protected:
         if (context) {
             // Metric names carry the module name: the context is shared by the
             // whole pipeline, so a bare "init" would collide across modules.
-            m_initMetric = context->Intern(GetModuleName() + ".init");
-            m_framesMetric = context->Intern(GetModuleName() + ".frames");
-            context->Record(m_initMetric, 1.0);
+            context->GetMetrics().AddSample(GetModuleName() + ".init", 1.0);
         }
         return ErrorCode::SUCCESS;
     }
@@ -91,15 +89,11 @@ protected:
     void Process(Message& inputMessage) override {
         (void)inputMessage;
         if (context) {
-            context->Record(m_framesMetric, 947.0);
+            context->GetMetrics().AddSample(GetModuleName() + ".frames", 947.0);
         }
         LOG_DEBUG("[context-test] processed a frame");
         Broadcast(std::move(MakeMessage(1)));
     }
-
-private:
-    PipelineContext::MetricHandle m_initMetric = 0;
-    PipelineContext::MetricHandle m_framesMetric = 0;
 };
 
 class ContextSinkModule : public Module {
@@ -192,16 +186,16 @@ TEST(PipelineContextTest, ReportedMetricsAreAccumulated) {
 
     bool sawInit = false;
     bool sawFrames = false;
-    for (const auto& metric : context->GetReportedMetrics()) {
+    for (const auto& metric : context->GetMetrics().GetAllSummaries()) {
         if (metric.name == "context-source.init") {
             sawInit = true;
-            EXPECT_EQ(metric.samples, 1u);
+            EXPECT_EQ(metric.count, 1u);
             EXPECT_DOUBLE_EQ(metric.last, 1.0);
         }
         if (metric.name == "context-source.frames") {
             sawFrames = true;
-            EXPECT_GT(metric.samples, 0u);
-            EXPECT_GT(metric.Average(), 0.0);
+            EXPECT_GT(metric.count, 0u);
+            EXPECT_GT(metric.average, 0.0);
         }
     }
     EXPECT_TRUE(sawInit);
@@ -210,68 +204,58 @@ TEST(PipelineContextTest, ReportedMetricsAreAccumulated) {
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
-// Interning is idempotent: the same name resolves to the same handle, and a
-// handle keeps accumulating under its slot instead of creating a second entry.
-TEST(PipelineContextTest, InternedMetricHandleIsReusedForTheSameName) {
-    PipelineContext context("intern-test");
+// Samples with the same name accumulate in one series.
+TEST(PipelineContextTest, RepeatedMetricNamesAccumulateInOneSeries) {
+    PipelineContext context("metric-test");
 
-    const PipelineContext::MetricHandle first = context.Intern("mod.latency");
-    const PipelineContext::MetricHandle again = context.Intern("mod.latency");
-    ASSERT_NE(first, PipelineContext::MetricHandle(0));
-    EXPECT_EQ(first, again);
+    context.GetMetrics().AddSample("mod.latency", 2.0);
+    context.GetMetrics().AddSample("mod.latency", 4.0);
+    context.GetMetrics().AddSample("mod.latency", 6.0);
 
-    context.Record(first, 2.0);
-    context.Record(first, 4.0);
-    context.Record("mod.latency", 6.0);
-
-    const std::vector<PipelineContext::Metric> metrics = context.GetReportedMetrics();
+    const std::vector<nexusflow::Summary> metrics =
+        context.GetMetrics().GetAllSummaries();
     ASSERT_EQ(metrics.size(), std::size_t(1));
     EXPECT_EQ(metrics[0].name, "mod.latency");
-    EXPECT_EQ(metrics[0].samples, 3u);
+    EXPECT_EQ(metrics[0].count, 3u);
     EXPECT_DOUBLE_EQ(metrics[0].last, 6.0);
-    EXPECT_DOUBLE_EQ(metrics[0].Average(), 4.0);
+    EXPECT_DOUBLE_EQ(metrics[0].average, 4.0);
+    EXPECT_EQ(context.GetMetrics().GetSamples("mod.latency").size(), std::size_t(3));
 }
 
-// A handle from nowhere must be ignored rather than index out of bounds.
-TEST(PipelineContextTest, UnknownMetricHandleIsIgnored) {
-    PipelineContext context("bad-handle-test");
-    context.Record(PipelineContext::MetricHandle(0), 1.0);
-    context.Record(PipelineContext::MetricHandle(99), 1.0);
-    EXPECT_TRUE(context.GetReportedMetrics().empty());
+// Empty names are ignored and reading a missing series reports nothing.
+TEST(PipelineContextTest, EmptyMetricNameIsIgnored) {
+    PipelineContext context("bad-name-test");
+    context.GetMetrics().AddSample("", 1.0);
+    EXPECT_TRUE(context.GetMetrics().GetAllSummaries().empty());
+    nexusflow::Summary summary;
+    EXPECT_FALSE(context.GetMetrics().GetSummary("missing", summary));
+    EXPECT_TRUE(context.GetMetrics().GetSamples("missing").empty());
 }
 
-// The read side has three shapes: copy everything, ask how many, or visit each
-// one under a single lock. All three must agree, including after a metric was
-// added while a handle was already handed out.
+// All read shapes must agree: list everything, look up one summary, or fetch
+// the raw samples of a series.
 TEST(PipelineContextTest, MetricReadersAgreeWithEachOther) {
     PipelineContext context("reader-test");
-    const PipelineContext::MetricHandle first = context.Intern("mod.first");
-    context.Record(first, 1.0);
-    context.Record(first, 3.0);
-    const PipelineContext::MetricHandle second = context.Intern("mod.second");
-    context.Record(second, 5.0);
+    context.GetMetrics().AddSample("mod.first", 1.0);
+    context.GetMetrics().AddSample("mod.first", 3.0);
+    context.GetMetrics().AddSample("mod.second", 5.0);
 
-    EXPECT_EQ(context.GetReportedMetricCount(), std::size_t(2));
-
-    const std::vector<PipelineContext::Metric> copied = context.GetReportedMetrics();
+    const std::vector<nexusflow::Summary> copied =
+        context.GetMetrics().GetAllSummaries();
     ASSERT_EQ(copied.size(), std::size_t(2));
 
-    std::size_t visited = 0;
-    context.ForEachMetric([&](const PipelineContext::Metric& metric) {
-        ASSERT_LT(visited, copied.size());
-        EXPECT_EQ(metric.name, copied[visited].name);
-        EXPECT_EQ(metric.samples, copied[visited].samples);
-        EXPECT_DOUBLE_EQ(metric.total, copied[visited].total);
-        ++visited;
-    });
-    EXPECT_EQ(visited, copied.size());
+    nexusflow::Summary first;
+    ASSERT_TRUE(context.GetMetrics().GetSummary("mod.first", first));
+    EXPECT_EQ(first.name, "mod.first");
+    EXPECT_EQ(first.count, 2U);
+    EXPECT_DOUBLE_EQ(first.average, 2.0);
+    EXPECT_EQ(context.GetMetrics().GetSamples("mod.first").size(), std::size_t(2));
 
-    const PipelineContext::Metric* byHandle = context.FindMetric(first);
-    ASSERT_NE(byHandle, nullptr);
-    EXPECT_EQ(byHandle->name, "mod.first");
-    EXPECT_DOUBLE_EQ(byHandle->Average(), 2.0);
-    EXPECT_EQ(context.FindMetric(PipelineContext::MetricHandle(0)), nullptr);
-    EXPECT_EQ(context.FindMetric(PipelineContext::MetricHandle(99)), nullptr);
+    nexusflow::Summary second;
+    ASSERT_TRUE(context.GetMetrics().GetSummary("mod.second", second));
+    EXPECT_EQ(second.name, "mod.second");
+    EXPECT_EQ(second.count, 1U);
+    EXPECT_TRUE(context.GetMetrics().GetSamples("mod.second").size() == 1U);
 }
 
 TEST(PipelineContextTest, ContextCanBeDetachedWithoutBreakingTheModule) {

@@ -21,7 +21,7 @@ with `-DWITH_EXAMPLES=ON` (the default) and land under
 | 12 | [`12-strict-lifecycle`](12-strict-lifecycle/) | Strict preflight certifies a linear `kBlock` run and refuses fan-out / dropping policies |
 | 13 | [`13-stop-waits-for-process`](13-stop-waits-for-process/) | Synchronous `Stop()` waits for an entered `Process()` and discards the backlog |
 | 14 | [`14-try-push`](14-try-push/) | `TryPush` returns `kQueueFull`; `Push` blocks, and the boundary diagnostics |
-| 15 | [`15-observability`](15-observability/) | Per-pipeline `SetSink` and `Profiler()` with p95/p99 |
+| 15 | [`15-observability`](15-observability/) | Per-pipeline `SetSink` and `GetMetrics()` with p95/p99 |
 | 16 | [`16-error-paths`](16-error-paths/) | `Init()` rollback, `Start()` refusal, missing/cyclic YAML |
 
 Shared helpers live in [`common/ExampleRunner.hpp`](common/ExampleRunner.hpp):

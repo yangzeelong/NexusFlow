@@ -1,6 +1,6 @@
 // Demonstrates:
 //   - a passive source fed from the application thread with Pipeline::Push()
-//   - custom per-module metrics through PipelineContext::Intern()/Record()
+//   - custom per-module metrics through GetMetrics()/AddSample()
 //   - per-message timings (EnableMessageMetrics, off by default)
 //   - the run-time snapshot (Pipeline::GetSnapshot)
 
@@ -41,8 +41,7 @@ public:
     ErrorCode Init() override {
         m_context = GetContext();
         if (m_context) {
-            // Intern once: the hot path then records under a handle, not a string.
-            m_latency = m_context->Intern(GetModuleName() + ".latencyMs");
+            m_latencyName = GetModuleName() + ".latencyMs";
         }
         return ErrorCode::SUCCESS;
     }
@@ -60,14 +59,14 @@ protected:
         const double elapsedMs =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         if (m_context) {
-            m_context->Record(m_latency, elapsedMs);
+            m_context->GetMetrics().AddSample(m_latencyName, elapsedMs);
         }
         Broadcast(MakeMessage(value));
     }
 
 private:
     std::shared_ptr<PipelineContext> m_context;
-    PipelineContext::MetricHandle m_latency = 0;
+    std::string m_latencyName;
 };
 
 // Consumes messages and shows the per-hop timings the pipeline collected.
@@ -134,8 +133,8 @@ int main() {
         if (pipeline->DeInit() != ErrorCode::SUCCESS) {
             throw std::runtime_error("DeInit() failed");
         }
-        for (const auto& metric : context->GetReportedMetrics()) {
-            LOG_INFO("metric {}: samples={} avg={:.3f} ms", metric.name, metric.samples, metric.Average());
+        for (const auto& metric : context->GetMetrics().GetAllSummaries()) {
+            LOG_INFO("metric {}: count={} avg={:.3f} ms", metric.name, metric.count, metric.average);
         }
     } catch (const std::exception& e) {
         LOG_CRITICAL("An exception occurred: {}", e.what());

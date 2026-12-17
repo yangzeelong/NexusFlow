@@ -104,9 +104,9 @@ public:
 
     ErrorCode Init();
 
-    /// Rejects two profiled modules whose normalized profiler labels collide;
+    /// Rejects two metric-enabled modules whose normalized labels collide;
     /// Pipeline::Init() runs this before any module is initialised.
-    ErrorCode ValidateProfilerLabels() const;
+    ErrorCode ValidateMetricsLabels() const;
 
     /**
      * @brief Implements Pipeline::Push()/TryPush().

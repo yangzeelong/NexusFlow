@@ -223,7 +223,7 @@ private:
 
     /// Registry the work loop reports to: the pipeline context's own registry
     /// when one is attached, otherwise the process-wide singleton.
-    profiling::MetricsCollector& MetricsRegistry();
+    Metrics& MetricsRegistry();
 
     /// Publishes the loop exit exactly once and wakes any waiters.
     void PublishExit();

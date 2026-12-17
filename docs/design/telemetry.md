@@ -12,7 +12,7 @@
 | --- | --- | --- | --- |
 | 边（edge） | 队列自己（`SpscQueue::push/pop` 顺手更新 head/tail） | `Pipeline::GetSnapshot()` | 这条边现在积压多少？累计过了多少条？ |
 | 模块（module） | 该模块的 worker 线程 | `Pipeline::GetSnapshot()` | 这个模块处理了多少、丢了多少、抛了多少？ |
-| 指标（metric） | 模块自己（`PipelineContext::Record`） | `PipelineContext::ForEachMetric()` 等 | 这个模块自报的耗时/计数（例如推理 p95）分布如何？ |
+| 指标（metric） | 模块自己或框架（`GetMetrics().AddSample` / `IncrementCounter`） | `GetSummary()` / `GetAllSummaries()` / `GetCounter()` / `GetAllCounters()` | 这个模块自报的耗时/计数（例如推理 p95）分布如何？ |
 
 三者的连接点只有名字：边的 `from`/`to` 是模块名，模块自报的指标名必须以
 `<模块名>.` 开头。这样日志里一行 `sink processed=...`、一行 `detect.infer p95Ms=...`
@@ -34,9 +34,10 @@
 
 1. **累计量必须带后缀**，其余一律不加（不发明 `*Current`、`*Peak`、
    `highWaterMark`）。
-2. **不再用 `Stats` / `Metrics` 做结构体名**：快照族 `*Snapshot`、队列计数
-   `QueueCounters`、采样统计 `MetricSamples`；只有写入端保留 `Metrics*`
-   （`MetricsCollector`）。
+2. **快照与聚合结构分名**：运行期快照用 `*Snapshot`（如 `CounterSnapshot`），
+   队列计数用 `QueueCounters`，采样聚合用 `Summary`。对外指标入口统一为
+   `nexusflow::Metrics` 类（`include/nexusflow/Metrics.hpp`）；不要再新增
+   别的 `Metrics*Collector`/`Profiler` 包装层。
 3. **模块自报指标名必须带模块名前缀**（`"detect.frames"`），context 是整条流水线
    共享的，裸名会撞。
 
@@ -111,36 +112,46 @@ Stop 前已取走的消息计入 `droppedTotal` 时才成立，测试里会偶�
 
 ---
 
-## 3. 采样（`include/nexusflow/MetricsCollector.hpp`）
+## 3. 指标（`include/nexusflow/Metrics.hpp`）
 
-写入端是 `profiling::MetricsCollector`，通过 `PipelineContext::Profiler()` 拿到。
+对外只有 `nexusflow::Metrics` 一个类。它内部按名字维护两张表：计数器和数值样本；
+样本表同时承载计时器（计时器就是“记录 elapsed ms 的样本序列”）。
+`PipelineContext::GetMetrics()` 返回当前 pipeline 的 `Metrics` 实例；`TIMER_*`
+宏使用进程级 `Metrics::Instance()`。
 
 ```cpp
-// 热路径：名字 Intern 一次，之后按句柄计时，不再哈希字符串
-const auto infer = GetContext()->Intern(GetModuleName() + ".infer");
-{
-    auto scope = GetContext()->Profiler().Scope(infer, profiling::TimerPrintPolicy::EveryMs(5000));
-    DoInference();
-}
+auto& metrics = GetContext()->GetMetrics();
+metrics.AddSample(GetModuleName() + ".infer", elapsedMs);
 
-// 或者直接用宏（宏帮你把 __FILE__/__LINE__ 带上）
+// 直接计时
+metrics.StartTimer(GetModuleName() + ".infer",
+                   nexusflow::TimerPrintPolicy::EveryMs(5000));
+DoInference();
+metrics.EndTimer(GetModuleName() + ".infer");
+
+// 或者用宏（宏帮你把 __FILE__/__LINE__ 带上，写入进程级 Metrics::Instance()）
 TIMER_START_AVERAGE_MS("detect.infer", 5000);
 DoInference();
 TIMER_STOP_AVERAGE("detect.infer");
 ```
 
-`MetricSamples` 字段：
+`Summary` 字段：
 
 | 字段 | 含义 |
 | --- | --- |
 | `name` | 指标名 |
-| `items` | 已计数的样本数（一次调用声明 N 个 item 就 +N） |
-| `sumMs` | 所有样本耗时之和（`sum`，不是 `total`：它是值的累加） |
-| `minMs` / `maxMs` | 最慢/最快的一次，**单条样本**的耗时 |
-| `p95Ms` | 最近窗口内（1024 个样本）的 p95，不是全程 |
-| `file` / `line` | 第一次测量的调用点 |
+| `count` | 已计数的样本数（一次 `items=N` 就 +N） |
+| `sum` | 所有样本值的累加和（不是 `total`：它是值的累加） |
+| `last` | 最近一次样本的单条值 |
+| `average` / `min` / `max` | 全程的单条样本统计；`average = sum / count` |
+| `p95` / `p99` | 最近 1024 个样本窗口内的分位数，不是全程 |
+| `windowItems` / `windowSpanMs` | 该窗口的样本数与墙钟跨度 |
+| `file` / `line` | 第一次测量/样本记录的调用点 |
 
-`AvgItemMs()` = `sumMs / items`；`Where()` = `"file.cpp:123"`。
+`GetSummary(name, summary)` 返回是否存在该序列；`GetAllSummaries()` 返回全部非空
+序列；`GetSamples(name)` 返回最近窗口内按时间顺序排列的单条值。计数器是独立表：
+`IncrementCounter(name, delta)`、`GetCounter(name, counter)`、
+`GetAllCounters()`。`Reset()` 同时清空两张表。
 
 ### 框架内置的模块级计时标签
 
@@ -155,8 +166,8 @@ TIMER_STOP_AVERAGE("detect.infer");
 
 同一模块在启用 `moduleMetrics` 时还会记录三个累计计数器：
 `<MODULE>_DROPPED`、`<MODULE>_FAILED`、`<MODULE>_JOIN_EXPIRED`。
-它们通过 `MetricsCollector::GetCounter()` / `CounterSnapshots()` 读取，不进入
-`MetricSamples`；`<MODULE>_PROCESS` 的 `items` 仍表示 `Process()` 调用次数。
+它们通过 `Metrics::GetCounter()` / `GetAllCounters()` 读取，不进入样本序列；
+`<MODULE>_PROCESS` 的 `count` 仍表示 `Process()` 调用次数。
 
 ### 逐消息计时（Module 私有实现）
 
@@ -164,18 +175,18 @@ TIMER_STOP_AVERAGE("detect.infer");
 消息在 `MessageMeta::GetMessageTimings()` 中携带按模块名索引的 `Process()` 耗时
 （毫秒），并随消息向下游传播；计时状态与提交逻辑由 `Module` 私有实现，不再有独立的
 `MessageProfiler` 类，`MessageMeta` 中的 map 仍采用写时复制。该功能与 `moduleMetrics`
-的聚合计时器分开：它默认关闭，不会写入 `MetricsCollector`。
+的聚合计时器分开：它默认关闭，不会写入 `Metrics`。
 
 ### 没有 QPS 字段，自己算
 
-`MetricSamples` 故意不带吞吐：QPS 需要一段墙钟时间跨度，采样统计里没有。
+`Summary` 故意不带吞吐：QPS 需要一段墙钟时间跨度，采样统计里没有。
 
 ```cpp
-nexusflow::profiling::MetricSamples a, b;
-GetContext()->Profiler().GetStats("detect.infer", a);
+nexusflow::Summary a, b;
+GetContext()->GetMetrics().GetSummary("detect.infer", a);
 std::this_thread::sleep_for(std::chrono::seconds(1));
-GetContext()->Profiler().GetStats("detect.infer", b);
-const double itemsPerSecond = static_cast<double>(b.items - a.items);   // Δt = 1 s
+GetContext()->GetMetrics().GetSummary("detect.infer", b);
+const double itemsPerSecond = static_cast<double>(b.count - a.count);   // Δt = 1 s
 ```
 
 边缘同理：`(snap2.edges[i].pushedTotal - snap1.edges[i].pushedTotal) / Δt`。
@@ -187,30 +198,21 @@ const double itemsPerSecond = static_cast<double>(b.items - a.items);   // Δt =
 ## 4. 模块自报指标（`PipelineContext`）
 
 ```cpp
-const auto frames = GetContext()->Intern(GetModuleName() + ".frames");  // 初始化里一次
-GetContext()->Record(frames, 1.0);                                      // 热路径：一次 vector 下标
+auto& metrics = GetContext()->GetMetrics();
+metrics.AddSample(GetModuleName() + ".frames", 1.0);
 
-// 读
-GetContext()->GetReportedMetricCount();                 // 只要个数：一次锁
-GetContext()->ForEachMetric([](const PipelineContext::Metric& m) { ... });   // 一次锁遍历，不拷贝
-const PipelineContext::Metric* m = GetContext()->FindMetric(frames);         // 指针只到下次 Intern() 前有效
-std::vector<PipelineContext::Metric> all = GetContext()->GetReportedMetrics(); // 拷贝一份（方便但最慢）
+// 读回聚合、全部聚合或最近窗口的原始样本
+nexusflow::Summary frames;
+if (metrics.GetSummary("detect.frames", frames)) { ... }
+std::vector<nexusflow::Summary> all = metrics.GetAllSummaries();
+std::vector<double> recent = metrics.GetSamples("detect.frames");
 ```
 
-`Metric` 现在是 `{name, samples, total, last, Average()}`；`total` 是值的累加和，
-因此按上面的后缀规则它将来若要出现在快照里应叫 `sum*`。
-
-实测（`build/t_bench_metrics.cpp`，1000 帧 × 3 指标，/O2，MSVC）：
-
-| 形状 | 每样本 |
-| --- | --- |
-| 旧 `Report`（`std::map` + mutex） | 19.4–34.6 ns |
-| 新 `Record(handle)`（vector 下标 + 同一把锁） | 11.1–18.5 ns（约 0.54–0.58×） |
-| 读 `GetReportedMetrics()`（全量拷贝） | 39.5–73.2 ns/次 |
-| 读 `GetReportedMetricCount()` | 10.6–17.6 ns/次 |
-
-绝对值随机器噪声摆动，比值稳定在约 0.55×：句柄化省掉的是每次写入的字符串哈希
-与红黑树查找，锁还是同一把。
+`Summary` 的 `count` / `sum` / `average` / `min` / `max` 表示累计聚合，
+`p95` / `p99` 与 `windowItems` / `windowSpanMs` 表示最近 1024 个样本窗口；
+`file` / `line` 保留第一次记录的调用点。`GetAllSummaries()` 只返回有样本的序列，
+`GetSamples()` 只返回最近窗口内的原始值（按时间顺序）。没有句柄 API：名字就是键，
+所有写入和读取都经 `Metrics` 的单把互斥锁。
 
 ---
 
@@ -250,8 +252,8 @@ std::vector<PipelineContext::Metric> all = GetContext()->GetReportedMetrics(); /
 | `EdgeSnapshot::maxSize` | `nxf_edge_max_size{from,to}` | gauge |
 | `ModuleSnapshot::processTotal` | `nxf_module_process_total{module}` | counter |
 | `ModuleSnapshot::droppedTotal` | `nxf_module_dropped_total{module}` | counter |
-| `MetricSamples::sumMs` | `nxf_metric_sum_seconds{name}` | counter |
-| `MetricSamples::p95Ms` | `nxf_metric_p95_seconds{name}` | gauge |
+| `Summary::sum`（计时器为毫秒） | `nxf_metric_sum_seconds{name}` | counter |
+| `Summary::p95`（计时器为毫秒） | `nxf_metric_p95_seconds{name}` | gauge |
 
 ---
 
@@ -263,8 +265,8 @@ std::vector<PipelineContext::Metric> all = GetContext()->GetReportedMetrics(); /
 | 累计丢了多少条？多少次抛异常？ | `ModuleSnapshot::droppedTotal` / `failedTotal` |
 | 这条边现在积压多少？最深积压过多少？ | `EdgeSnapshot::size` / `maxSize` |
 | 现在每秒多少条？（瞬时） | 两次快照相减除以 Δt，或用 `TimerPrintPolicy::Interval` 打印的窗口值 |
-| 这帧推理花了多久？p95 多少？ | `MetricSamples::AvgItemMs()` / `p95Ms` |
-| 模块自己报的指标？ | `PipelineContext::FindMetric()` / `ForEachMetric()` |
+| 这帧推理花了多久？p95 多少？ | `Summary::average` / `p95`（计时器单位毫秒） |
+| 模块自己报的指标？ | `PipelineContext::GetMetrics().GetSummary()` / `GetAllSummaries()` |
 | 为什么 `Stop()` 之后还有残余？ | 先 `Stop()` 再 `GetSnapshot()`，看 `edge.size` 与 `droppedTotal` |
 
 ---
