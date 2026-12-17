@@ -218,7 +218,7 @@ ErrorCode Pipeline::Init() {
     // Two profiled modules whose names normalize to the same label would share
     // one aggregate, so the run never starts. Checked before any module Init()
     // so a rejected pipeline has nothing to roll back.
-    const ErrorCode labelCode = m_pImpl->ValidateProfilerLabels();
+    const ErrorCode labelCode = m_pImpl->ValidateMetricsLabels();
     if (labelCode != ErrorCode::SUCCESS) {
         return labelCode;
     }

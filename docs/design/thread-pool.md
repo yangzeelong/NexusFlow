@@ -110,7 +110,7 @@ ModuleRuntime ──▶ Module
 - `ModuleRuntime` 反向只持裸指针：`core::ThreadPool* m_pool`（`src/module/ModuleRuntime.hpp:394`，
   `AttachThreadPool()` 在 `:108` 赋值），不参与 pool 的所有权。
 - `Module` 与 `PipelineContext` 都不回指 Pipeline、Impl 或 ThreadPool：`PipelineContext` 的成员
-  只有日志 sink、profiler、自报指标与停止令牌（`include/nexusflow/PipelineContext.hpp:212` 起）。
+  只有日志 sink、`Metrics` 与停止令牌（`include/nexusflow/PipelineContext.hpp`）。
 - `ThreadPool` 的两个 `shared_ptr` 容器只用于本轮运行；`StopAndJoin()` 先 join 线程，再依次
   清空 `m_threads`、`m_workers[*]`、`m_registered`（`src/core/ThreadPool.cpp:142-155`）。
 

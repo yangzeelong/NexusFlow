@@ -14,7 +14,7 @@
 核心概念：`Message`（共享 Payload Holder，显式 `Clone()` + `CloneAble<T>`）、`Module`（每个模块一个工作线程）、
 `Pipeline`（YAML 声明式建图 / `PipelineBuilder` 编程式建图）、`Dispatcher`
 （每个订阅者各拿一份 Message 拷贝；Message 拷贝只是 shared_ptr 引用计数）、
-`MetricsCollector`（命名空间 `nexusflow::profiling`，单轴计时 + p95 滑窗）。
+`Metrics`（`nexusflow::Metrics`，命名计数器 + 样本统计 + p95/p99 滑窗）。
 
 可选功能（AI-Football 算法流水线等）放在 `extensions/<name>/`，通过
 `-DNEXUSFLOW_EXTENSIONS=<name>` 启用。**框架核心不得依赖任何扩展**：核心
@@ -22,8 +22,8 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 
 | 路径 | 作用 |
 | --- | --- |
-| `include/nexusflow/` | 公开头文件（Message/Module/Pipeline/PipelineBuilder/ModuleFactory/MetricsCollector/Logging…） |
-| `src/` | 框架实现：`base/`（Graph、队列）、`core/`（ThreadPool）、`module/`（ModuleRuntime）、`dispatcher/`、`pipeline/impl/`、`common/`（MetricsCollector、Logging 实现） |
+| `include/nexusflow/` | 公开头文件（Message/Module/Pipeline/PipelineBuilder/ModuleFactory/Metrics/Logging…） |
+| `src/` | 框架实现：`base/`（Graph、队列）、`core/`（ThreadPool）、`module/`（ModuleRuntime）、`dispatcher/`、`pipeline/impl/`、`common/`（Metrics、Logging 实现） |
 | `include/nexusflow/common/` | 公开的 header-only 容器/工具：`Any`、`ConcurrentQueue`、`Optional`、`ViewPtr`（`Nexusflow::nexusflow_common` INTERFACE target） |
 | `tests/test/` | gtest 用例源码（目标 `nexusflow_tests`）；用例如何被发现与构建见 `tests/CMakeLists.txt` |
 | `examples/` | 纯框架示例；清单与用途见 [`examples/README.md`](examples/README.md)，构建目标见 [`examples/CMakeLists.txt`](examples/CMakeLists.txt) |
@@ -45,12 +45,12 @@ CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体�
 | 消息分发 | `src/dispatcher/Dispatcher.hpp` |
 | YAML → DAG、拓扑排序 | `src/base/Graph.hpp`、`src/base/GraphUtils.*` |
 | 模块注册 | `include/nexusflow/ModuleFactory.hpp` |
-| 计时器 / profile（`nexusflow::profiling`，p95、单轴） | `include/nexusflow/MetricsCollector.hpp`、`src/common/MetricsCollector.cpp` |
+| 指标（`nexusflow::Metrics`：计数器 + 样本统计，p95/p99 滑窗） | `include/nexusflow/Metrics.hpp`、`src/common/Metrics.cpp` |
 | 运行期快照（边/模块计数、`ToString()`） | `include/nexusflow/Stats.hpp`、`src/common/Stats.cpp` |
 | 计数器/快照的命名与并发规则 | 本文件 §5 |
 | 容器/工具（Any、队列、Optional、ViewPtr、Timer） | `include/nexusflow/common/*.hpp` |
 | 日志 | `include/nexusflow/Logging.hpp`（公开门面：Level/LoggerParam/LogRecord/LogSink/SetSink，不 include spdlog）+ `src/common/Logging.cpp`（spdlog 后端） |
-| 每 pipeline 上下文（日志 sink / profiler / 自定义指标 / 停止令牌） | `include/nexusflow/PipelineContext.hpp`、`src/pipeline/PipelineContext.cpp` |
+| 每 pipeline 上下文（日志 sink / Metrics / 停止令牌） | `include/nexusflow/PipelineContext.hpp`、`src/pipeline/PipelineContext.cpp` |
 | 单测 | `tests/test/*.cpp` |
 
 ---
@@ -133,7 +133,7 @@ cmake --build build --config Release --parallel 16
 
 ## 5. 计数器与快照的命名/并发规则
 
-写新的运行期指标时按这一节走（速查见 [`docs/design/telemetry.md`](docs/design/telemetry.md)，设计讨论见 [`docs/design/telemetry-design.md`](docs/design/telemetry-design.md)）。
+写新的运行期指标时按这一节走（速查见 [`docs/design/telemetry.md`](docs/design/telemetry.md)）。
 
 **命名**
 
@@ -148,14 +148,16 @@ cmake --build build --config Release --parallel 16
   名字，不要写成 `totalMs`：`items` 与它并列时，`totalMs` 会让读者以为"相对谁的 total"，而
   `sumMs` 读作"这些样本加起来是多少毫秒"。早先的 `TimerStats::totalMs` 就是因此改名为
   `sumMs`。
-- 不要再造 `Stats` / `Metrics` 这种泛称做结构体名：快照用 `*Snapshot`
+- 除公开入口 `Metrics` 外，不要再造 `Stats` / `Metrics` 这种泛称做结构体名：快照用 `*Snapshot`
   （`EdgeSnapshot`/`ModuleSnapshot`/`PipelineSnapshot`），队列计数用
-  `QueueCounters`，采样统计用 `MetricSamples`。
+  `QueueCounters`，样本统计用 `Summary`。
 - 模块自报指标名必须带模块名前缀（`"detect.frames"`），因为 context 是整条流水线共享的。
 
 **并发**
 
-- 计数器是 `std::atomic<uint64_t>`：写用 relaxed `fetch_add`，读用 relaxed `load`。之所以
+- `Metrics` 的计数器和样本都由实例内部的互斥锁保护，不是无锁热路径；模块/队列的
+  运行期计数器（`ModuleCounters`、`QueueCounters`）仍是 `std::atomic<uint64_t>`：写用
+  relaxed `fetch_add`，读用 relaxed `load`。之所以
   不是"普通 `uint64_t` + `++`"：两侧只有一对 fence、中间没有任何原子对象时，fence-to-fence
   并不建立 happens-before，按标准就是 data race。注意 relaxed `fetch_add` 在 x86 上仍是
   一条**带 lock 前缀的 `lock xadd`**（locked RMW），不是普通 `add`；relaxed 省的是环绕的
@@ -175,6 +177,7 @@ cmake --build build --config Release --parallel 16
   本身已经是原子的。
 - `Pipeline::ResetMetrics()` **只清 water mark**（`maxSize`）；`*Total` 在流水线生命周期内
   永不回退，重新 `Start()` 也不清零。写新字段时别打破这条。
+- `Metrics::Reset()` 清空该实例的计数器与样本；它与 `Pipeline::ResetMetrics()` 不是同一件事。
 - 停机计时（`PipelineSnapshot::stopPipelineMs`、`ModuleSnapshot::exitLoopMs`）是"最近一次停机"
   的描述，**由 `Start()` 清零**：一次运行中的快照不该报上一轮是怎么结束的。它们不是 `*Total`，
   不受上一条约束。

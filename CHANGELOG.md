@@ -16,6 +16,11 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 
 ### Removed
 
+- **breaking**：删除公开指标类 `profiling::MetricsCollector` 与头文件
+  `include/nexusflow/MetricsCollector.hpp`；删除 `MetricSamples`、`TimerHandle`、
+  `CounterHandle` 及 `PipelineContext` 的 `Profiler()`、`Intern()`、`Record()`、
+  `GetReportedMetrics()`、`GetReportedMetricCount()`、`FindMetric()`、`ForEachMetric()`
+  接口，统一迁移到 `nexusflow::Metrics` 与 `PipelineContext::GetMetrics()`。
 - **breaking**（ADR-006）：删除 `Pipeline::Cancel()` 与 Graceful Stop/Drain 语义；唯一公开
   停止入口 `Pipeline::Stop()` 采用立即停止语义：关闭 Push 入口、全局 shutdown 队列并等待
   已进入的 Push 退出，按 Source → Sink 拓扑顺序同步停止 Actor/Worker，最后停止并 join
@@ -84,11 +89,15 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - 微基准新增 `BM_MessageCopy` / `BM_MessageBorrow` / `BM_MessageMut` / `BM_MessageClone` /
   `BM_MessageCloneCustom`（64 B / 1 KB / 1 MB），并用载荷拷贝计数器断言 Copy 与 Mut 不复制
   Payload。
-- 新增 `profiling::MetricsCollector` 计数器接口：`CounterSnapshot`、`CounterHandle`、
-  `InternCounter()`、`IncrementCounter()`、`GetCounter()`、`CounterSnapshots()`；
-  counter 与 timer 句柄属于独立命名空间。启用 `moduleMetrics` 的模块还会自动记录
-  `<MODULE>_DROPPED`、`<MODULE>_FAILED`、`<MODULE>_JOIN_EXPIRED` 累计计数，不进入
-  `MetricSamples`。
+- 新增公开 `nexusflow::Metrics` 单类（`include/nexusflow/Metrics.hpp`）：计数器
+  `IncrementCounter()` / `GetCounter()` / `GetAllCounters()`（`CounterSnapshot`）；
+  样本 `AddSample()` / `GetSamples()` / `GetSummary()` / `GetAllSummaries()`（`Summary`）；
+  计时 `StartTimer()` / `EndTimer()` / `ScopeTimer()` / `IncrementTimerItems()` 与
+  `TimerPrintPolicy` / `TimerScope`，保留 p95/p99 滑窗、打印策略与 `Reset()`。
+  `PipelineContext::GetMetrics()` 返回当前 pipeline 的 `Metrics` 实例；`TIMER_*` 宏使用
+  进程级 `Metrics::Instance()`。启用 `moduleMetrics` 的模块自动记录 `<MODULE>_PROCESS` /
+  `<MODULE>_WAIT` 计时及 `<MODULE>_DROPPED` / `<MODULE>_FAILED` / `<MODULE>_JOIN_EXPIRED`
+  累计计数，不进入样本序列。
 
 ### Changed
 
@@ -225,6 +234,15 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `Module::DiscardPendingOutputs()` → `ResetInterruptedInvocation()`；
   YAML/`Config` 的 `profileTimers` → `moduleMetrics`（旧键 `profileTimers` 或
   `moduleProfiler` 会使模块启动失败并提示新键名）。
+- Metrics API 迁移：`profiling::MetricsCollector` → `nexusflow::Metrics`；
+  `MetricsCollector::Instance()` → `Metrics::Instance()`，`StartAverage()`/`EndAverage()` →
+  `StartTimer()`/`EndTimer()`，`Intern()`/`AddItems()`/`GetStats()`/`Snapshot()` →
+  `AddSample()`/`GetSummary()`/`GetAllSummaries()`，`Scope()` → `ScopeTimer()`（返回
+  `TimerScope`），`CounterSnapshots()` → `GetAllCounters()`；`MetricSamples` → `Summary`
+  （`MetricSamples::windowItems` → `Summary::windowSamples`，后者计数的是窗口内样本记录数）；
+  删除 `TimerHandle`/`CounterHandle` 以及 `PipelineContext` 的 `Profiler()`、`Intern()`、
+  `Record()`、`GetReportedMetrics()`、`GetReportedMetricCount()`、`FindMetric()`、
+  `ForEachMetric()`，改用 `PipelineContext::GetMetrics()`。
 
 ## [2.0.0-preview.1] - 2026-12-04
 

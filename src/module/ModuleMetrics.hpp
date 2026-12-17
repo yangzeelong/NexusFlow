@@ -1,7 +1,7 @@
 #ifndef NEXUSFLOW_MODULE_MODULE_METRICS_HPP
 #define NEXUSFLOW_MODULE_MODULE_METRICS_HPP
 
-#include <nexusflow/MetricsCollector.hpp>
+#include <nexusflow/Metrics.hpp>
 
 #include <cstdint>
 #include <string>
@@ -15,7 +15,7 @@ namespace nexusflow {
  *        for one module.
  *
  * Internal component behind the `moduleMetrics` config switch. It owns the
- * normalized label names, their interned timer handles and the small RAII
+ * normalized label names and the small RAII
  * scopes used by the dedicated source/stage loops. When disabled no clock is
  * read and no registry lock is taken.
  */
@@ -83,7 +83,7 @@ public:
     ModuleMetrics(const ModuleMetrics&) = delete;
     ModuleMetrics& operator=(const ModuleMetrics&) = delete;
 
-    void Init(const std::string& moduleName, bool enabled, profiling::MetricsCollector& registry);
+    void Init(const std::string& moduleName, bool enabled, Metrics& metrics);
 
     bool Enabled() const { return m_enabled; }
     const std::string& ProcessLabel() const { return m_processLabel; }
@@ -103,14 +103,12 @@ private:
     void EndProcess();
 
     bool m_enabled = false;
-    profiling::MetricsCollector* m_registry = nullptr;
+    Metrics* m_metrics = nullptr;
     std::string m_processLabel;
     std::string m_waitLabel;
-    profiling::MetricsCollector::TimerHandle m_processTimer = 0;
-    profiling::MetricsCollector::TimerHandle m_waitTimer = 0;
-    profiling::MetricsCollector::CounterHandle m_droppedCounter = 0;
-    profiling::MetricsCollector::CounterHandle m_failedCounter = 0;
-    profiling::MetricsCollector::CounterHandle m_joinExpiredCounter = 0;
+    std::string m_droppedLabel;
+    std::string m_failedLabel;
+    std::string m_joinExpiredLabel;
 };
 
 } // namespace nexusflow

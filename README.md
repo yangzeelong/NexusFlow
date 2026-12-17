@@ -502,28 +502,26 @@ pipeline->Init();
 
 auto context = pipeline->GetContext();
 context->SetSink(customSink);          // logs from this pipeline's module threads
-auto frames = context->Intern("detect.frames");  // resolve the name once
-context->Record(frames, 1.0);          // module-defined metric samples
-const auto metrics = context->GetReportedMetrics();
+context->GetMetrics().AddSample("detect.frames", 1.0);
+const auto metrics = context->GetMetrics().GetAllSummaries();
 ```
 
 - `SetSink` routes records produced on this pipeline's module threads to the given
   sink. Without one, the process-wide facade sink is used, so existing programs do
   not change.
-- `Intern` resolves a metric name to a handle and `Record` adds a sample to it,
-  accumulating `samples`, `total` and `last`. Holding the handle keeps the hot path
-  to one vector index instead of hashing a string per sample; `Record(name, value)`
-  is the convenient form. Read the samples back with `GetReportedMetrics()`, which
-  copies the list; `GetReportedMetricCount()`, `FindMetric(handle)` and
-  `ForEachMetric(fn)` let a poller walk them without that copy.
+- `GetMetrics()` returns a per-pipeline `nexusflow::Metrics` store. `AddSample`
+  records a numeric sample under a name; counters live in a separate table and
+  are updated with `IncrementCounter` and read with `GetCounter` or
+  `GetAllCounters`. Read sample aggregates with `GetSummary(name, summary)` or
+  `GetAllSummaries()`; `GetSamples(name)` returns the recent values in order.
   `Pipeline::GetSnapshot()` reports the framework edges and module counters.
 - Metric names are prefixed with the module name (`"detect.frames"`), because the
   context is shared by the whole pipeline and a bare `"latency"` from two modules
   would be indistinguishable.
 - There are no stop tokens on the context: `Stop()` is synchronous and waits for an
   already-entered `Process()` call to return, so modules do not poll shutdown state.
-- `Profiler()` returns a per-pipeline `nexusflow::profiling::MetricsCollector`, so two
-  pipelines that use identical module names no longer merge their timing samples.
+- The per-pipeline store is isolated: two pipelines that use identical module
+  names no longer merge their samples or counters.
 
 The context is created when the pipeline is built; `DeInit()` releases the pipeline's
 runtime resources and `GetContext()` returns null afterwards. Modules that never call
@@ -531,11 +529,11 @@ runtime resources and `GetContext()` returns null afterwards. Modules that never
 
 ## Profiling a Module
 
-`nexusflow::profiling::MetricsCollector` collects timing samples. Inside a module,
-the `TIMER_START_*` macros time a scope and report on the policy they name:
+`nexusflow::Metrics` is the single public metrics class. Inside a module, the
+`TIMER_START_*` macros time a scope and report on the policy they name:
 
 ```cpp
-#include "nexusflow/MetricsCollector.hpp"
+#include "nexusflow/Metrics.hpp"
 
 {
     TIMER_START_AVERAGE_MS("detect.infer", 1000);   // report every second
@@ -543,34 +541,39 @@ the `TIMER_START_*` macros time a scope and report on the policy they name:
     TIMER_STOP_AVERAGE("detect.infer");
 }
 
-auto& collector = GetContext()->Profiler();        // per pipeline, not global
-nexusflow::profiling::MetricSamples samples;
-if (collector.GetStats("detect.infer", samples)) {
-    // samples.items, samples.sumMs, samples.AvgItemMs(), samples.p95Ms,
-    // samples.p99Ms, samples.windowItems, samples.windowSpanMs,
-    // samples.minMs, samples.maxMs
+auto& metrics = GetContext()->GetMetrics();        // per pipeline, not global
+nexusflow::Summary summary;
+if (metrics.GetSummary("detect.infer", summary)) {
+    // summary.count, summary.sum, summary.average, summary.min, summary.max,
+    // summary.p95, summary.p99, summary.last, summary.windowSamples,
+    // summary.windowSpanMs
 }
 ```
 
-Every duration in `MetricSamples` describes a single item, so the average and the
-tail stay comparable even when one call covers a batch. The p95/p99 cover a recent
-window (`windowItems` samples spanning `windowSpanMs` milliseconds) while min/max
-cover the whole run. Both percentiles come out of one partition over that window,
-so adding p99 costs no extra sort — and `windowItems` travels with the number
-because a p99 over 20 items is just the slowest of those 20, not a tail.
+`Summary::sum` is the raw sum of the recorded values. The remaining numeric fields
+describe a single item: a sample recorded with `items = N` contributes `value / N`
+per item, so the average and tail stay comparable even when one call covers a
+batch. The p95/p99 cover a recent window (`windowSamples` recorded samples
+spanning `windowSpanMs` milliseconds) while min/max cover the whole run. Both
+percentiles come from the same ordered window, and `windowSamples` travels with
+the number because a p99 over 20 samples is just the slowest of those 20, not a
+tail.
 
-There is deliberately no throughput field: a rate is `items` divided by wall-clock
+There is deliberately no throughput field: a rate is `count` divided by wall-clock
 time, and these samples are cumulative, so they cannot tell how long the run has
 been going. Take two snapshots and divide the deltas:
 
 ```cpp
 const auto start = std::chrono::steady_clock::now();
-snapshotNow();                                     // read items here
+snapshotNow();                                     // read count here
 // ... run for a while ...
 const double wallS = std::chrono::duration<double>(
     std::chrono::steady_clock::now() - start).count();
-const double itemsPerSecond = (itemsNow - itemsThen) / wallS;
+const double itemsPerSecond = (countNow - countThen) / wallS;
 ```
+
+`Metrics::Instance()` is the process-wide store used by the instrumentation
+macros; framework per-module timers use the pipeline's `GetMetrics()` store.
 
 ## Core Component: The `nexusflow::Message`
 

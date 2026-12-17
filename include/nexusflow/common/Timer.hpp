@@ -38,8 +38,8 @@ using HF = std::chrono::duration<double, std::ratio<3600>>;
  *     const double elapsedUs = timer.ElapsedCount<time::UsF>();
  *
  * It stores only the start reading: every Elapsed*() call reads the clock again.
- * It does not own a thread or a scheduling timer; the profiling registry's timers
- * are a different thing (see MetricsCollector).
+ * It does not own a thread or a scheduling timer; the Metrics registry's timers
+ * are a different thing (see Metrics).
  */
 class Timer {
 public:

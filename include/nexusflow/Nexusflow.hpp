@@ -8,7 +8,7 @@
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow/PipelineContext.hpp>
-#include <nexusflow/MetricsCollector.hpp>
+#include <nexusflow/Metrics.hpp>
 #include <nexusflow/Stats.hpp>
 #include <nexusflow/common/Any.hpp>
 #include <nexusflow/common/ConcurrentQueue.hpp>
