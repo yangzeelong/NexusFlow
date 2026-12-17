@@ -93,7 +93,7 @@ struct MessageMeta {
     // Globally unique correlation id. It is allocated in per-thread blocks and
     // says nothing about creation order: do not use it to compare ages, and do
     // not infer a sequence from it. Ordering/replay would need a separate id.
-    uint64_t messageId = 0;
+    std::uint64_t messageId = 0;
     SourceName sourceName;  // The name of the source of the message
 
     // Per-stage elapsed time, keyed by module name. The map is shared between
@@ -414,7 +414,7 @@ private:
     };
 
     // --- Static Helpers ---
-    static uint64_t GenerateMessageId() {
+    static std::uint64_t GenerateMessageId() {
         // Hand out ids in blocks of 64 per thread: one relaxed fetch_add per
         // block instead of one per message. Ids stay unique; cross-thread
         // ordering was never guaranteed (the counter is relaxed).
@@ -422,10 +422,10 @@ private:
         // within one thread). Today a messageId is only the join grouping key
         // (Worker's messageCache[messageId][inputEdge]) and uniqueness is all
         // that is required; revisit if it is ever treated as "newer is larger".
-        static constexpr uint64_t kIdBlock = 64;
-        static std::atomic<uint64_t> counter{0};
-        static thread_local uint64_t next = 0;
-        static thread_local uint64_t end = 0;
+        static constexpr std::uint64_t kIdBlock = 64;
+        static std::atomic<std::uint64_t> counter{0};
+        static thread_local std::uint64_t next = 0;
+        static thread_local std::uint64_t end = 0;
         if (next == end) {
             next = counter.fetch_add(kIdBlock, std::memory_order_relaxed);
             end = next + kIdBlock;

@@ -2,6 +2,7 @@
 #include "base/Graph.hpp"
 #include <nexusflow/ModuleFactory.hpp>
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -89,7 +90,13 @@ ErrorCode Pipeline::Impl::Init() {
         // Join edges carry one sample per member, so they get a little more
         // headroom than a pipeline asked for.
         const bool joinEdge = dstNode->name.rfind("PeerGroup", 0) == 0;
-        const int edgeCapacity = messageQueueCapacity + (joinEdge ? kPeerGroupHeadroom : 0);
+        const int headroom = joinEdge ? kPeerGroupHeadroom : 0;
+        // Saturate instead of overflowing into a negative capacity, which would
+        // silently turn the edge into an unbounded queue.
+        const int edgeCapacity =
+            messageQueueCapacity > std::numeric_limits<int>::max() - headroom
+                ? std::numeric_limits<int>::max()
+                : messageQueueCapacity + headroom;
         auto queue = std::make_unique<MessageQueue>(edgeCapacity);
         auto queueView = makeViewPtr(queue.get());
 

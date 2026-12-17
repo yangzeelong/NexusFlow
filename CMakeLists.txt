@@ -102,3 +102,6 @@ foreach(ext IN LISTS NEXUSFLOW_EXTENSIONS)
   message(STATUS "Enabling extension: ${ext}")
   add_subdirectory("extensions/${ext}" "extensions/${ext}")
 endforeach()
+
+# Printed last so the summary sees every option, including NEXUSFLOW_EXTENSIONS.
+include("cmake/Summary.cmake")
