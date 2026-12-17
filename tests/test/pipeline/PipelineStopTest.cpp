@@ -424,6 +424,10 @@ TEST(PipelineStopTest, StopDestroysTheBacklogInsteadOfDeliveringIt) {
         << "a message either reached the sink, was dropped after Pull, or was destroyed by Stop(); the "
            "excess is a push the closed queue refused, which never counted as pushed";
     ExpectEdgeIdentity(edge);
+    // A stop that discards backlog is not a failed run: the per-run result only
+    // turns FAILURE when a module invocation throws.
+    EXPECT_EQ(after.code, ErrorCode::SUCCESS);
+    EXPECT_TRUE(after.msg.empty());
 }
 
 TEST(PipelineStopTest, DiscardedMessagesAreChargedToTheEdgeNotToAModule) {
@@ -621,46 +625,6 @@ TEST(PipelineStopTest, StopTwiceIsRejected) {
 }
 
 // --- Stop admission: a running Process() is waited for, Push is closed ---
-TEST(PipelineStopTest, StopDiscardsBacklogInsteadOfDraining) {
-    auto source = std::make_shared<BurstSource>("stop-source");
-    auto sink = std::make_shared<SlowSink>("stop-sink", std::chrono::milliseconds(2));
-    auto pipeline = PipelineBuilder()
-                        .AddModule(source)
-                        .AddModule(sink)
-                        .Connect("stop-source", "stop-sink")
-                        .Build(16);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
-    ASSERT_TRUE(WaitForEdgePushedTotal(*pipeline, 0, static_cast<std::uint64_t>(kEmitCount),
-                                       std::chrono::milliseconds(3000)));
-    ASSERT_LT(sink->received.load(std::memory_order_relaxed), kEmitCount);
-
-    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-
-    const PipelineSnapshot after = pipeline->GetSnapshot();
-    ASSERT_EQ(after.edges.size(), std::size_t(1));
-    const EdgeSnapshot& edge = after.edges[0];
-    std::uint64_t sinkDropped = 0;
-    bool foundSink = false;
-    for (const ModuleSnapshot& module : after.modules) {
-        if (module.name == "stop-sink") {
-            sinkDropped = module.droppedTotal;
-            foundSink = true;
-        }
-    }
-    ASSERT_TRUE(foundSink);
-    const std::uint64_t sinkReceived = static_cast<std::uint64_t>(sink->received.load(std::memory_order_relaxed));
-    EXPECT_GT(edge.discardedTotal, static_cast<std::uint64_t>(0));
-    EXPECT_EQ(edge.size, std::size_t(0));
-    EXPECT_EQ(sinkReceived + sinkDropped, edge.poppedTotal);
-    EXPECT_GE(sinkReceived + sinkDropped + edge.discardedTotal, edge.pushedTotal)
-        << "the excess is a push the closed queue refused, which never counted as pushed";
-    ExpectEdgeIdentity(edge);
-    EXPECT_EQ(after.code, ErrorCode::SUCCESS);
-    EXPECT_TRUE(after.msg.empty());
-}
-
 TEST(PipelineStopTest, WaitForEnteredProcessInIndependentThreadMode) {
     RunStopWaitsForProcess(false);
 }

@@ -8,6 +8,8 @@
 
 #include <gtest/gtest.h>
 
+#include "../TestSupport.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -108,19 +110,7 @@ private:
     std::vector<log::LogRecord> m_records;
 };
 
-class ScopedGlobalSink {
-public:
-    explicit ScopedGlobalSink(std::shared_ptr<log::LogSink> sink) : m_previous(log::GetSink()) {
-        log::SetSink(std::move(sink));
-    }
-    ~ScopedGlobalSink() { log::SetSink(m_previous); }
-
-    ScopedGlobalSink(const ScopedGlobalSink&) = delete;
-    ScopedGlobalSink& operator=(const ScopedGlobalSink&) = delete;
-
-private:
-    std::shared_ptr<log::LogSink> m_previous;
-};
+using namespace nexusflow_test;
 
 } // namespace
 

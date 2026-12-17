@@ -8,6 +8,8 @@
 
 #include <gtest/gtest.h>
 
+#include "../TestSupport.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -20,28 +22,7 @@ namespace {
 
 using namespace nexusflow;
 
-// Collects the records a sink receives so a test can inspect them.
-class MemorySink final : public log::LogSink {
-public:
-    void Write(const log::LogRecord& record) override {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_records.push_back(record);
-    }
-
-    std::size_t Size() const {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return m_records.size();
-    }
-
-    std::vector<log::LogRecord> Records() const {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return m_records;
-    }
-
-private:
-    mutable std::mutex m_mutex;
-    std::vector<log::LogRecord> m_records;
-};
+using namespace nexusflow_test;
 
 // Swallows records so a test does not print the framework's own logs.
 class NullSink final : public log::LogSink {
@@ -49,16 +30,7 @@ public:
     void Write(const log::LogRecord&) override {}
 };
 
-class ScopedGlobalSink {
-public:
-    explicit ScopedGlobalSink(std::shared_ptr<log::LogSink> sink) : m_previous(log::GetSink()) {
-        log::SetSink(std::move(sink));
-    }
-    ~ScopedGlobalSink() { log::SetSink(m_previous); }
-
-private:
-    std::shared_ptr<log::LogSink> m_previous;
-};
+// ScopedGlobalSink lives in ../TestSupport.hpp.
 
 class ScopedLogLevel {
 public:
