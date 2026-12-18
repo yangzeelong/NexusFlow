@@ -162,12 +162,22 @@ public:
      * If the queue is bounded and currently full, this method will return immediately
      * with false instead of waiting for space.
      * @param item The item to be pushed (rvalue reference for move semantics).
+     * @param rejectedClosed Optional output set to true if and only if this call
+     *        was refused because the queue was shut down (and therefore charged
+     *        to closedPushRejectedTotal). Always cleared on entry so a full-queue
+     *        refusal leaves it false without a separate isShutdown() race.
      * @return true if the item was successfully pushed, false if the queue was full or has been shut down.
      */
-    bool tryPush(T&& item) {
+    bool tryPush(T&& item, bool* rejectedClosed = nullptr) {
+        if (rejectedClosed != nullptr) {
+            *rejectedClosed = false;
+        }
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_shutdown) {
             ++m_closedPushRejectedTotal;
+            if (rejectedClosed != nullptr) {
+                *rejectedClosed = true;
+            }
             return false;
         }
         if (isFull()) {
@@ -182,9 +192,9 @@ public:
     /**
      * @brief Tries to push an item into the queue without blocking (lvalue reference overload).
      */
-    bool tryPush(const T& item) {
+    bool tryPush(const T& item, bool* rejectedClosed = nullptr) {
         T temp = item;
-        return tryPush(std::move(temp));
+        return tryPush(std::move(temp), rejectedClosed);
     }
 
     /**

@@ -430,14 +430,26 @@ public:
 
     /**
      * @brief Tries to push an item without blocking.
+     * @param item The item to push.
+     * @param rejectedClosed Optional output set to true if and only if this call
+     *        was refused because the queue was shut down (and therefore charged
+     *        to closedPushRejectedTotal). Always cleared on entry so a caller
+     *        under kDropCurrent never races a separate isShutdown() check and
+     *        loses drop/discard accounting.
      * @return false when the queue was full or has been shut down.
      */
-    bool tryPush(T&& item) {
-        if (m_fallback) {
-            return m_fallback->tryPush(std::move(item));
+    bool tryPush(T&& item, bool* rejectedClosed = nullptr) {
+        if (rejectedClosed != nullptr) {
+            *rejectedClosed = false;
         }
-        if (m_shutdown.load(std::memory_order_relaxed)) {
+        if (m_fallback) {
+            return m_fallback->tryPush(std::move(item), rejectedClosed);
+        }
+        if (m_shutdown.load(std::memory_order_acquire)) {
             NoteClosedPushRejected();
+            if (rejectedClosed != nullptr) {
+                *rejectedClosed = true;
+            }
             return false;
         }
         if (!PutIfSpace(item)) {
@@ -447,9 +459,9 @@ public:
         return true;
     }
 
-    bool tryPush(const T& item) {
+    bool tryPush(const T& item, bool* rejectedClosed = nullptr) {
         T temp = item;
-        return tryPush(std::move(temp));
+        return tryPush(std::move(temp), rejectedClosed);
     }
 
     /**
@@ -794,9 +806,11 @@ public:
         // sequence guard, a concurrent GetStats() sampling across the fold
         // would either transiently over-count (pre-rewind index + post-fold
         // baseline) or under-count, causing the next sample to regress.
-        // m_foldSeq is only touched by DiscardBufferedLocked() (never on the
-        // hot push/pop path): odd means a fold is in progress, even means
-        // settled, so GetStats() retries only if it raced a clear()/restart().
+        // m_foldSeq is only touched by DiscardBufferedLocked() (on stop/start)
+        // and PutEvictOldest() (only on an actual kDropOldest eviction), never
+        // on the normal push/pop hot path: odd means an update is in progress,
+        // even means settled, so GetStats() retries only if it raced a fold or
+        // eviction counter pair update.
         for (;;) {
             const std::uint64_t seq1 = m_foldSeq.load(std::memory_order_acquire);
             if ((seq1 & 1u) != 0u) {
