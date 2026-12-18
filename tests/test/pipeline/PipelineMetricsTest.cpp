@@ -556,6 +556,9 @@ TEST(PipelineMetricsTest, GetSnapshotAndResetWatermarksAreSafeAcrossStopAndDeIni
                             .Connect("uaf-source", "uaf-sink")
                             .Build(8);
         ASSERT_NE(pipeline, nullptr);
+        if ((iter % 2) == 1) {
+            pipeline->GetContext()->WithThreadPoolSize(2);
+        }
         ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
         ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
 

@@ -245,10 +245,11 @@ private:
      */
     SendResult Deliver(const std::string& name, ViewPtr<MessageQueue> queue, const Message& message) {
         if (m_policy == QueueFullPolicy::kDropCurrent) {
-            if (queue->tryPush(message)) {
+            bool rejectedClosed = false;
+            if (queue->tryPush(message, &rejectedClosed)) {
                 return SendResult::kOk;
             }
-            if (queue->isShutdown()) {
+            if (rejectedClosed) {
                 RecordClosedPushNotice(name);
                 return SendResult::kClosed;
             }
@@ -264,10 +265,11 @@ private:
 
     SendResult Deliver(const std::string& name, ViewPtr<MessageQueue> queue, Message&& message) {
         if (m_policy == QueueFullPolicy::kDropCurrent) {
-            if (queue->tryPush(std::move(message))) {
+            bool rejectedClosed = false;
+            if (queue->tryPush(std::move(message), &rejectedClosed)) {
                 return SendResult::kOk;
             }
-            if (queue->isShutdown()) {
+            if (rejectedClosed) {
                 RecordClosedPushNotice(name);
                 return SendResult::kClosed;
             }

@@ -872,4 +872,24 @@ TEST(SpscQueueTest, GetStatsStaysMonotonicAcrossConcurrentClearAndRestart) {
               finalStats.popped + finalStats.size + finalStats.evictedTotal + finalStats.clearedTotal);
 }
 
+// tryPush(..., &rejectedClosed) reports whether the refusal came from shutdown
+// (already charged to closedPushRejectedTotal) or from a full ring (not charged
+// to closedPushRejectedTotal), removing the TOCTOU window between tryPush() and
+// a separate isShutdown() check.
+TEST(SpscQueueTest, TryPushDistinguishesFullFromClosedAtomically) {
+    SpscQueue<int> queue(1);
+    ASSERT_TRUE(queue.push(1));
+
+    bool rejectedClosed = true;
+    EXPECT_FALSE(queue.tryPush(2, &rejectedClosed));
+    EXPECT_FALSE(rejectedClosed) << "a full open ring must not report closed rejection";
+    EXPECT_EQ(queue.GetStats().closedPushRejectedTotal, std::uint64_t(0));
+
+    queue.shutdown();
+    rejectedClosed = false;
+    EXPECT_FALSE(queue.tryPush(3, &rejectedClosed));
+    EXPECT_TRUE(rejectedClosed) << "a shut-down ring must report closed rejection";
+    EXPECT_EQ(queue.GetStats().closedPushRejectedTotal, std::uint64_t(1));
+}
+
 }    // namespace

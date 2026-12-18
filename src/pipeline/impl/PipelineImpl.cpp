@@ -361,9 +361,13 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
     // Non-blocking fan-out must not deliver to an earlier edge and then refuse a
     // later one. The caller is the only producer of these SPSC edges, so a room
     // pre-check is stable: consumers only free space between it and the pushes.
-    // Shutdown can still race, but that is reported as kClosed rather than
-    // silently leaving a half-delivered message.
-    if (policy != QueueFullPolicy::kDropOldest && (policy == QueueFullPolicy::kDropCurrent || !blocking)) {
+    // A single-edge kDropCurrent push skips this pre-check and goes straight to
+    // tryPush(..., &rejectedClosed) so shutdown vs full is decided atomically
+    // alongside closedPushRejectedTotal.
+    const bool needFanOutPreCheck =
+        outputQueues.size() > 1 && policy != QueueFullPolicy::kDropOldest &&
+        (policy == QueueFullPolicy::kDropCurrent || !blocking);
+    if (needFanOutPreCheck) {
         for (const auto& queue : outputQueues) {
             if (queue->isShutdown()) {
                 return PushResult::kClosed;
@@ -386,23 +390,30 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
     }
     for (const auto& queue : outputQueues) {
         bool pushed = false;
+        bool usedTryPush = false;
+        bool rejectedClosed = false;
         if (policy == QueueFullPolicy::kDropOldest) {
             pushed = queue->pushEvictOldest(msg);
         } else if (policy == QueueFullPolicy::kDropCurrent) {
-            pushed = queue->tryPush(msg);
+            usedTryPush = true;
+            pushed = queue->tryPush(msg, &rejectedClosed);
+        } else if (blocking) {
+            pushed = queue->push(msg);
         } else {
-            pushed = blocking ? queue->push(msg) : queue->tryPush(msg);
+            usedTryPush = true;
+            pushed = queue->tryPush(msg, &rejectedClosed);
         }
         if (!pushed) {
-            if (queue->isShutdown()) {
-                // Closing is not a policy drop: the queue charges it as a
-                // shutdown discard (EdgeSnapshot::discardedTotal).
+            const bool closed = usedTryPush ? rejectedClosed : queue->isShutdown();
+            if (closed) {
+                // Closing is not a policy drop: the queue already charged it as
+                // closedPushRejectedTotal (EdgeSnapshot::discardedTotal).
                 return PushResult::kClosed;
             }
             if (policy == QueueFullPolicy::kDropCurrent) {
-                // The room pre-check above passed and the queue still refused:
-                // the consumer never freed a slot, so this is a policy drop of
-                // this edge and belongs in the same counter.
+                // tryPush() refused due to a full ring (not shutdown), so this
+                // message was not counted in closedPushRejectedTotal and belongs
+                // in EdgeSnapshot::droppedTotal with zero TOCTOU loss.
                 RecordInjectDrop(queue.operator->());
             }
             return PushResult::kQueueFull;

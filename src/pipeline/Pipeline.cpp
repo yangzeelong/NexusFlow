@@ -94,9 +94,17 @@ Pipeline::~Pipeline() {
     if (!m_pImpl) {
         return;
     }
-    if (m_pImpl->running.load(std::memory_order_acquire)) {
-        // A running pipeline owns joinable worker threads / a live pool. Letting
-        // them run past this point would terminate the process.
+    bool hasActiveActors = false;
+    for (const auto& actor : m_pImpl->actorOrderedNodes) {
+        if (actor && (actor->IsStarted() || actor->IsWorkerRunning())) {
+            hasActiveActors = true;
+            break;
+        }
+    }
+    if (m_pImpl->running.load(std::memory_order_acquire) || hasActiveActors || m_pImpl->LoadThreadPool()) {
+        // A running pipeline (or one with lingering workers from an incomplete
+        // Stop()) owns joinable worker threads / a live pool. Letting them run
+        // past this point would terminate the process.
         LOG_WARN("Pipeline destroyed while still running; stopping its workers.");
         Stop();
     }
@@ -571,9 +579,16 @@ ErrorCode Pipeline::Impl::StopInternal() {
     const std::uint64_t stopPipelineMs =
         static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - stopStart).count());
     lastStopPipelineMs.store(stopPipelineMs, std::memory_order_relaxed);
+    // Always clear `running`: Push is closed, queues are shut down, healthy
+    // actors have exited and the pool has been released. Leaving `running` true
+    // on a partial failure would let a subsequent Start() hit the idempotent
+    // `if (running) return SUCCESS;` fast path on a half-stopped pipeline instead
+    // of reaching the active-actor guard; Stop(), DeInit() and ~Pipeline() all
+    // check active actors directly so retries and cleanup guards keep working.
+    running.store(false, std::memory_order_release);
     if (firstStopFailure != ErrorCode::SUCCESS) {
-        // Leave queues un-cleared and running active so SpscQueue::clear() never
-        // races an unjoined worker and a follow-up Stop() can retry joining it.
+        // Leave queues un-cleared so SpscQueue::clear() never races an unjoined
+        // worker; a follow-up Stop() can retry joining it.
         LOG_ERROR("Pipeline Stop() did not complete in {} ms: module '{}' failed to stop (code={}); "
                   "retry Stop() before DeInit() or Start().",
                   stopPipelineMs, failedModule, static_cast<int>(firstStopFailure));
@@ -586,7 +601,6 @@ ErrorCode Pipeline::Impl::StopInternal() {
         }
     }
 
-    running.store(false, std::memory_order_release);
     LOG_DEBUG("Pipeline stopped in {} ms.", stopPipelineMs);
     return ErrorCode::SUCCESS;
 }
