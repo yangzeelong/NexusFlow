@@ -77,3 +77,25 @@ capacity 64、10 s 窗口、`--repeat 3`、A/B 交替 3 个 session（A vs B 为
 - 愿意承担 `SpscQueue::Slot` 128 字节与 over-aligned new 的构建要求时，重新评估槽位对齐。
 - 队列槽位对齐方式改变，实测仍有明显的跨行惩罚。
 - `MessageMeta` 需要新增热字段，使 `sizeof(Message)` 再次超过 64 字节。
+
+## 更新 2026-12-18：手工超额分配 + 指针对齐（不依赖 aligned new）
+
+上面 2026-12-04 的结论「2.0.0 不采用对齐布局」否掉的是**依赖 over-aligned new**
+的做法（C++14 的 `new Slot[]` 不保证给超对齐类型返回对齐地址），并没有否掉对齐本身
+的收益。本次换了一条不依赖任何 C++17 特性或编译器开关的路径：
+
+- 新做法：`SpscQueue` 的槽位拆成两个数组。payload 环按 `kPayloadAlignment - 1`
+  字节超额分配，构造函数把基址手工上抬到 64 字节边界，释放时仍用原始块指针（所以
+  手工对齐不会泄漏或二次释放）；另有一块 `SlotMeta[]`（16 B/槽）只放
+  overwrite-oldest 需要的 generation/claim 字。步长上只对可能跨行的载荷做对齐：
+  `sizeof(T) > 32`（`kCompactPayloadLimit`）按 64 字节排布，更小的按 `sizeof(T)`
+  紧排、只对齐到 `alignof(T)`。
+- 与 2026-12-04 的差别：不动 `alignas`、不需要 `-faligned-new`、不要求 C++17 的
+  aligned new，`alignof(Message)` 与公开 ABI 都不变。
+- 新证据（同机 A/B，协议见 `SpscQueue` 类注释：5 s × 3 runs）：linear6/cap64
+  **+5.0%**、linear6/cap8 **+10.5%**、diamond2/cap64 **+8.4%**。
+- 原来那条结论仍然有效的部分：实现不依赖 aligned new 这类运行时/编译器特性，因此
+  2026-12-04 的 A/B 数据与「E 优于 B2」的判断都还成立；本次是换实现路径，不是推翻它。
+  `Message` 仍是 56 B、`alignof` 8。
+- 代价：`SpscQueue<Message>(N)` 从 72N 变为 80N；`int` 从 24N 降到 20N，32 B 载荷
+  仍是 48N。多了一次分配和一次手工对齐。

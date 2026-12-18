@@ -51,3 +51,5 @@ PR 描述会过期，ADR 不会——它跟着代码走。
 | [0007](0007-message-layout-one-cache-line.md) | Message 布局压到一个 cache line 以内 | 已接受 |
 | [0008](0008-message-control-block-pooling-rejected.md) | 不采用跨线程 Message control block 对象池 | 已废弃（试验后回退） |
 | [0009](0009-message-shared-payload-explicit-clone.md) | Message 共享 Payload Holder，独立副本只走显式 Clone() | 已接受 |
+| [0010](0010-edge-queue-slot-split-by-cache-line.md) | 边队列槽位按 cache line 拆成 payload 环 + 元数据数组 | 已接受 |
+| [0011](0011-push-admission-single-atomic-and-name-cache.md) | Push 准入用单原子字，名字解析用 Start() 建好的单槽缓存 | 已接受 |
