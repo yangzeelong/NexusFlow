@@ -29,8 +29,8 @@ CMake (`pipeline_benchmark`). `build_win.bat` builds the four MSVC-able ones;
 FastFlow is WSL2-only (see `COMPARISON.md`).
 
 ```bash
-CMP=/root
-NF=/mnt/c/Code/Nexusflow/build/benchmarks/pipeline_benchmark
+CMP=${CMP_DIR:-/root}
+NF=${NF_BENCH:-build/benchmarks/pipeline_benchmark}
 COMMON="--seconds 30 --warmup-ms 1000 --cpus 8"
 COMMON_L="$COMMON --seconds 60"
 ```

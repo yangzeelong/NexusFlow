@@ -143,7 +143,11 @@ is what was still in flight when the window's `Stop()` ran.
 
 The 2026-11-26 table above is the historical ranking. The matrix below mixes two dates:
 
-- **NexusFlow rows**: the 2.0.0 build (`b5a87da`) and the 2026-11-26 build (`2f2d021` plus
+> The rows labeled `NexusFlow 2.0.0-preview.1` were measured on the preview.1-era build
+> (`b5a87da`), not a final v2.0.0 release build. ADR-0010/0011 measurements (slot SoA and
+> Push admission) and their full provenance live in `benchmarks/README.md` §2.4.
+
+- **NexusFlow rows**: the 2.0.0-preview.1 build (`b5a87da`) and the 2026-11-26 build (`2f2d021` plus
   the passive-source fix `2593711`) come from the 2026-12-04 sitting; both were rebuilt
   and rerun then, so the "2026-11-26" rows are that build's numbers from that day, not
   copies of the table above.
@@ -171,13 +175,13 @@ remain the 2026-12-04 same-session data.
 | Taskflow | empty | 4.676 [4.631 .. 4.746] | 140.3 | 0.214 | 0.85 | 3.99 | 2,915 | 0/1/1 |
 | TBB parallel_pipeline | empty | 3.194 [3.112 .. 3.195] | 95.8 | 0.313 | 1.25 | 4.00 | 4,280 | 0/24/30 |
 | TBB flow::graph | empty | 1.141 [1.122 .. 1.196] | 34.2 | 0.877 | 2.63 | 3.00 | 8,989 | 1/58/65 |
-| NexusFlow 2.0.0 | empty | 5.006 [4.563 .. 5.026] | 150.2 | 0.200 | 1.20 | 6.00 | 4,095 | 6.03/50.25/66.5 |
+| NexusFlow 2.0.0-preview.1 | empty | 5.006 [4.563 .. 5.026] | 150.2 | 0.200 | 1.20 | 6.00 | 4,095 | 6.03/50.25/66.5 |
 | NexusFlow 2026-11-26 | empty | 3.883 [3.854 .. 3.885] | 116.5 | 0.258 | 1.51 | 5.84 | 5,144 | 3.02/46.25/107.5 |
 | raw | compute | 0.452 [0.447 .. 0.453] | 27.1 | 2.215 | 13.29 | 6.00 | 45,421 | 351/544/879 |
 | Taskflow | compute | 0.347 [0.347 .. 0.347] | 20.8 | 2.880 | 11.41 | 3.96 | 39,001 | 10/12/22 |
 | TBB parallel_pipeline | compute | 0.334 [0.334 .. 0.335] | 20.0 | 2.993 | 11.98 | 4.00 | 40,927 | 199/226/265 |
 | TBB flow::graph | compute | 0.219 [0.219 .. 0.220] | 13.1 | 4.574 | 13.73 | 3.00 | 46,909 | 286/330/387 |
-| NexusFlow 2.0.0 | compute | 0.417 [0.415 .. 0.417] | 25.0 | 2.399 | 14.40 | 6.00 | 49,198 | 434/628/956 |
+| NexusFlow 2.0.0-preview.1 | compute | 0.417 [0.415 .. 0.417] | 25.0 | 2.399 | 14.40 | 6.00 | 49,198 | 434/628/956 |
 | NexusFlow 2026-11-26 | compute | 0.431 [0.430 .. 0.431] | 25.9 | 2.320 | 13.80 | 5.95 | 47,160 | 510/620/796 |
 
 **WSL2, 16 pinned CPUs**
@@ -188,13 +192,13 @@ remain the 2026-12-04 same-session data.
 | Taskflow | empty | 4.613 [4.491 .. 4.670] | 138.4 | 0.217 | 0.86 | 3.99 | 2,954 | 0/1/1 |
 | TBB parallel_pipeline | empty | 3.096 [3.078 .. 3.192] | 92.9 | 0.323 | 1.29 | 4.00 | 4,416 | 0/24/30 |
 | TBB flow::graph | empty | 1.190 [1.163 .. 1.190] | 35.7 | 0.841 | 2.52 | 3.00 | 8,620 | 1/55/62 |
-| NexusFlow 2.0.0 | empty | 4.909 [4.879 .. 5.029] | 147.3 | 0.204 | 1.22 | 6.00 | 4,176 | 1.01/44.25/66.5 |
+| NexusFlow 2.0.0-preview.1 | empty | 4.909 [4.879 .. 5.029] | 147.3 | 0.204 | 1.22 | 6.00 | 4,176 | 1.01/44.25/66.5 |
 | NexusFlow 2026-11-26 | empty | 3.872 [3.795 .. 3.883] | 116.2 | 0.258 | 1.51 | 5.84 | 5,144 | 3.02/47.25/109.5 |
 | raw | compute | 0.449 [0.447 .. 0.451] | 26.9 | 2.228 | 13.37 | 6.00 | 45,700 | 346/542/908 |
 | Taskflow | compute | 0.347 [0.346 .. 0.348] | 20.8 | 2.884 | 11.43 | 3.96 | 39,062 | 10/12/21 |
 | TBB parallel_pipeline | compute | 0.336 [0.335 .. 0.336] | 20.1 | 2.978 | 11.91 | 4.00 | 40,718 | 198/225/261 |
 | TBB flow::graph | compute | 0.219 [0.218 .. 0.220] | 13.1 | 4.571 | 13.72 | 3.00 | 46,881 | 286/330/390 |
-| NexusFlow 2.0.0 | compute | 0.392 [0.391 .. 0.393] | 23.5 | 2.550 | 15.30 | 6.00 | 52,296 | 478/604/948 |
+| NexusFlow 2.0.0-preview.1 | compute | 0.392 [0.391 .. 0.393] | 23.5 | 2.550 | 15.30 | 6.00 | 52,296 | 478/604/948 |
 | NexusFlow 2026-11-26 | compute | 0.429 [0.425 .. 0.429] | 25.7 | 2.333 | 13.86 | 5.94 | 47,381 | 510/628/796 |
 
 **Windows, 16 pinned CPUs**
@@ -205,21 +209,21 @@ remain the 2026-12-04 same-session data.
 | Taskflow | empty | 3.582 [3.551 .. 3.636] | 107.5 | 0.279 | 1.11 | 3.97 | 3,791 | 0/1/1 |
 | TBB parallel_pipeline | empty | 2.306 [2.299 .. 2.306] | 69.2 | 0.434 | 1.72 | 3.98 | 5,894 | 0/32/35 |
 | TBB flow::graph | empty | 1.183 [1.171 .. 1.184] | 35.5 | 0.846 | 2.52 | 2.98 | 8,608 | 1/52/58 |
-| NexusFlow 2.0.0 | empty | 4.278 [4.268 .. 4.442] | 128.3 | 0.234 | 1.39 | 5.97 | 4,758 | 42.25/74.5/87.5 |
+| NexusFlow 2.0.0-preview.1 | empty | 4.278 [4.268 .. 4.442] | 128.3 | 0.234 | 1.39 | 5.97 | 4,758 | 42.25/74.5/87.5 |
 | NexusFlow 2026-11-26 | empty | 3.567 [3.426 .. 3.584] | 107.0 | 0.280 | 1.66 | 5.93 | 5,664 | 4.03/78.5/86.5 |
 | raw | compute | 0.828 [0.826 .. 0.829] | 49.7 | 1.208 | 7.14 | 5.91 | 24,407 | 199/300/326 |
 | Taskflow | compute | 0.586 [0.580 .. 0.587] | 35.1 | 1.708 | 6.75 | 3.96 | 23,053 | 6/9/10 |
 | TBB parallel_pipeline | compute | 0.482 [0.481 .. 0.483] | 28.9 | 2.075 | 8.26 | 3.98 | 28,223 | 134/148/171 |
 | TBB flow::graph | compute | 0.356 [0.354 .. 0.361] | 21.4 | 2.807 | 8.37 | 2.98 | 28,590 | 173/220/300 |
-| NexusFlow 2.0.0 | compute | 0.640 [0.633 .. 0.640] | 38.4 | 1.562 | 9.32 | 5.96 | 31,838 | 350/532/764 |
+| NexusFlow 2.0.0-preview.1 | compute | 0.640 [0.633 .. 0.640] | 38.4 | 1.562 | 9.32 | 5.96 | 31,838 | 350/532/764 |
 | NexusFlow 2026-11-26 | compute | 0.614 [0.607 .. 0.616] | 36.8 | 1.630 | 9.68 | 5.95 | 33,081 | 374/516/668 |
 
 `delivered` for the NexusFlow rows is throughput × window (its benchmark reports a rate);
 for the comparison programs it is the median frame count.
 
-**2026-11-26 build vs 2.0.0 (`b5a87da`), same session**
+**2026-11-26 build vs 2.0.0-preview.1 (`b5a87da`), same session**
 
-| platform | case | 2026-11-26 (M frames/s) | 2.0.0 (M frames/s) | delta |
+| platform | case | 2026-11-26 (M frames/s) | 2.0.0-preview.1 (M frames/s) | delta |
 | --- | --- | ---: | ---: | ---: |
 | WSL2, 8 CPUs | empty | 3.883 | 5.006 | +28.9% |
 | WSL2, 8 CPUs | compute | 0.431 | 0.417 | -3.2% |
@@ -383,7 +387,7 @@ compared at `--batch 1`):
 | `raw-alloc` | `make_shared` a payload wrapper per message | subtracts the "allocation" item |
 | `raw-message` | the framework's `nexusflow::Message` directly | subtracts the "Message itself" item |
 
-#### 0.0 2.0 single-message baseline (2026-11-30, commit `8b0e115`, PR #47)
+#### 0.0 2.0 single-message baseline (2026-11-30, commit `8b0e115`, PR #47; historical branch commit, not in current `master` history)
 
 2.0 removed framework batching, and the `--batch` flag is now gone from the harness (the runs
 below used `--batch 1` while it still existed). The table re-runs the §1

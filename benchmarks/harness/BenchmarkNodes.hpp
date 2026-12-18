@@ -38,7 +38,7 @@ using Clock = std::chrono::steady_clock;
 /**
  * @brief The image payloads this harness simulates.
  *
- * The shape follows the AI-Football extension's `VideoFrame`: the bytes are owned
+ * The shape follows a real vision pipeline's `VideoFrame`: the bytes are owned
  * by one immutable frame object and every downstream message shares it, so a
  * message copy never touches pixels. Sizes are the real ones for the formats we
  * actually decode; YUV is NV12/I420-style 4:2:0 at 8 bits (half a byte per pixel

@@ -7,8 +7,8 @@ CPU 横评的正式结果（测试机配置、编译选项、用例细节、各�
 
 ### 目录内容
 
-`benchmarks/` 顶层放两个基准目标的源码与文档，两者共用的采集/拓扑/基线头文件在
-`harness/` 下：
+`benchmarks/` 顶层放两个基准目标的源码与文档；`pipeline_benchmark` 与 `comparison/` 共用的采集/拓扑/基线头文件在
+`harness/` 下（Google Benchmark 微基准 `nexusflow_benchmarks` 不依赖 `harness/`）：
 
 | 文件 | 目标 | 说明 |
 | --- | --- | --- |
@@ -46,9 +46,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 `csv,<label>,<platform>,<baseline>,<batch>,<observe>,<topology>,<modules>,<branches>,<capacity>,<payload>,<fresh>,<sync>,<duration>,<rep>,<delivered>,<throughput>,<cpu_s>,<cores>,<avg>,<p50>,<p95>,<p99>,<min>,<max>,<cpus>,<timings>,<workload>,<work_param>,<push_mode>,<attempts>,<refused>,<rss_start>,<rss_peak>,<rss_end>,<edge_depth_max>,<stop_ms>,<cycles_per_msg>,<pool>,<queue_full>,<slow_stage>,<slow_us>`，
 批量跑时 `grep '^csv,'` 收集成表。`min`/`max` 是单次样本的极值（`max` 通常是调度离群点，别当稳态读）。
 `modules` / `branches` 是**实际建出来的拓扑**，不是命令行回显：`diamond --branches 2` 记 `modules=4, branches=2`，`linear --modules 2` 记 `modules=2, branches=0`。
-后 15 列是本分支扩展：`cpus`（绑核数，0=不绑）、`timings`（逐跳计时 0/1）、`workload`/`work_param`（负载类型与参数）、`push_mode`（`block`/`try`）、`attempts`/`refused`（注入尝试/队列满拒绝次数）、`rss_start`/`rss_peak`/`rss_end`（MiB）、`edge_depth_max`（最深积压）、`stop_ms`（Stop 排水+join 耗时），以及最后 3 列 `queue_full`（`block`/`drop`/`drop-oldest`）、`slow_stage`/`slow_us`（单点瓶颈档，-1/0 表示未启用）。
-倒数第 2 列 `cycles_per_msg` 是补充指标：`cpu/msg × TSC`，TSC 频率由 `tsc` 行给出（三窗校准）；ARM 上恒为 0，不伪造。口径见下文「测量协议」§4。
-最后一列 `pool` 是池化线程数（0 = 每模块一线程，`--pool-size N` 开启）。
+`csv,` 后共 41 个数据列。`cpus` 之后的列是扩展字段：`cpus`（绑核数，0=不绑）、`timings`（逐跳计时 0/1）、`workload`/`work_param`（负载类型与参数）、`push_mode`（`block`/`try`）、`attempts`/`refused`（注入尝试/队列满拒绝次数）、`rss_start`/`rss_peak`/`rss_end`（MiB）、`edge_depth_max`（最深积压）、`stop_ms`（最近一次 Stop 的墙钟耗时，毫秒），随后是 `cycles_per_msg`（补充指标：`cpu/msg × TSC`，TSC 频率由 `tsc` 行给出（三窗校准）；ARM 上恒为 0，不伪造。口径见下文「测量协议」§4）与 `pool`（池化线程数，0 = 每模块一线程，`--pool-size N` 开启），最后 3 列是 `queue_full`（`block`/`drop`/`drop-oldest`）、`slow_stage`/`slow_us`（单点瓶颈档，-1/0 表示未启用）。
 
 `--baseline raw|raw-alloc|raw-message` 跑**裸线程 + 裸 SpscQueue** 的同构基线（[`harness/RawPipeline.hpp`](harness/RawPipeline.hpp)），用来把"框架成本"和"机器成本"分开：同拓扑、同容量、同阻塞语义，一个 stage 一个线程。三档口径，用于三层拆分：
 
@@ -70,11 +68,11 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 `--pool-size N` 走 v1.1 的线程池模型（`PipelineContext::WithThreadPoolSize`）：非融合模块固定绑定到 N 个共享线程，融合模块仍独占线程。池模式用精确配额背压（`OutputRoom()`），不丢帧，`cov` 应为 `ok`；代价是浅队列深链上吞吐下降，实测见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §14。
 
-`--queue-full block|drop|drop-oldest` 选择输出队列满时的行为：`block`（默认）阻塞等待，慢下游给上游施加背压；`drop` 丢掉这条消息并计数（`QueueFullPolicy::kDropCurrent`），只在允许丢帧的流水线上有意义。丢弃发生在模块的发送路径（`Dispatcher::Broadcast`），不是队列内部：队列里的旧消息一条都不会被赶走，**被拒收的是正要入队的新消息**。策略是**全有或全无**：一条消息要么进所有输出队列、要么一条都不进，否则 join 组会永远凑不齐。实测见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §15：它买到的是活性，不是吞吐。
+`--queue-full block|drop|drop-oldest` 选择输出队列满时的行为：`block`（默认）阻塞等待，慢下游给上游施加背压；`drop` 丢掉这条消息并计数（`QueueFullPolicy::kDropCurrent`），只在允许丢帧的流水线上有意义。丢弃发生在模块的发送路径（`Dispatcher::Broadcast`），不是队列内部：队列里的旧消息一条都不会被赶走，**被拒收的是正要入队的新消息**。`kDropCurrent` **逐边独立拒收**：满的那条边只拒收自己这一份并计入该边 `EdgeSnapshot::droppedTotal`，其余边照常收到消息；扇出到 Join 时允许出现不完整输入组，由现有 Join timeout 清理。实测见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §15：它买到的是活性，不是吞吐。
 
-`drop-oldest`（`QueueFullPolicy::kDropOldest`）同样不阻塞，但保最新帧：边队列满时**驱逐队首**（最旧、消费端还没取走的那条），新消息立刻占据它的位置。被驱逐的消息计入该边的 `EdgeSnapshot::discardedTotal`（不是模块的 `droppedTotal`——生产者已经把它算进 processed/pushed），因此 `pushed == popped + size + discarded` 不变。语义上它是"实时处理"：消费者再慢，拿到的也是最新的那一帧，而不是越拖越旧的一摞积压。仅当边有界（`capacity > 0`）时才有意义；无界边永不触发。
+`drop-oldest`（`QueueFullPolicy::kDropOldest`）同样不阻塞，但保最新帧：边队列满时**驱逐队首**（最旧、消费端还没取走的那条），新消息立刻占据它的位置。被驱逐的消息计入该边的 `EdgeSnapshot::droppedTotal`（不是模块的 `droppedTotal`，也不是 `discardedTotal`），总账是双边不等式 `popped + size <= pushed <= popped + size + dropped + discarded`。语义上它是"实时处理"：消费者再慢，拿到的也是最新的那一帧，而不是越拖越旧的一摞积压。仅当边有界（`capacity > 0`）时才有意义；无界边永不触发。
 
-`--slow-stage N --slow-us X` 只给第 N 个中间模块额外加 X 微秒延迟（覆盖/叠加 `--workload`），用来构造**单点瓶颈**：上游每条边必然被压满，于是队列满策略真正生效。过载用例的形状：`--modules 6 --capacity 64`，`--slow-stage 1 --slow-us 2000`，源不限速。此时吞吐对所有策略都≈瓶颈速率（500 msg/s），比较项是 **p50/p99 延迟**与 **discarded 占比**，不是吞吐。
+`--slow-stage N --slow-us X` 只给第 N 个中间模块额外加 X 微秒延迟（覆盖/叠加 `--workload`），用来构造**单点瓶颈**：上游每条边必然被压满，于是队列满策略真正生效。过载用例的形状：`--modules 6 --capacity 64`，`--slow-stage 1 --slow-us 2000`，源不限速。此时吞吐对所有策略都≈瓶颈速率（500 msg/s），比较项是 **p50/p99 延迟**与 **`droppedTotal` 占比**，不是吞吐。
 
 `--workload none|delay|compute|memory` 给每个中间 stage 加负载：`--delay-us`（等待；Windows 上用高精度 waitable timer，因为系统的 `Sleep` 在进程跑几秒后会被合并到 15.6 ms tick，`sleep_for` 不再可信；这个维度用 ≥2 ms 档）、`--compute-iters`（sin/cos 串行链）、`--memory-bytes`（每消息两次半区 memcpy）。`work_param` 记录实际参数。
 
@@ -89,8 +87,8 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
   中位数 + 三次重复的范围 + 波动百分比；`unstable=1` 表示吞吐波动超过 `--max-spread`（默认 10%），这一档别直接读，先重跑。
 - 每次运行一行 **`cov,`**（覆盖率断言）：
   `cov,<label>,<baseline>,<modules>,<branches>,<capacity>,<rep>,<pushed>,<popped>,<discarded>,<residual>,<sink_popped>,<delivered>,<processed>,<dropped>,<failed>,<join_expired>,<dropped_mid_run>,<join_expired_mid_run>,<stop_ms>,<ok>`。
-  判据：**跑动中** `dropped`/`failed`/`join_expired` 必须为 0；`popped + residual <= pushed <= popped + residual + discarded`（双边不等式：`discarded` 里还包含"队列已关闭、推送被拒"的条数，那些从未进过 `pushed`，所以不能写成等式）；sink 收到的条数与 `delivered` 对得上（融合路径按 `branches` 折算）。
-  不满足就打印 `COVERAGE MISMATCH` 并让退出码为 1。停机尾部为关队列而丢掉的那几条只报不判错（`dropped`/`failure` 列照实给）。
+  判据：**跑动中** `dropped`（模块内部丢弃 + 输出边 `kDropCurrent`/`kDropOldest` 丢失）/`failed`/`join_expired` 必须为 0；`popped + residual <= pushed <= popped + residual + discarded + edgeDropped`（双边不等式：`discarded` 里还包含"队列已关闭、推送被拒"的条数，那些从未进过 `pushed`；`kDropOldest` 淘汰计入边 `droppedTotal`，也包含在 `dropped` 列里，所以不能写成等式）；sink 收到的条数与 `delivered` 对得上（融合路径按 `branches` 折算）。
+  不满足就打印 `COVERAGE MISMATCH` 并让退出码为 1。停机尾部为关队列而丢掉的那几条只报不判错（`dropped`/`failed` 列照实给）。
 
 `--payload` 档位：`none` / `1080p-rgb`（5.937 MiB）/ `1080p-yuv420`（2.969 MiB）/ `2k-rgb`（QHD 2560×1440，10.547 MiB）/ `2k-yuv420`（5.273 MiB）。
 `--capacity` 在载荷模式下默认 4，因为 `capacity × payload` 就是每条边占的内存（1080p RGB × 64 ≈ 380 MiB/边）。
@@ -159,7 +157,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 1. **裸线程 + 裸 SPSC 队列**（`std::thread` + `SpscQueue`，同容量、同拓扑，先只做 linear）：跑同一套阶梯。
    一直不贵 ⇒ 框架没问题；也变贵 ⇒ 是机器/队列模式，不是框架。
    三个口味：`raw`（普通结构体、零分配，下界）、`raw-alloc`（每消息 `make_shared` 一个 payload 包装）、`raw-message`（直接用框架的 `Message`，队列与消息层同构）。三层拆分：`raw→raw-alloc` = 分配，`raw-alloc→raw-message` = Message 自身，`raw-message→框架` = Module/Worker/Dispatcher 调度。三者都不分批，与 2.0 的框架侧同口径。
-2. **无观测重跑**：同一配置加 `--observe none`，差值就是观测开销。本机实测这个差值落在批次噪声以下（测不出来），所以另有微基准 `--micro-observer N`，直接给「两次时钟读 + 一次直方图采样」的 ns/消息（本机约 40 ns）。
+2. **无观测重跑**：同一配置加 `--observe none`，差值就是观测开销。本机实测这个差值落在批次噪声以下（测不出来），所以另有 `pipeline_benchmark --micro-observer N`，直接给「两次时钟读 + 一次直方图采样」的 ns/消息（早期另一台机器约 40 ns；基准机未跑该模式）。
 
 ### 4. 四个数字，别混用
 
@@ -212,9 +210,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 ### 7. 现状：还没做到的地方（改完一条删一条）
 
-已完成（2026-11-18）：`--modules` 最小 2、`--branches` 最小 1；参数非法一律报错退出（不再静默 clamp 或静默回退）；CSV 的 `modules`/`branches` 改为记实际建出来的拓扑；`--topology linear --sync-inputs` 改为报错；每档输出 `median [min .. max]` 与波动百分比（`stat,` 行，超过 `--max-spread` 标 `UNSTABLE`）；读 `Pipeline::GetSnapshot()` 做覆盖率断言（`cov,` 行，跑动中有丢弃就让退出码非 0）；裸线程 + 裸 SpscQueue 基线已实现（`--baseline raw|raw-alloc|raw-message`，linear 已跑出三层拆分）；观测开销已量（微基准约 40 ns/消息，流水线 A/B 落在噪声内）。
-
-- 还没有观测开销那一行（关掉计时/直方图重跑取差值）
+已完成（2026-11-18）：`--modules` 最小 2、`--branches` 最小 1；参数非法一律报错退出（不再静默 clamp 或静默回退）；CSV 的 `modules`/`branches` 改为记实际建出来的拓扑；`--topology linear --sync-inputs` 改为报错；每档输出 `median [min .. max]` 与波动百分比（`stat,` 行，超过 `--max-spread` 标 `UNSTABLE`）；读 `Pipeline::GetSnapshot()` 做覆盖率断言（`cov,` 行，跑动中有丢弃就让退出码非 0）；裸线程 + 裸 SpscQueue 基线已实现（`--baseline raw|raw-alloc|raw-message`，linear 已跑出三层拆分）；观测开销已量（早期另一台机器微基准约 40 ns/消息，流水线 A/B 落在噪声内；基准机尚未补跑 `--micro-observer`）。
 
 ### 结果
 
@@ -305,7 +301,9 @@ diamond 2 分支 5.56 M）。
 
 #### 2.4 边队列槽位 SoA 与 Push 准入原子化（2026-12-18）
 
-两条改动：一条改边队列的内存布局，一条改外部注入的准入路径。基线是 `6d41aea`。
+两条改动：一条改边队列的内存布局，一条改外部注入的准入路径。基线是 `6d41aea`；改后分别是槽位拆分
+`3ada4b5` 与 Push 准入 `28e6d24`（均在 `master` 历史中）。原始 `csv,/stat,/cov` 行未随仓库存档，
+复测请按本节参数在目标机器重新采集。
 
 测量口径：**两台机器各 5 轮、基线与改后交替跑**，每轮 `--duration 5 --repeat 3` 取中位，再对 5 轮取均值。
 两台机器只比趋势，不比绝对值。
