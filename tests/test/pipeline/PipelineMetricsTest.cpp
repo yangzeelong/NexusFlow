@@ -265,8 +265,8 @@ TEST(PipelineMetricsTest, StopLeavesEveryEmittedMessageAccountedFor) {
               metrics.edges[0].poppedTotal + static_cast<std::uint64_t>(metrics.edges[0].size) +
                   metrics.edges[0].droppedTotal + edgeDiscarded);
 
-    // Drops are charged to the module that tried to send; the idle sink never
-    // tried to send anything, so it must stay at zero.
+    // Output-edge drops are charged to the edge, not to a module; the idle sink
+    // never drops anything internally and must stay at zero.
     ASSERT_EQ(metrics.modules.size(), std::size_t(2));
     for (const ModuleSnapshot& module : metrics.modules) {
         if (module.name.find("idle-sink") != std::string::npos) {
@@ -427,7 +427,7 @@ TEST(PipelineMetricsTest, SnapshotNamesEdgesAndRendersALine) {
 
 // maxSize is a water mark, so it survives the queue draining but starts over
 // after ResetWatermarks(), while the counters keep accumulating.
-TEST(PipelineMetricsTest, ResetMetricsClearsOnlyTheWaterMark) {
+TEST(PipelineMetricsTest, ResetWatermarksResetsOnlyTheWaterMark) {
     auto source = std::make_shared<MetricsSourceModule>("reset-source");
     auto sink = std::make_shared<MetricsSinkModule>("reset-sink");
 
@@ -445,17 +445,19 @@ TEST(PipelineMetricsTest, ResetMetricsClearsOnlyTheWaterMark) {
     const PipelineSnapshot before = pipeline->GetSnapshot();
     ASSERT_EQ(before.edges.size(), std::size_t(1));
     ASSERT_GE(before.edges[0].maxSize, std::size_t(1));
-    const std::uint64_t pushedBefore = before.edges[0].pushedTotal;
 
     pipeline->ResetWatermarks();
     const PipelineSnapshot after = pipeline->GetSnapshot();
     // The water mark restarts from whatever is still queued: after a stop that
-    // is usually nothing, but a sink that left a backlog makes it that backlog.
-    // What must hold is that the previous peak is gone.
-    EXPECT_LE(after.edges[0].maxSize, after.edges[0].size) << "reset must drop the previous peak";
+    // is nothing because Stop() cleared the queues, and a live reset would use
+    // the live queue depth as the new baseline. Every cumulative counter stays.
+    EXPECT_EQ(after.edges[0].maxSize, after.edges[0].size) << "reset must use the current backlog as baseline";
     EXPECT_LE(after.edges[0].maxSize, before.edges[0].maxSize) << after.edges[0].maxSize << " vs "
                                                               << before.edges[0].maxSize;
-    EXPECT_GE(after.edges[0].pushedTotal, pushedBefore) << "reset must not clear cumulative counters";
+    EXPECT_EQ(after.edges[0].pushedTotal, before.edges[0].pushedTotal);
+    EXPECT_EQ(after.edges[0].poppedTotal, before.edges[0].poppedTotal);
+    EXPECT_EQ(after.edges[0].droppedTotal, before.edges[0].droppedTotal);
+    EXPECT_EQ(after.edges[0].discardedTotal, before.edges[0].discardedTotal);
 
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -594,23 +596,39 @@ TEST(PipelineMetricsTest, GetSnapshotAndResetWatermarksAreSafeAcrossStopAndDeIni
 }
 
 TEST(PipelineMetricsTest, SnapshotAppendToMatchesToStringAndPreservesPrefix) {
-    auto source = std::make_shared<MetricsSourceModule>("append-source");
-    auto sink = std::make_shared<MetricsSinkModule>("append-sink");
-    auto pipeline = PipelineBuilder()
-                        .AddModule(source)
-                        .AddModule(sink)
-                        .Connect("append-source", "append-sink")
-                        .Build(4);
-    ASSERT_NE(pipeline, nullptr);
-    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    PipelineSnapshot snapshot;
+    snapshot.name = "append-demo";
+    EdgeSnapshot edge;
+    edge.from = "source";
+    edge.to = "sink";
+    edge.capacity = 0;
+    edge.size = 2;
+    edge.maxSize = 3;
+    edge.pushedTotal = 4;
+    edge.poppedTotal = 2;
+    edge.droppedTotal = 1;
+    edge.discardedTotal = 5;
+    ModuleSnapshot module;
+    module.name = "source";
+    module.processTotal = 4;
+    module.droppedTotal = 1;
+    module.joinExpiredTotal = 0;
+    module.failedTotal = 1;
+    snapshot.edges.push_back(edge);
+    snapshot.modules.push_back(module);
+    snapshot.stopPipelineMs = 12;
+    snapshot.code = ErrorCode::FAILURE;
+    snapshot.msg = "boom";
+    const std::string expected =
+        "pipeline 'append-demo' edges: [source->sink size=2/inf max=3 pushed=4 popped=2 dropped=1 "
+        "discarded=5] modules: [source process=4 dropped=1 joinExpired=0 failed=1] stop: "
+        "stopPipelineMs=12 execution=" +
+        std::to_string(static_cast<int>(ErrorCode::FAILURE)) + " msg=\"boom\"";
 
-    const PipelineSnapshot snapshot = pipeline->GetSnapshot();
-    const std::string rendered = snapshot.ToString();
+    EXPECT_EQ(snapshot.ToString(), expected);
     std::string buffer = "[prefix] ";
     snapshot.AppendTo(buffer);
-    EXPECT_EQ(buffer, "[prefix] " + rendered);
-
-    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+    EXPECT_EQ(buffer, "[prefix] " + expected);
 }
 
 } // namespace

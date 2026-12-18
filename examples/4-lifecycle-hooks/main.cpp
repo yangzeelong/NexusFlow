@@ -10,7 +10,8 @@
 //
 // --queue-full selects what a stage does when its output queue is full:
 //   block        wait for room (no message is lost; pass --queue-full block)
-//   drop         discard the message being sent -> OnDropped(reason=queue-full)
+//   drop         discard the message being sent -> OnDropped(reason=queue-full),
+//                counted in EdgeSnapshot::droppedTotal (the module keeps 0)
 //                (this is the example's default, so OnDropped is observable)
 //   drop-oldest  evict the oldest queued message -> OnDropped(reason=evicted),
 //                counted in EdgeSnapshot::droppedTotal (the module keeps 0)

@@ -3,7 +3,8 @@
 //
 // Run 1 uses the default (one thread per module); run 2 shares two threads
 // between the four stages with kContiguous mapping. The pool counters are read
-// while the pipeline runs, because Stop() destroys the pool.
+// while the pipeline runs; Stop() also retains the run's final counters until
+// the next Start() clears them.
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Nexusflow.hpp>
@@ -55,8 +56,8 @@ std::unique_ptr<Pipeline> BuildLinearPipeline() {
 
 void PrintPoolStats(const char* label, Pipeline& pipeline) {
     const ThreadPoolSnapshot stats = pipeline.GetThreadPoolStats();
-    LOG_INFO("[{}] pool rounds={} turns={} blocked={} idle={}", label, stats.rounds, stats.turns,
-             stats.blockedRounds, stats.idleRounds);
+    LOG_INFO("[{}] pool rounds={} turns={} blocked={} idle={}", label, stats.roundsTotal,
+             stats.turnsTotal, stats.blockedRoundsTotal, stats.idleRoundsTotal);
 }
 
 } // namespace

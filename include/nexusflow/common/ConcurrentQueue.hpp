@@ -74,7 +74,7 @@ public:
     }
 
     /**
-     * @brief Destroys whatever is still buffered, counting it as discarded.
+     * @brief Destroys whatever is still buffered, counting it as cleared.
      * @details Only safe while no thread is using the queue: Pipeline::Stop()
      * calls it once every worker has been joined. Shutdown keeps buffered
      * messages until this clear; the shut-down state is left alone, so this
@@ -331,7 +331,7 @@ public:
     /**
      * @brief Returns the current number of items in the queue.
      */
-    size_t getSize() const {
+    std::size_t getSize() const {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_queue.size();
     }
@@ -344,7 +344,7 @@ private:
         if (m_capacity == -1) {
             return false;
         }
-        return m_queue.size() >= static_cast<size_t>(m_capacity);
+        return m_queue.size() >= static_cast<std::size_t>(m_capacity);
     }
 
     /**

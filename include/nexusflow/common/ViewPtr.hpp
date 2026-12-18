@@ -2,6 +2,7 @@
 #define NEXUSFLOW_COMMON_VIEW_PTR_HPP
 
 #include <cassert>
+#include <cstddef>
 #include <functional>
 #include <type_traits>
 #include <utility>

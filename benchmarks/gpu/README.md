@@ -1,8 +1,8 @@
 # GPU pipeline benchmark (plan)
 
 Status: plan only. Nothing here has been measured yet; this directory is the
-home for the GPU benchmark, separate from the archived `aifootball` extension
-(remote branch `archive/aifootball`), which is a real application, not a benchmark.
+home for the GPU benchmark, separate from the archived GPU pipeline extension
+(not part of this repository), which is a real application, not a benchmark.
 
 Goal: compare the same GPU pipeline shapes on NexusFlow and DeepStream 7.1 —
 frames/s per GPU, CPU per frame, latency, and where each saturates.
@@ -49,8 +49,8 @@ bakes precision from the graph, so fp16 is applied to the ONNX first
     --minShapes=... --optShapes=... --maxShapes=...
 
 `--noTF32` keeps TF32 out, so the only reduced-precision kernels are the fp16
-ones — the pattern the archived `aifootball` extension already uses
-(`archive/aifootball`, `tools/model_conversion/build_tensorrt_engines.sh`).
+ones — the pattern the archived GPU extension already uses
+(`tools/model_conversion/build_tensorrt_engines.sh`).
 
 Tactic selection is not switchable at runtime and is not "off" by default: the
 builder always picks a kernel per layer. Level 3 is the TensorRT default (also
@@ -73,7 +73,7 @@ Engines are machine-specific: builder tactics depend on the GPU, so they are
 rebuilt on the measurement host (`--timingCacheFile` is optional and only saves
 rebuild time, at the cost of pinning tactics). fp16 also needs a sanity check
 before any run: compare per-frame detection count and classes against an fp32
-ONNX run on ~100 frames — aifootball's RF-DETR fp16 build dropped a person at
+ONNX run on ~100 frames — the archived GPU extension's RF-DETR fp16 build dropped a person at
 0.86 confidence on 22 of 300 frames, and no threshold recovered it.
 
 ## Executor mapping

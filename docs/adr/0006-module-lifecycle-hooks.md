@@ -1,9 +1,9 @@
 # 0006. 模块生命周期钩子：OnStop / OnError / OnDropped
 
-- 状态：已接受
+- 状态：部分被取代（OnStop / HasStopWork / ModuleStopKind 及停止 token 已被 ADR-0012 删除；OnError / OnDropped 保留）
 - 日期：2026-11-30
 - 目标版本：2.0.0
-- 实现状态：已实现（独立线程路径；池化 + `HasStopWork()==true` 在 Start 拒绝）。 后续 Pipeline 单一 Stop 生命周期重构已删除 OnStop / HasStopWork / ModuleStopKind（OnError / OnDropped 保留）。
+- 实现状态：OnError / OnDropped 已实现并保留；OnStop 系列已删除（见 [ADR 0012](0012-single-synchronous-stop-contract.md)）。下方关于 OnStop 的决定保留为历史记录。
 
 ## 背景
 

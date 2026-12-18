@@ -446,7 +446,8 @@ Options ParseOptions(int argc, char* argv[]) {
  * snapshot is the one that has to be clean, the after-stop one closes the books.
  */
 struct Coverage {
-    /// Mid-run (taken while the pipeline still runs, before Stop()).
+    /// Mid-run (taken while the pipeline still runs, before Stop()): internal
+    /// module drops plus edge kDropCurrent/kDropOldest losses while running.
     std::uint64_t midDropped = 0;
     std::uint64_t midFailed = 0;
     std::uint64_t midJoinExpired = 0;
@@ -457,7 +458,7 @@ struct Coverage {
     std::uint64_t residual = 0;   ///< still queued after Stop(); must be 0
     std::uint64_t sinkPopped = 0; ///< pops from the edges that feed the sink
     std::uint64_t processed = 0;
-    std::uint64_t dropped = 0;  ///< a module could not hand a message downstream
+    std::uint64_t dropped = 0;  ///< runtime drops: module internal + edge droppedTotal
     std::uint64_t failed = 0;
     std::uint64_t joinExpired = 0;
     std::uint64_t stopMs = 0;
@@ -546,32 +547,44 @@ Stat Summarize(std::vector<double> values) {
  * handed one joined message per branch group.
  */
 Coverage CoverageOf(const nexusflow::PipelineSnapshot& midRun, const nexusflow::Pipeline& pipeline,
-                    const TopologyShape& shape, bool syncInputs, bool dropsAllowed, std::uint64_t delivered) {
+                    const TopologyShape& shape, bool syncInputs, bool dropsAllowed,
+                    bool evictionsCountedInPushed, std::uint64_t delivered) {
     const nexusflow::PipelineSnapshot final = pipeline.GetSnapshot();
     Coverage coverage;
 
+    for (const auto& edge : midRun.edges) {
+        coverage.midDropped += edge.droppedTotal;
+    }
     for (const auto& module : midRun.modules) {
         coverage.midDropped += module.droppedTotal;
         coverage.midFailed += module.failedTotal;
         coverage.midJoinExpired += module.joinExpiredTotal;
     }
+    std::uint64_t edgeDroppedFinal = 0;
     for (const auto& edge : final.edges) {
         coverage.pushed += edge.pushedTotal;
         coverage.popped += edge.poppedTotal;
         coverage.discarded += edge.discardedTotal;
         coverage.residual += edge.size;
+        edgeDroppedFinal += edge.droppedTotal;
         if (edge.to == "sink") {
             coverage.sinkPopped += edge.poppedTotal;
         }
     }
+    std::uint64_t moduleDroppedFinal = 0;
     for (const auto& module : final.modules) {
         // processTotal counts Process() calls, so it cannot stand in for a message
         // count any more: a source adds one call per idle turn. Message coverage
         // comes from the edges below instead.
-        coverage.dropped += module.droppedTotal;
+        moduleDroppedFinal += module.droppedTotal;
         coverage.failed += module.failedTotal;
         coverage.joinExpired += module.joinExpiredTotal;
     }
+    coverage.dropped = moduleDroppedFinal + edgeDroppedFinal;
+    // Only kDropOldest evictions enter pushedTotal and then leave it through
+    // edge droppedTotal. kDropCurrent refusals never entered pushedTotal, so
+    // including them in the ledger's upper bound would hide lost messages.
+    const std::uint64_t evictedFinal = evictionsCountedInPushed ? edgeDroppedFinal : 0;
     // Messages that crossed an edge. The raw baselines report the same thing, so
     // this column stays comparable across implementations.
     coverage.processed = coverage.popped;
@@ -588,7 +601,7 @@ Coverage CoverageOf(const nexusflow::PipelineSnapshot& midRun, const nexusflow::
         // charged to the sink's droppedTotal (AGENTS.md section 5), so the sink
         // is allowed to have popped more than it delivered, up to that count.
         const std::uint64_t extra = coverage.sinkPopped > delivered ? coverage.sinkPopped - delivered : 0;
-        sinkMatches = coverage.sinkPopped >= delivered && extra <= coverage.dropped;
+        sinkMatches = coverage.sinkPopped >= delivered && extra <= moduleDroppedFinal;
     } else {
         // Join: a frame normally costs `branches` pops, an incomplete group at
         // shutdown costs fewer, and the messages a half-finished group left in
@@ -596,14 +609,18 @@ Coverage CoverageOf(const nexusflow::PipelineSnapshot& midRun, const nexusflow::
         // up as drops at stop, so the excess is only trusted up to that count.
         const std::uint64_t expected = delivered * messagesPerFrame;
         const std::uint64_t extra = coverage.sinkPopped > expected ? coverage.sinkPopped - expected : 0;
-        sinkMatches = coverage.sinkPopped >= delivered && extra <= coverage.dropped;
+        sinkMatches = coverage.sinkPopped >= delivered && extra <= moduleDroppedFinal;
     }
     // A lossy policy makes drops a normal outcome rather than a leak: they are
     // still counted and reported on the `cov,` line, they just no longer fail the
     // run. Everything else must hold even then.
     const bool nothingLost = dropsAllowed || coverage.midDropped == 0;
     const std::uint64_t accounted = coverage.popped + coverage.residual;
-    const bool ledgerOk = coverage.pushed >= accounted && coverage.pushed <= accounted + coverage.discarded;
+    // A kDropOldest eviction is counted in pushed and in edge droppedTotal, not
+    // in popped/residual/discarded, so the upper bound must include only those
+    // edge drops that actually entered pushedTotal.
+    const bool ledgerOk = coverage.pushed >= accounted &&
+                          coverage.pushed <= accounted + coverage.discarded + evictedFinal;
     coverage.ok = nothingLost && coverage.midFailed == 0 && coverage.midJoinExpired == 0 && ledgerOk &&
                   sinkMatches;
     return coverage;
@@ -832,7 +849,9 @@ Sample RunOnce(const Options& options, const TopologyShape& shape, const Payload
     // saturated run has to be in (nothing dropped, nothing cancelled). It costs
     // one pass over the counters per run, not per message.
     const nexusflow::PipelineSnapshot midRun = built.pipeline->GetSnapshot();
-    // Stop() drops the pool, so snapshot its counters while it still exists.
+    // Stop() releases the pool but retains the run's final counters, so this is
+    // safe to read before or after Stop(); snapshot before Stop for consistency
+    // with the mid-run edge/module snapshot above.
     const nexusflow::ThreadPoolSnapshot poolStats = built.pipeline->GetThreadPoolStats();
 
     // Capture the counters after Stop(): the sink's histogram is written by its
@@ -873,13 +892,14 @@ Sample RunOnce(const Options& options, const TopologyShape& shape, const Payload
     }
     sample.attempts = injectionAttempts;
     sample.refused = injectionRefused;
-    sample.poolRounds = poolStats.rounds;
-    sample.poolTurns = poolStats.turns;
-    sample.poolBlocked = poolStats.blockedRounds;
-    sample.poolIdle = poolStats.idleRounds;
+    sample.poolRounds = poolStats.roundsTotal;
+    sample.poolTurns = poolStats.turnsTotal;
+    sample.poolBlocked = poolStats.blockedRoundsTotal;
+    sample.poolIdle = poolStats.idleRoundsTotal;
     // Both lossy policies make drops an expected outcome rather than a leak.
     sample.coverage = CoverageOf(midRun, *built.pipeline, shape, options.syncInputs,
-                                 options.queueFullPolicy != "block", delivered);
+                                 options.queueFullPolicy != "block",
+                                 options.queueFullPolicy == "drop-oldest", delivered);
 
     built.pipeline->DeInit();
     return sample;

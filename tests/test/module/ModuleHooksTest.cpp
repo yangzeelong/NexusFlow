@@ -53,6 +53,7 @@ public:
     std::atomic<std::uint64_t> evictedCount{0};
 
     std::atomic<bool> sendFromErrorRejected{false};
+    std::atomic<bool> sendFromDroppedRejected{false};
     std::string lastErrorMessage;
     std::string lastDropTo;
     DropReason lastDropReason = DropReason::kQueueFull;
@@ -99,6 +100,7 @@ protected:
                 Broadcast(MakeMessage(778));
             } catch (const std::logic_error&) {
                 // Expected: a drop notice is a notification, not a sending context.
+                sendFromDroppedRejected.store(true);
             }
         }
         if (throwFromDropped) {
@@ -118,10 +120,12 @@ class NamedDropSource : public Module {
 public:
     NamedDropSource() : Module("named-source") {}
     std::atomic<int> notices{0};
+    std::atomic<int> processCalls{0};
     DropInfo lastDrop;
 
 protected:
     void Process(Message&) override {
+        processCalls.fetch_add(1);
         if (!m_sent) {
             m_sent = true;
             SendTo("named-source -> sink", MakeMessage(2));
@@ -442,22 +446,71 @@ TEST(ModuleHooksTest, SendingFromOnDroppedIsRejected) {
     // The rejected send must not recurse into another drop notice or crash; a
     // policy drop is not a Module execution failure.
     EXPECT_GE(source->droppedCalls.load(), 1);
+    EXPECT_TRUE(source->sendFromDroppedRejected.load())
+        << "sending from OnDropped must throw std::logic_error and deliver nothing";
     EXPECT_EQ(pipeline->GetSnapshot().code, ErrorCode::SUCCESS);
     EXPECT_TRUE(pipeline->GetSnapshot().msg.empty());
 }
 
+// Inside Process(), SendTo() can synchronously reject a port name that does not
+// exist without consuming the single output slot.
+class UnknownPortProbeModule : public Module {
+public:
+    explicit UnknownPortProbeModule(const std::string& name) : Module(name) {}
+
+    std::atomic<int> calls{0};
+    std::atomic<int> lastResult{static_cast<int>(SendResult::kOk)};
+
+protected:
+    void Process(Message&) override {
+        lastResult.store(static_cast<int>(SendTo("missing-port", MakeMessage(1))));
+        calls.fetch_add(1);
+    }
+};
+
+TEST(ModuleHooksTest, SendToUnknownPortInsideProcessReturnsUnknownPort) {
+    auto source = std::make_shared<HookSource>("unknown-port-source");
+    source->emitInProcess = 1;
+    auto probe = std::make_shared<UnknownPortProbeModule>("unknown-port-probe");
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(probe)
+                        .Connect("unknown-port-source", "unknown-port-probe")
+                        .Build(4);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    ASSERT_TRUE(WaitFor([&] { return probe->calls.load() >= 1; }, std::chrono::milliseconds(2000)));
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    EXPECT_EQ(probe->lastResult.load(), static_cast<int>(SendResult::kUnknownPort));
+    EXPECT_EQ(pipeline->GetSnapshot().code, ErrorCode::SUCCESS);
+}
+
 TEST(ModuleHooksTest, NamedDropRetainsTargetForProcessCallback) {
-    for (const auto reason : {DropReason::kQueueFull, DropReason::kEvicted}) {
+    for (const auto reason : {DropReason::kQueueFull, DropReason::kEvicted, DropReason::kQueueClosed}) {
         SCOPED_TRACE(static_cast<int>(reason));
         auto source = std::make_shared<NamedDropSource>();
         auto context = std::make_shared<PipelineContext>("named-drop");
-        context->WithQueueFullPolicy(reason == DropReason::kEvicted ? QueueFullPolicy::kDropOldest
-                                                                   : QueueFullPolicy::kDropCurrent);
+        const QueueFullPolicy policy = reason == DropReason::kEvicted ? QueueFullPolicy::kDropOldest
+                                      : reason == DropReason::kQueueFull ? QueueFullPolicy::kDropCurrent
+                                                                          : QueueFullPolicy::kBlock;
+        context->WithQueueFullPolicy(policy);
         Config config;
         MessageQueue queue(1);
         queue.SetOverwriteOldest(reason == DropReason::kEvicted);
         ASSERT_TRUE(queue.push(MakeMessage(1)));
+        MessageQueue inputQueue(1);
+        if (reason == DropReason::kQueueClosed) {
+            queue.shutdown();
+            // A source whose outputs are all shut down exits its loop before
+            // calling Process(); give this runtime an open input so Process()
+            // still runs and attempts the closed named output.
+            ASSERT_TRUE(inputQueue.push(MakeMessage(9)));
+        }
         ModuleRuntime actor(source, config, context);
+        if (reason == DropReason::kQueueClosed) {
+            actor.AddInputQueue("input", makeViewPtr(&inputQueue));
+        }
         actor.AddOutputQueue("named-source -> sink", makeViewPtr(&queue));
         ASSERT_EQ(actor.Init(), ErrorCode::SUCCESS);
         ASSERT_EQ(actor.Start(), ErrorCode::SUCCESS);
@@ -466,6 +519,7 @@ TEST(ModuleHooksTest, NamedDropRetainsTargetForProcessCallback) {
         EXPECT_TRUE(WaitFor([&] { return source->notices.load() == 1; }, std::chrono::milliseconds(2000)));
         EXPECT_EQ(actor.Stop(), ErrorCode::SUCCESS);
         EXPECT_EQ(source->notices.load(), 1);
+        EXPECT_GT(source->processCalls.load(), 0);
         EXPECT_EQ(source->lastDrop.from, "named-source");
         EXPECT_EQ(source->lastDrop.to, "named-source -> sink");
         EXPECT_EQ(source->lastDrop.reason, reason);

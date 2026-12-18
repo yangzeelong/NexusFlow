@@ -56,6 +56,19 @@ ModuleRuntime::~ModuleRuntime() {
                  GetModuleName());
         Stop();
     }
+    if (m_module && m_module->m_runtime == this) {
+        // A user may keep a shared_ptr to the module after the pipeline is
+        // de-initialized. Detach every back-pointer owned by this runtime so a
+        // later Broadcast()/SendTo()/ReportBlockedWaitEnded() degrades safely
+        // instead of touching a destroyed runtime or freed edge queues.
+        // The guard matters when an old runtime is released late (for example a
+        // SnapshotView still holds it) after the same Module has already been
+        // attached to a new runtime: the old destructor must not clear the new
+        // pipeline's bindings.
+        m_module->m_runtime = nullptr;
+        m_module->SetDispatcher(nullptr);
+        m_module->AttachContext(nullptr);
+    }
 }
 
 void ModuleRuntime::AddInputQueue(const std::string& name, ViewPtr<MessageQueue> queue) {
@@ -120,8 +133,13 @@ ErrorCode ModuleRuntime::Start() {
     // it fills instead (see IdleAfterEmptyOutput).
     SetOutputQueues(GetOutputQueues());
     // A passive source is fed by Pipeline::Push() from the caller's thread, not
-    // by this runtime, so its output edges must keep blocking.
-    SetExternalProducer(m_module->IsPassiveSource());
+    // by this runtime, so its output edges must keep blocking. Pipeline::Start()
+    // freezes this before any worker starts; a standalone runtime evaluates it
+    // here once if no freeze happened.
+    if (!m_passiveSourceFrozen) {
+        FreezePassiveSource();
+    }
+    SetExternalProducer(FrozenPassiveSource());
 
     m_stopFlag.store(false);
     // Queued outputs are handed to the dispatcher only when Process() returns,
@@ -132,9 +150,13 @@ ErrorCode ModuleRuntime::Start() {
     PrepareForStart();
 
     // The drop policy lives on the pipeline context so one switch covers every
-    // module; the dispatcher is the place where a blocked push would happen.
+    // module; Pipeline::Start() freezes it once for the whole pipeline, and a
+    // standalone runtime evaluates it here once if no freeze happened.
+    if (!m_queueFullPolicyFrozen) {
+        FreezeQueueFullPolicy(m_context ? m_context->GetQueueFullPolicy() : QueueFullPolicy::kBlock);
+    }
     if (m_dispatcher) {
-        m_dispatcher->SetQueueFullPolicy(m_context ? m_context->GetQueueFullPolicy() : QueueFullPolicy::kBlock);
+        m_dispatcher->SetQueueFullPolicy(m_queueFullPolicy);
     }
     // Sharing a thread only works for a runtime that returns after one unit of
     // work. A join runtime waits for a whole group, so it keeps its own thread.
@@ -150,6 +172,8 @@ ErrorCode ModuleRuntime::Start() {
 
 ErrorCode ModuleRuntime::Stop() {
     if (!m_workThread.joinable() && !m_poolStarted) {
+        UnfreezePassiveSource();
+        UnfreezeQueueFullPolicy();
         LOG_TRACE("ModuleRuntime '{}' is already stopped.", GetModuleName());
         return ErrorCode::SUCCESS;
     }
@@ -176,6 +200,10 @@ ErrorCode ModuleRuntime::Stop() {
             LOG_ERROR("ModuleRuntime '{}' failed to join its worker thread: {}", GetModuleName(), e.what());
             result = ErrorCode::FAILED_TO_STOP_WORKER;
         }
+    }
+    if (result == ErrorCode::SUCCESS) {
+        UnfreezePassiveSource();
+        UnfreezeQueueFullPolicy();
     }
     const std::uint64_t exitLoopMs =
         static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - stopStart).count());

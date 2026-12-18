@@ -143,7 +143,7 @@ cmake --build build --config Release --parallel 16
 | `*Total` | **累计计数**："发生了几次"，只增不减；两次快照相减才有意义 | `pushedTotal`、`poppedTotal`、`discardedTotal`、`processTotal`、`droppedTotal`、`joinExpiredTotal`、`failedTotal` |
 | `*Ms` | 毫秒值；**不要**在毫秒值上用 `*Total`——"total 多少毫秒"在 `items` 旁边读起来像计数 | `sumMs`（样本耗时之和）、`avgMs`、`p95Ms`、`p99Ms`、`minMs`、`maxMs`、`windowSpanMs`、`exitLoopMs`、`stopPipelineMs` |
 | 无后缀名词 | 此刻的瞬时值（gauge） | `size`、`capacity` |
-| `max*` | 自上次 `ResetWatermarks()` 以来的极值（water mark） | `maxSize` |
+| `max*` | 自上次 `ResetWatermarks()` 以来的极值（water mark；重置基线为当时队列深度） | `maxSize` |
 
 - **`*Total` 只给计数用**。一个"值的累加和"（耗时、字节、像素）用 `*Ms`/`*Bytes` 之类带单位的
   名字，不要写成 `totalMs`：`items` 与它并列时，`totalMs` 会让读者以为"相对谁的 total"，而
@@ -176,7 +176,7 @@ cmake --build build --config Release --parallel 16
   用一次 compare-exchange 把 `m_counterWriters` 由 1 翻到 0，此后
   `CountersAreSingleWriter()` 返回 false。这是**检测**而非约定；正确性不依赖它，因为计数器
   本身已经是原子的。
-- `Pipeline::ResetWatermarks()` **只清 water mark**（`maxSize`）；`*Total` 在流水线生命周期内
+- `Pipeline::ResetWatermarks()` **只清 water mark**（`maxSize`，重置为当前队列深度基线）；`*Total` 在流水线生命周期内
   永不回退，重新 `Start()` 也不清零。写新字段时别打破这条。
 - `Metrics::Reset()` 清空该实例的计数器与样本；它与 `Pipeline::ResetWatermarks()` 不是同一件事。
 - 停机计时（`PipelineSnapshot::stopPipelineMs`、`ModuleSnapshot::exitLoopMs`）是"最近一次停机"

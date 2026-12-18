@@ -10,9 +10,11 @@
 #include <nexusflow/PipelineContext.hpp>
 #include <nexusflow/Metrics.hpp>
 #include <nexusflow/Stats.hpp>
+#include <nexusflow/Version.hpp>
 #include <nexusflow/common/Any.hpp>
 #include <nexusflow/common/ConcurrentQueue.hpp>
 #include <nexusflow/common/Optional.hpp>
+#include <nexusflow/common/SpscQueue.hpp>
 #include <nexusflow/common/ViewPtr.hpp>
 
 #endif

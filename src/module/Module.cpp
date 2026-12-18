@@ -134,7 +134,7 @@ void Module::CommitStagedOutput(StagedOutput& output, bool captureTiming) {
 
 void Module::BeginMessageTiming(const MessageMeta& inputMeta) {
     m_messageTimingCapturing = true;
-    m_messageTimingInput = &inputMeta.GetMessageTimings();
+    m_messageTimingInput = inputMeta.messageTimingMs;
     m_messageTimingStart = time::Now();
 }
 
@@ -148,13 +148,15 @@ double Module::EndMessageTiming() {
 }
 
 void Module::CommitMessageTiming(MessageMeta& outputMeta) const {
-    if (!m_messageTimingCapturing || m_messageTimingInput == nullptr) {
+    if (!m_messageTimingCapturing) {
         return;
     }
     auto& timings = outputMeta.MutableMessageTimings();
-    for (const auto& entry : *m_messageTimingInput) {
-        if (timings.find(entry.first) == timings.end()) {
-            timings[entry.first] = entry.second;
+    if (m_messageTimingInput) {
+        for (const auto& entry : *m_messageTimingInput) {
+            if (timings.find(entry.first) == timings.end()) {
+                timings[entry.first] = entry.second;
+            }
         }
     }
     timings[m_moduleName] = m_messageTimingElapsedMs;
@@ -163,7 +165,7 @@ void Module::CommitMessageTiming(MessageMeta& outputMeta) const {
 void Module::DiscardMessageTiming() {
     m_messageTimingCapturing = false;
     m_messageTimingElapsedMs = 0.0;
-    m_messageTimingInput = nullptr;
+    m_messageTimingInput.reset();
 }
 
 void Module::StageBroadcast(const Message& message) {
@@ -229,6 +231,14 @@ SendResult Module::SendTo(const std::string& outputName, const Message& msg) {
         throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
     }
     if (m_inProcess) {
+        if (m_hasStagedOutput) {
+            // Let StageSendTo report the single-output contract violation.
+            StageSendTo(StagedOutput{true, outputName, msg});
+            return SendResult::kOk;
+        }
+        if (m_dispatcherPtr == nullptr || !m_dispatcherPtr->HasOutput(outputName)) {
+            return SendResult::kUnknownPort;
+        }
         StageSendTo(StagedOutput{true, outputName, msg});
         return SendResult::kOk;
     }

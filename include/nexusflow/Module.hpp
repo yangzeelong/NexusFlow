@@ -121,9 +121,13 @@ protected:
      * @brief Sends a message to a specific downstream output.
      * @return kOk when the message was handed to the named output port (or
      * staged); kUnknownPort when this module has no output with that name -- a
-     * typo in the topology, worth failing loudly; kQueueFull when the port
-     * exists but a dropping policy refused the message; kClosed when the port
-     * exists but its queue is shut down, which is what a stop looks like.
+     * typo in the topology, worth failing loudly, checked synchronously even
+     * inside Process(); kQueueFull when the port exists but a dropping policy
+     * refused the message; kClosed when the port exists but its queue is shut
+     * down, which is what a stop looks like. Inside Process() the actual queue
+     * delivery is staged until the invocation returns, so kQueueFull/kClosed
+     * are observed there through OnDropped() and the edge counters rather than
+     * returned by this call.
      */
     SendResult SendTo(const std::string& outputName, const Message& msg);
 
@@ -201,9 +205,10 @@ private:
     bool m_messageTimingCapturing = false;
     time::TimePoint m_messageTimingStart;
     double m_messageTimingElapsedMs = 0.0;
-    /// Per-hop timings read from the input MessageMeta. It points into the input
-    /// message, which outlives this Process() invocation, so no map copy is made.
-    const std::map<std::string, double>* m_messageTimingInput = nullptr;
+    /// Per-hop timings shared with the input MessageMeta. Keeping the shared_ptr
+    /// alive lets CommitMessageTiming() safely iterate it even if Process()
+    /// replaces or clears the input message before returning.
+    std::shared_ptr<const std::map<std::string, double>> m_messageTimingInput;
 
     // Set by the owning pipeline; null for standalone modules.
     std::shared_ptr<PipelineContext> m_context;

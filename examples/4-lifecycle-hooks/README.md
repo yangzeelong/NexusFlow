@@ -24,8 +24,8 @@ capacity of 2, so the middle stage drops instead of blocking.
 | Value | Behaviour | Where the loss shows up |
 | --- | --- | --- |
 | `block` | Waits for room; nothing is lost to the drop policy | No `OnDropped` logs; `SlowSink` lags behind `Source` |
-| `drop` | Discards the message being sent | `OnDropped` (`reason=queue-full`) and `Flaky.droppedTotal` |
-| `drop-oldest` | Evicts the oldest queued message | `OnDropped` (`reason=evicted`) and `EdgeSnapshot::droppedTotal` (not `droppedTotal`) |
+| `drop` | Discards the message being sent | `OnDropped` (`reason=queue-full`) and `EdgeSnapshot::droppedTotal` (not module `droppedTotal`) |
+| `drop-oldest` | Evicts the oldest queued message | `OnDropped` (`reason=evicted`) and `EdgeSnapshot::droppedTotal` (not module `droppedTotal`) |
 
 ## Run
 

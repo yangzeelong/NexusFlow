@@ -161,10 +161,10 @@ void ThreadPool::StopAndJoin() {
 
 ThreadPoolStats ThreadPool::Snapshot() const {
     ThreadPoolStats stats;
-    stats.rounds = m_rounds.load(std::memory_order_relaxed);
-    stats.turns = m_turns.load(std::memory_order_relaxed);
-    stats.blockedRounds = m_blockedRounds.load(std::memory_order_relaxed);
-    stats.idleRounds = m_idleRounds.load(std::memory_order_relaxed);
+    stats.roundsTotal = m_rounds.load(std::memory_order_relaxed);
+    stats.turnsTotal = m_turns.load(std::memory_order_relaxed);
+    stats.blockedRoundsTotal = m_blockedRounds.load(std::memory_order_relaxed);
+    stats.idleRoundsTotal = m_idleRounds.load(std::memory_order_relaxed);
     return stats;
 }
 

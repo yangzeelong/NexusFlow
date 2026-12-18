@@ -285,7 +285,7 @@ PushResult Pipeline::Impl::ResolveInjectTarget(const std::string& sourceName, Ac
     if (!resolved->IsSource()) {
         return PushResult::kNotSource;
     }
-    if (!resolved->GetModule() || !resolved->GetModule()->IsPassiveSource()) {
+    if (!resolved->GetModule() || !resolved->FrozenPassiveSource()) {
         return PushResult::kNotPassiveSource;
     }
     actor = resolved.get();
@@ -311,14 +311,10 @@ void Pipeline::Impl::BuildInjectTargets() {
         if (!actor || !actor->IsSource()) {
             continue;
         }
-        // The passive-source decision is frozen here, and Start() only gets to
-        // call this after every Module::Init() has run: a module is free to base
-        // IsPassiveSource() on a member its Init() writes, so freezing it any
-        // earlier (build time) could cache a value the run never uses, and a
-        // cached hit would then skip the per-message re-check. Everything else
-        // about the validation still happens on the slow path; this cache only
-        // skips the map lookup, not a check.
-        if (!actor->GetModule() || !actor->GetModule()->IsPassiveSource()) {
+        // The passive-source decision was frozen by Start() before any worker
+        // started; read that frozen value here instead of calling the virtual
+        // again while workers may be running Process().
+        if (!actor->GetModule() || !actor->FrozenPassiveSource()) {
             continue;
         }
         injectTargets.push_back(std::make_unique<InjectTarget>(entry.first, actor));
@@ -371,7 +367,7 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
     // The pipeline-level queue policy decides how a full edge is handled, exactly
     // as it does for a module's own sends: drop-oldest replaces, drop refuses,
     // block waits for room.
-    const QueueFullPolicy policy = context ? context->GetQueueFullPolicy() : QueueFullPolicy::kBlock;
+    const QueueFullPolicy policy = frozenQueuePolicy;
     const auto& outputQueues = actor->GetOutputQueues();
     // Non-blocking fan-out must not deliver to an earlier edge and then refuse a
     // later one. The caller is the only producer of these SPSC edges, so a room

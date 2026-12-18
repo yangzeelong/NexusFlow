@@ -16,7 +16,7 @@ permissions:
 env:
   # Keep in step with the test binary, not with a document. The last step fails
   # when these drift, so the numbers below are the authoritative record.
-  EXPECTED_TEST_COUNT: 290
+  EXPECTED_TEST_COUNT: 296
   EXPECTED_SUITE_COUNT: 36
 
 jobs:
@@ -35,7 +35,7 @@ jobs:
         # shared runner.
         # CMAKE_POLICY_VERSION_MINIMUM lets yaml-cpp 0.8.0 (which still declares
         # cmake_minimum_required(VERSION 3.4)) configure under CMake 4.x.
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DWITH_BENCHMARK=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DWITH_TESTING=ON -DWITH_EXAMPLES=ON -DWITH_BENCHMARK=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 
       - name: Build
         # --parallel 16 is not a preference: a malformed value exits non-zero
@@ -90,7 +90,7 @@ jobs:
         # but not executed here.
         # CMake 4 (once the image moves there) rejects dependencies that declare
         # cmake_minimum_required below 3.5; yaml-cpp 0.8.0 still declares 3.4.
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWITH_BENCHMARK=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWITH_TESTING=ON -DWITH_EXAMPLES=ON -DWITH_BENCHMARK=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 
       - name: Build
         run: cmake --build build --parallel 16
@@ -100,15 +100,86 @@ jobs:
         # binaries next to their sources: build/tests/nexusflow_tests (there is
         # no build/bin/). stdbuf keeps gtest's progress lines unbuffered, so a
         # hanging test shows up as the last line of the log instead of blaming
-        # whatever happened to fill the pipe buffer.
+        # whatever happened to fill the pipe buffer. The summary is parsed and
+        # compared against the shared expected counts just like Windows.
         timeout-minutes: 5
-        run: stdbuf -oL -eL ./build/tests/nexusflow_tests
+        run: |
+          set -euo pipefail
+          stdbuf -oL -eL ./build/tests/nexusflow_tests | tee test-output.log
+          summary=$(grep -E '\[==========\] [0-9]+ tests from [0-9]+ test suites ran' test-output.log | tail -n 1)
+          if [ -z "$summary" ]; then
+            echo "could not find the gtest summary line" >&2
+            exit 1
+          fi
+          tests=$(printf '%s\n' "$summary" | sed -E 's/.*\[==========\] ([0-9]+) tests from ([0-9]+) test suites ran.*/\1/')
+          suites=$(printf '%s\n' "$summary" | sed -E 's/.*\[==========\] ([0-9]+) tests from ([0-9]+) test suites ran.*/\2/')
+          echo "tests=$tests suites=$suites expected=$EXPECTED_TEST_COUNT/$EXPECTED_SUITE_COUNT"
+          if [ "$tests" != "$EXPECTED_TEST_COUNT" ] || [ "$suites" != "$EXPECTED_SUITE_COUNT" ]; then
+            echo "test count drifted: got $tests tests / $suites suites, expected $EXPECTED_TEST_COUNT / $EXPECTED_SUITE_COUNT" >&2
+            exit 1
+          fi
 
       - name: Benchmark CLI validation
         # ctest covers the argument-validation cases that are not gtest suites,
         # plus the raw C4 runtime check that the selected branch worker applies
         # --slow-us.
         run: ctest --test-dir build --output-on-failure -R "comparison_cli_parse|comparison_raw|pipeline_benchmark_rejects|release_version_validation"
+
+      - name: Example smoke
+        # Compile-only coverage let a runtime deadlock or bad CLI default slip
+        # through; run every example once from the repository root.
+        timeout-minutes: 5
+        run: |
+          set -e
+          ./build/examples/1-basic-graph/nexusflow_basic_graph >/dev/null
+          ./build/examples/1-basic-graph/nexusflow_basic_graph examples/1-basic-graph/config.yaml >/dev/null
+          ./build/examples/2-vision-linear/nexusflow_vision_linear examples/2-vision-linear/config.yaml >/dev/null
+          ./build/examples/3-vision-join/nexusflow_vision_join examples/3-vision-join/config.yaml >/dev/null
+          ./build/examples/4-lifecycle-hooks/nexusflow_lifecycle_hooks >/dev/null
+          for exe in \
+            build/examples/5-passive-source-and-metrics/nexusflow_passive_source_metrics \
+            build/examples/6-thread-pool/nexusflow_thread_pool \
+            build/examples/7-business-timestamp/nexusflow_business_timestamp \
+            build/examples/8-resource-payload/nexusflow_resource_payload \
+            build/examples/9-device-memory-payload/nexusflow_device_memory_payload \
+            build/examples/10-payload-lifetime/nexusflow_payload_lifetime \
+            build/examples/11-restart-semantics/nexusflow_restart_semantics \
+            build/examples/12-strict-lifecycle/nexusflow_strict_lifecycle \
+            build/examples/13-stop-waits-for-process/nexusflow_stop_waits_for_process \
+            build/examples/14-try-push/nexusflow_try_push \
+            build/examples/15-observability/nexusflow_observability \
+            build/examples/16-error-paths/nexusflow_error_paths; do
+            timeout 60s "$exe" >/dev/null
+          done
+
+      - name: Install and consume
+        # Validate the install tree and exported CMake package from a real
+        # downstream consumer instead of trusting the export rules by inspection.
+        run: |
+          set -e
+          cmake -S . -B build-install -DCMAKE_BUILD_TYPE=Release -DWITH_TESTING=OFF -DWITH_BENCHMARK=OFF -DWITH_EXAMPLES=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build build-install --parallel 16
+          cmake --install build-install --prefix "$PWD/_install"
+          test -f _install/lib/cmake/Nexusflow/NexusflowConfig.cmake
+          test -f _install/lib/cmake/Nexusflow/nexusflowTargets.cmake
+          test -f _install/include/nexusflow/Version.hpp
+          test -f _install/share/doc/Nexusflow/LICENSE
+          mkdir -p _consumer
+          cat > _consumer/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.15)
+          project(consumer LANGUAGES CXX)
+          set(CMAKE_CXX_STANDARD 14)
+          find_package(Nexusflow CONFIG REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE Nexusflow::nexusflow)
+          EOF
+          cat > _consumer/main.cpp <<'EOF'
+          #include <nexusflow/Nexusflow.hpp>
+          int main() { return nexusflow::ReleaseVersion()[0] == '\0' ? 1 : 0; }
+          EOF
+          cmake -S _consumer -B _consumer/build -DCMAKE_PREFIX_PATH="$PWD/_install"
+          cmake --build _consumer/build --parallel 2
+          ./_consumer/build/consumer
 
   docs:
     name: Documentation
@@ -125,7 +196,32 @@ jobs:
       - name: Check release consistency
         # Offline and token-free: CMake version vs CHANGELOG, version headings
         # and dates, compare/tag links, local tags vs CHANGELOG, Migration for
-        # breaking releases, README tag references. See docs/releases/README.md.
+        # breaking releases, README version entry. See docs/releases/README.md.
         run: |
           python3 tools/test_check_release.py
           python3 tools/check_release.py
+
+  linux-gcc-sanitizers:
+    name: Linux / GCC ASan+UBSan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-asan
+          -DCMAKE_BUILD_TYPE=Debug
+          -DWITH_TESTING=ON -DWITH_EXAMPLES=OFF -DWITH_BENCHMARK=OFF
+          -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build-asan --parallel 16
+
+      - name: Test under sanitizers
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            ./build-asan/tests/nexusflow_tests

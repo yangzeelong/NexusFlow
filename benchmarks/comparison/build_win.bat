@@ -1,11 +1,29 @@
-﻿@echo off
+@echo off
 rem Builds the comparison programs with MSVC. Not part of the CMake build.
 rem Keep .obj output next to the sources (this directory is gitignored for *.obj).
+rem Set VSDEVCMD (optional; auto-detected via vswhere), TASKFLOW_DIR and ONETBB_DIR.
 cd /d "%~dp0"
-call "C:\Softwares\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul
+if not defined VSDEVCMD (
+  if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (
+    for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VSDEVCMD=%%i\VC\Auxiliary\Build\vcvars64.bat"
+  )
+)
+if not defined VSDEVCMD (
+  echo build_win.bat: set VSDEVCMD to your vcvars64.bat >&2
+  exit /b 1
+)
+call "%VSDEVCMD%" >nul
+if not defined TASKFLOW_DIR (
+  echo build_win.bat: set TASKFLOW_DIR to the Taskflow include root >&2
+  exit /b 1
+)
+if not defined ONETBB_DIR (
+  echo build_win.bat: set ONETBB_DIR to the oneTBB install root >&2
+  exit /b 1
+)
 set SRC=%~dp0
-set TF=C:\Code\3rdparty\taskflow
-set TBB=C:\Code\3rdparty\oneapi-tbb-win\oneapi-tbb-2021.13.0
+set "TF=%TASKFLOW_DIR%"
+set "TBB=%ONETBB_DIR%"
 set BB_CORE=%SRC%..\..\vendor\bb-core\include
 
 cl /nologo /O2 /DNDEBUG /std:c++20 /EHsc /I "%TF%" /I "%TBB%\include" /I "%BB_CORE%" "%SRC%tbb_graph.cpp" ^

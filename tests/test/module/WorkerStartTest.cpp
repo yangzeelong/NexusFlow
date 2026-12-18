@@ -2,6 +2,7 @@
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Module.hpp>
+#include <nexusflow/PipelineContext.hpp>
 #include <nexusflow/common/ViewPtr.hpp>
 
 #include "base/Define.hpp"
@@ -42,6 +43,34 @@ TEST(WorkerStartTest, StartAndStopCanBeRepeated) {
     EXPECT_EQ(runtime.Start(), ErrorCode::SUCCESS);
     EXPECT_EQ(runtime.Stop(), ErrorCode::SUCCESS);
     EXPECT_EQ(runtime.Start(), ErrorCode::SUCCESS);
+    EXPECT_EQ(runtime.Stop(), ErrorCode::SUCCESS);
+}
+
+TEST(WorkerStartTest, OldRuntimeDestructionKeepsNewRuntimeBindings) {
+    auto module = std::make_shared<CountingStartStopModule>("rebind");
+    Config config;
+    auto context = std::make_shared<PipelineContext>("rebind-context");
+    auto first = std::make_unique<ModuleRuntime>(module, config, context);
+    auto second = std::make_unique<ModuleRuntime>(module, config, context);
+    ASSERT_EQ(module->GetContext(), context);
+
+    // Releasing an older runtime late must not clear bindings now owned by the
+    // newer runtime attached to the same Module.
+    first.reset();
+    EXPECT_EQ(module->GetContext(), context);
+    ASSERT_EQ(second->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(second->Start(), ErrorCode::SUCCESS);
+    ASSERT_EQ(second->Stop(), ErrorCode::SUCCESS);
+    ASSERT_EQ(second->DeInit(), ErrorCode::SUCCESS);
+}
+
+TEST(WorkerStartTest, StartWhileAlreadyRunningReturnsPreviousRunActive) {
+    auto module = std::make_shared<CountingStartStopModule>("double_start");
+    Config config;
+    ModuleRuntime runtime(module, config);
+
+    ASSERT_EQ(runtime.Start(), ErrorCode::SUCCESS);
+    EXPECT_EQ(runtime.Start(), ErrorCode::FAILED_PREVIOUS_RUN_ACTIVE);
     EXPECT_EQ(runtime.Stop(), ErrorCode::SUCCESS);
 }
 

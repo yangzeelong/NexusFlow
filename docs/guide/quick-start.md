@@ -75,7 +75,10 @@ void executePipeline(Pipeline& pipeline) {
     pipeline.Start();
     LOG_INFO("Pipeline running for 10 seconds...");
     std::this_thread::sleep_for(std::chrono::seconds(10));
-    pipeline.Stop();
+    const nexusflow::ErrorCode stopCode = pipeline.Stop();
+    if (stopCode != nexusflow::ErrorCode::SUCCESS) {
+        throw std::runtime_error("Pipeline stop failed.");
+    }
     pipeline.DeInit();
 }
 

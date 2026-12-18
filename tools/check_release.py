@@ -24,7 +24,8 @@ No network and no GitHub token are used, so this runs in local checks and CI.
 Prose quality and whether a release note is semantically sufficient stay with
 human review (see docs/releases/README.md and HARNESS.md §6.5).
 
-Exit code is 0 when no error is found, 1 otherwise. Warnings do not fail.
+Exit code is 0 when no error is found, 1 otherwise. Warnings do not fail unless
+``--strict`` is passed (release-time mode: warnings are treated as errors).
 """
 
 import datetime
@@ -143,6 +144,17 @@ def check_changelog():
             datetime.date(*[int(part) for part in date_text.split("-")])
         except ValueError:
             error("CHANGELOG.md: {} has an invalid date {}".format(version, date_text))
+
+    unreleased = re.search(
+        r"^## \[Unreleased\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.MULTILINE | re.DOTALL
+    )
+    if unreleased:
+        body = unreleased.group(1)
+        if BREAKING_MARK.search(body) and not MIGRATION_HEADING.search(body):
+            error(
+                "CHANGELOG.md: [Unreleased]: contains '**breaking**' but has no "
+                "'### Migration' section"
+            )
 
     if versions != sorted(versions, key=version_key, reverse=True):
         error(
@@ -280,7 +292,7 @@ def check_tags(changelog_versions, cmake_version):
         )
 
 
-def check_readme(changelog_versions):
+def check_readme(changelog_versions, cmake_version):
     text = read(README_PATH)
     for match in TAG_REFERENCE.finditer(text):
         version = match.group(1)
@@ -288,6 +300,14 @@ def check_readme(changelog_versions):
             error(
                 "README.md: references releases/tag/v{}, which is not in "
                 "CHANGELOG.md".format(version)
+            )
+    if cmake_version:
+        versioned_notes = "docs/releases/{}.md".format(cmake_version)
+        versioned_tag = "releases/tag/v{}".format(cmake_version)
+        if versioned_notes not in text and versioned_tag not in text:
+            error(
+                "README.md: no Release entry points at the current version "
+                "v{} (expected {} or {})".format(cmake_version, versioned_notes, versioned_tag)
             )
 
 
@@ -302,15 +322,15 @@ def check_release_notes(cmake_version, tags):
         )
         return
     text = read(path)
-    if tags and cmake_version in [tag[1:] for tag in tags]:
-        if "草稿" in text or "Draft" in text:
-            warning(
-                "docs/releases/{}.md still marks itself as a draft while tag "
-                "v{} exists".format(cmake_version, cmake_version)
-            )
+    if "草稿" in text or "Draft" in text:
+        error(
+            "docs/releases/{}.md still marks itself as a draft; finalize it before "
+            "landing the current version".format(cmake_version)
+        )
 
 
 def main():
+    strict = "--strict" in sys.argv[1:]
     if not os.path.exists(CHANGELOG_PATH):
         print("CHANGELOG.md: file is missing")
         return 1
@@ -322,7 +342,7 @@ def main():
     versions = [section[0] for section in sections]
     cmake_version = check_cmake(versions)
     check_tags(versions, cmake_version)
-    check_readme(versions)
+    check_readme(versions, cmake_version)
     check_release_notes(cmake_version, git_tags())
 
     for message in warnings:
@@ -331,6 +351,13 @@ def main():
         for message in errors:
             print("error: " + message)
         print("{} release consistency error(s)".format(len(errors)))
+        return 1
+    if strict and warnings:
+        print(
+            "{} release consistency warning(s) treated as errors in --strict mode".format(
+                len(warnings)
+            )
+        )
         return 1
 
     print("release consistency OK")

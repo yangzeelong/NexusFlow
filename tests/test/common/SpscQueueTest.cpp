@@ -804,6 +804,9 @@ TEST(SpscQueueTest, ConstructionAcceptsNormalCapacitiesAndKeepsTheFallback) {
     ASSERT_TRUE(negative.push(2));
     EXPECT_EQ(zero.GetStats().capacity, std::size_t(0));
     EXPECT_EQ(negative.GetStats().size, std::size_t(1));
+    // capacity <= 0 is unbounded; waitForRoom() must report room immediately.
+    EXPECT_TRUE(zero.waitForRoom(std::chrono::milliseconds(10)));
+    EXPECT_TRUE(negative.waitForRoom(std::chrono::milliseconds(10)));
 }
 
 // GetStats() is allowed to run while clear()/restart() fold live indices into

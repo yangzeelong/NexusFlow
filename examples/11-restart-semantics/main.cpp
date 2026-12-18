@@ -154,8 +154,8 @@ int main() {
         const PipelineSnapshot afterReset = pipeline->GetSnapshot();
         LOG_INFO("after ResetWatermarks: maxSize={} pushedTotal={}", afterReset.edges.front().maxSize,
                  afterReset.edges.front().pushedTotal);
-        if (afterReset.edges.front().maxSize != 0) {
-            LOG_ERROR("ResetWatermarks() did not clear maxSize");
+        if (afterReset.edges.front().maxSize != afterReset.edges.front().size) {
+            LOG_ERROR("ResetWatermarks() must reset maxSize to the current backlog size");
             exitCode = 1;
         }
         if (afterReset.edges.front().pushedTotal != pushedAfterFirst) {

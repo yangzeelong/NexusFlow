@@ -69,6 +69,11 @@ public:
      */
     SendResult SendTo(const std::string& outputName, const Message& msg);
 
+    /// True when @p outputName is one of the configured output ports.
+    bool HasOutput(const std::string& outputName) const {
+        return m_subscriberMap.find(outputName) != m_subscriberMap.end();
+    }
+
     /**
      * @brief Adds a new output queue to the dispatcher.
      * @param name The name of the output queue.

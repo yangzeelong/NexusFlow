@@ -16,8 +16,9 @@ Three guarantees are checked:
   stop operation's result and remains separate from the run result.
 - **`*Total` counters never go back.** `pushedTotal` after run 2 is strictly
   larger than after run 1.
-- **`ResetWatermarks()` clears only water marks.** It sets `maxSize` back to 0 and
-  leaves `pushedTotal` unchanged.
+- **`ResetWatermarks()` clears only water marks.** It resets `maxSize` to the
+  current backlog size (0 after `Stop()` has cleared the queue) and leaves
+  `pushedTotal` unchanged.
 
 ## Run
 

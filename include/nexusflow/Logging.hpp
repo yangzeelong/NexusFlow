@@ -426,15 +426,15 @@ public:
     }
 #define LOG_EVERY_N(level, n, ...)                                                   \
     do {                                                                             \
-        static std::atomic<size_t> counter(0);                                       \
+        static std::atomic<std::size_t> counter(0);                                       \
         if ((n) > 0 && counter.fetch_add(1, std::memory_order_relaxed) % (n) == 0) { \
             LOG(level, __VA_ARGS__);                                                 \
         }                                                                            \
     } while (0)
 #define LOG_FIRST_N(level, n, ...)                                                      \
     do {                                                                                \
-        static std::atomic<size_t> counter(0);                                          \
-        if (counter.fetch_add(1, std::memory_order_relaxed) < static_cast<size_t>(n)) { \
+        static std::atomic<std::size_t> counter(0);                                          \
+        if (counter.fetch_add(1, std::memory_order_relaxed) < static_cast<std::size_t>(n)) { \
             LOG(level, __VA_ARGS__);                                                    \
         }                                                                               \
     } while (0)
@@ -459,7 +459,7 @@ public:
 #define LOG_STREAM_EVERY_N(level, n)                                         \
     (((n) > 0 &&                                                             \
       [] {                                                                   \
-          static std::atomic<size_t> counter(0);                             \
+          static std::atomic<std::size_t> counter(0);                             \
           return counter.fetch_add(1, std::memory_order_relaxed) % (n) == 0; \
       }())                                                                   \
          ? LOG_STREAM(level)                                                 \

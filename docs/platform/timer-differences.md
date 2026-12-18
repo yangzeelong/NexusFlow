@@ -176,7 +176,7 @@ Linux 像**出租车**：你说“10 µs 后提醒我”，它就真在 10 µs �
 
 ## 7. 复现
 
-Windows 探针：`C:\Users\yangy\.dsh\im\timerprobe.cpp`
+Windows 探针：本地准备 `timerprobe.cpp`（未入库）
 
 ```bash
 cl /O2 /EHsc /std:c++14 timerprobe.cpp /link winmm.lib

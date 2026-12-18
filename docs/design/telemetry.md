@@ -15,7 +15,7 @@
 | 指标（metric） | 模块自己或框架（`GetMetrics().AddSample` / `IncrementCounter`） | `GetSummary()` / `GetAllSummaries()` / `GetCounter()` / `GetAllCounters()` | 这个模块自报的耗时/计数（例如推理 p95）分布如何？ |
 
 三者的连接点只有名字：边的 `from`/`to` 是模块名，模块自报的指标名必须以
-`<模块名>.` 开头。这样日志里一行 `sink processed=...`、一行 `detect.infer p95Ms=...`
+`<模块名>.` 开头。这样日志里一行 `sink process=...`、一行 `detect.infer p95Ms=...`
 和一行 `source -> sink max=...` 能对得上同一个模块。
 
 ---
@@ -27,7 +27,7 @@
 | `*Total` | 累计计数，只增不减；**两次快照相减**才有意义 | `pushedTotal`、`processTotal`、`droppedTotal` | counter → `_total` |
 | `*Sum` | 值的累加和（不是"发生了几次"） | `sumMs` | counter / `_sum` |
 | 无后缀的名词 | 快照里的裸名就是"此刻"（gauge） | `size`、`capacity` | gauge |
-| `max*` | 自上次 reset 以来的极值（water mark） | `maxSize` | gauge |
+| `max*` | 自上次 reset 以来的极值（water mark；reset 基线为当时队列深度） | `maxSize` | gauge |
 | `*Ms` | 单样本/分位数的服务时间（毫秒），不是累计 | `minMs`、`maxMs`、`p95Ms` | histogram 派生 |
 
 三条硬规则：
@@ -50,7 +50,7 @@
 ```cpp
 nexusflow::PipelineSnapshot snap = pipeline->GetSnapshot();
 std::cout << snap.ToString() << std::endl;
-pipeline->ResetWatermarks();   // 只清 maxSize，*Total 不回退
+pipeline->ResetWatermarks();   // 只清 maxSize（重置为当前队列深度），*Total 不回退
 ```
 
 ### `EdgeSnapshot`（每条边一份）
@@ -61,7 +61,7 @@ pipeline->ResetWatermarks();   // 只清 maxSize，*Total 不回退
 | `to` | `std::string` | 下游模块名 |
 | `capacity` | `std::size_t` | 队列容量，`0` 表示无界 |
 | `size` | `std::size_t` | 此刻积压的消息数 |
-| `maxSize` | `std::size_t` | 自上次 `ResetWatermarks()` 以来最深的积压 |
+| `maxSize` | `std::size_t` | 自上次 `ResetWatermarks()` 以来最深的积压（重置基线为当时的 `size`） |
 | `pushedTotal` | `std::uint64_t` | 累计 push 成功次数 |
 | `poppedTotal` | `std::uint64_t` | 累计 pop 成功次数 |
 | `droppedTotal` | `std::uint64_t` | 运行期丢在该边上的消息：`kDropCurrent` 拒收（从未进入队列）+ `kDropOldest` 淘汰 |
@@ -75,33 +75,38 @@ pipeline->ResetWatermarks();   // 只清 maxSize，*Total 不回退
 | --- | --- |
 | `name` | 模块名 |
 | `processTotal` | `Process` 调用次数：成功与失败都算，Source 空转也算一次；成功数 = `processTotal - failedTotal` |
-| `droppedTotal` | 无法归属到输出边的模块内部丢弃：融合超时、Stop 清理 Join 私有缓存、Pull 后观察到 Stop |
-| `joinExpiredTotal` | `droppedTotal` 的子集：融合分组超时 |
+| `droppedTotal` | 无法归属到输出边的模块内部丢弃：Join 超时、Stop 清理 Join 私有缓存、Pull 后观察到 Stop |
+| `joinExpiredTotal` | `droppedTotal` 的子集：Join 组超时丢弃的已到达消息条数（按消息计，不是按组计） |
 | `failedTotal` | `processTotal` 的子集：`Process` 抛异常的调用次数（按调用次数算，不按消息数） |
+| `exitLoopMs` | 最近一次 Stop 等待该模块 worker 离开循环的耗时（毫秒）；`Start()` 清零 |
+| `SucceededTotal()` | 成功调用数（`processTotal - failedTotal`，实时快照下下限钳到 0；静默时精确） |
 
 恒等式（`PipelineMetricsTest.EdgeCountersReconcileWithBothEnds` 守着）：
 
 ```text
-source.processTotal >= source 成功产出的条数 + source.droppedTotal   // 空转也计一次调用
+source.processTotal >= source 成功产出的条数 + source.droppedTotal   // 空转也计一次调用；仅主动 source
 edge.poppedTotal + edge.size <= edge.pushedTotal
 edge.pushedTotal <= edge.poppedTotal + edge.size + edge.droppedTotal + edge.discardedTotal
 edge.poppedTotal >= sink.processTotal
 ```
 
-第一条是**不等式而不是等式**：Source 每次调用最多产出一条消息，但没有产出时也照样算一次
-`Process` 调用，所以调用数只会大于等于产出数。边的账本是**双边不等式**：`droppedTotal`
+第一条是**不等式而不是等式**：主动 Source 每次调用最多产出一条消息，但没有产出时也照样算一次
+`Process` 调用，所以调用数只会大于等于产出数。Passive source 的消息由 `Pipeline::Push()`
+直接写入输出边、不经过该模块的 `Process()`，因此不适用于这条对主动 source 的恒等式，应看边
+的 `pushedTotal`。边的账本是**双边不等式**：`droppedTotal`
 包含「队列已满被 `kDropCurrent` 拒收（从未进入 `pushedTotal`）」与「`kDropOldest` 淘汰」，
 `discardedTotal` 包含「Stop 清理的 backlog」与「队列已关闭被拒收（同样从未进入 `pushedTotal`）」，
 因此 `pushedTotal` 只能以 `poppedTotal + size + droppedTotal + discardedTotal` 为上界，
 不能写成一个单一等式（契约见 `EdgeSnapshot::droppedTotal` / `discardedTotal`）。
-第三条同理，这是故意的：消费者先把消息 `poppedTotal` 取走（先 +1），再进入 `Process` 记账，`Stop()` 不打断已经进入的调用，所以一次
-运行**允许**在「已取走但还没记账」这个缝隙里结束。等式形式
-（`sink.processTotal + sink.droppedTotal == edge.poppedTotal`）只在消费者真的空闲、且把
-Stop 前已取走的消息计入 `droppedTotal` 时才成立，测试里会偶发失败。
+第四条同理，这是故意的：消费者先把消息 `poppedTotal` 取走（先 +1），再进入 `Process` 记账，`Stop()` 不打断已经进入的调用，所以一次
+运行**允许**在「已取走但还没记账」这个缝隙里结束。`Stop()` 返回 `SUCCESS` 且所有 worker 退出后，
+普通单输入 sink 满足 `sink.processTotal + sink.droppedTotal == edge.poppedTotal`（测试直接断言）；
+Join sink 的 `processTotal` 按合并后的消息计数，不与单条输入边的 `poppedTotal` 逐边对账。
 
 ### `PipelineSnapshot`
 
-`name`（图名）+ `edges` + `modules` + `ToString()` / `AppendTo(std::string&)`（一行，给日志用，**格式不稳定，别解析它**）。
+`name`（图名）+ `edges` + `modules` + `stopPipelineMs`（最近一次 Stop 墙钟耗时，毫秒；`Start()` 清零）+
+`code` / `msg`（本轮执行结果，`Start()` 重置）+ `ToString()` / `AppendTo(std::string&)`（一行，给日志用，**格式不稳定，别解析它**）。
 
 ### 读出来的数可能"不真实"
 
@@ -111,7 +116,7 @@ Stop 前已取走的消息计入 `droppedTotal` 时才成立，测试里会偶�
 再取（若某个模块停止失败，`StopInternal()` 会继续停完其余模块并返回失败码，推迟清队列与
 切换停止态直至重试成功，仅「从 `Stop()` 返回」不等于管线已静默）。
 
-`ResetWatermarks()` **只清 water mark**（`maxSize`）；`*Total` 在流水线生命周期内
+`ResetWatermarks()` **只清 water mark**（`maxSize`，重置为当前队列深度）；`*Total` 在流水线生命周期内
 永不回退，`Start()` 重新启动也不清零。
 
 ---
@@ -120,23 +125,18 @@ Stop 前已取走的消息计入 `droppedTotal` 时才成立，测试里会偶�
 
 对外只有 `nexusflow::Metrics` 一个类。它内部按名字维护两张表：计数器和数值样本；
 样本表同时承载计时器（计时器就是“记录 elapsed ms 的样本序列”）。
-`PipelineContext::GetMetrics()` 返回当前 pipeline 的 `Metrics` 实例；`TIMER_*`
-宏使用进程级 `Metrics::Instance()`。
+`PipelineContext::GetMetrics()` 返回当前 pipeline 的 `Metrics` 实例；无 pipeline 上下文的
+独立 `ModuleRuntime` 回退到进程级 `Metrics::Instance()`。
 
 ```cpp
 auto& metrics = GetContext()->GetMetrics();
 metrics.AddSample(GetModuleName() + ".infer", elapsedMs);
 
-// 直接计时
+// 直接计时（带打印策略；作用域形式用 metrics.ScopeTimer(...)）
 metrics.StartTimer(GetModuleName() + ".infer",
                    nexusflow::TimerPrintPolicy::EveryMs(5000));
 DoInference();
 metrics.EndTimer(GetModuleName() + ".infer");
-
-// 或者用宏（宏帮你把 __FILE__/__LINE__ 带上，写入进程级 Metrics::Instance()）
-TIMER_START_AVERAGE_MS("detect.infer", 5000);
-DoInference();
-TIMER_STOP_AVERAGE("detect.infer");
 ```
 
 `Summary` 字段：
@@ -153,9 +153,14 @@ TIMER_STOP_AVERAGE("detect.infer");
 | `file` / `line` | 第一次测量/样本记录的调用点 |
 
 `GetSummary(name, summary)` 返回是否存在该序列；`GetAllSummaries()` 返回全部非空
-序列；`GetSamples(name)` 返回最近窗口内按时间顺序排列的单条值。计数器是独立表：
+序列；`GetSamples(name)` 返回最近窗口内按时间顺序排列的单条值。`AddSample` 的
+`items == 0` 按 1 计。计数器是独立表：
 `IncrementCounter(name, delta)`、`GetCounter(name, counter)`、
 `GetAllCounters()`。`Reset()` 同时清空两张表。
+
+`StartTimer`/`EndTimer`/`IncrementTimerItems` 的活动计时器状态是线程局部的，必须同一线程配对
+（`TimerScope` 不可跨线程传递）；`Metrics` 实例必须比任何尚未结束的 `TimerScope`/`StartTimer`
+活得更久。`Reset()` 只清当前实例的两张表，不取消当前线程上未结束的活动计时器。
 
 ### 框架内置的模块级计时标签
 
@@ -194,8 +199,8 @@ const double itemsPerSecond = static_cast<double>(b.itemsTotal - a.itemsTotal); 
 ```
 
 边缘同理：`(snap2.edges[i].pushedTotal - snap1.edges[i].pushedTotal) / Δt`。
-若只想在日志里看当前窗口的吞吐，用 `TimerPrintPolicy::Interval(n)`
-（`TIMER_START_INTERVAL`）——那个策略自己知道窗口。
+若只想在日志里看当前窗口的吞吐，用 `TimerPrintPolicy::Interval(n)` 传给 `StartTimer()`
+或 `ScopeTimer()`——那个策略自己知道窗口。
 
 ---
 
@@ -266,7 +271,7 @@ relaxed `fetch_add`，读端先 `ObserveCounters()` 再 relaxed `load`）；边�
 | 现在每秒多少条？（瞬时） | 两次快照相减除以 Δt，或用 `TimerPrintPolicy::Interval` 打印的窗口值 |
 | 这帧推理花了多久？p95 多少？ | `Summary::average` / `p95`（计时器单位毫秒） |
 | 模块自己报的指标？ | `PipelineContext::GetMetrics().GetSummary()` / `GetAllSummaries()` |
-| 为什么 `Stop()` 之后还有残余？ | 先 `Stop()` 再 `GetSnapshot()`，看 `edge.size` 与 `droppedTotal` |
+| 为什么 `Stop()` 之后还有残余？ | 先 `Stop()` 再 `GetSnapshot()`，看 `edge.discardedTotal`（Stop 清理 backlog + 关闭后拒收）与 `edge.size`，模块侧看 `ModuleSnapshot::droppedTotal` |
 
 ---
 
@@ -281,6 +286,7 @@ Start-Process .\build\tests\Release\nexusflow_tests.exe -PassThru -WindowStyle H
 - 动了计数器/快照：必须跑 `PipelineMetricsTest.*`（里面有跨层对账的
   `EdgeCountersReconcileWithBothEnds`）与 `PipelineContextTest.*`。
 - 动了热路径（`ModuleRuntime.cpp` 的迭代体、`SpscQueue`、`Dispatcher`）：再跑
-  `pipeline_benchmark --benchmark_min_time=3s` 对比吞吐/延迟。前后数字必须同机、同
+  `pipeline_benchmark --duration 3 --repeat 3`（同拓扑/容量/推送模式）对比吞吐/延迟；微基准用
+  `nexusflow_benchmarks --benchmark_min_time=3s`。前后数字必须同机、同
   commit、同参数，不要引用别的机器上的绝对值。
 - 改了源码里被变异测试改过的文件，先删对应的 `.obj` 再编译，否则 exe 里还是旧的断言。

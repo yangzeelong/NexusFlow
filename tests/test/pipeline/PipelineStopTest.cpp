@@ -664,11 +664,13 @@ TEST(PipelineStopTest, StopRejectsNewPushAndWakesBlockedPush) {
     ASSERT_EQ(pipeline->Push("push-source", MakeMessage(2)), PushResult::kOk);
 
     std::atomic<bool> pusherStarted{false};
+    std::atomic<bool> pusherDone{false};
     std::atomic<int> blockedResult{static_cast<int>(PushResult::kNotRunning)};
     std::thread pusher([&]() {
         pusherStarted.store(true, std::memory_order_release);
         blockedResult.store(static_cast<int>(pipeline->Push("push-source", MakeMessage(3))),
                             std::memory_order_release);
+        pusherDone.store(true, std::memory_order_release);
     });
     ASSERT_TRUE(WaitForFlag(pusherStarted, std::chrono::seconds(3)));
 
@@ -688,6 +690,8 @@ TEST(PipelineStopTest, StopRejectsNewPushAndWakesBlockedPush) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     ASSERT_TRUE(gateClosed);
+    ASSERT_TRUE(WaitForFlag(pusherDone, std::chrono::seconds(3)))
+        << "Stop() must wake the blocked Push through queue shutdown before the sink is released";
 
     sink->Release();
     pusher.join();
@@ -695,8 +699,8 @@ TEST(PipelineStopTest, StopRejectsNewPushAndWakesBlockedPush) {
 
     EXPECT_EQ(stopCode.load(std::memory_order_acquire), static_cast<int>(ErrorCode::SUCCESS));
     const int result = blockedResult.load(std::memory_order_acquire);
-    EXPECT_TRUE(result == static_cast<int>(PushResult::kClosed) || result == static_cast<int>(PushResult::kOk))
-        << "a blocked Push must be woken to a terminal result, got " << result;
+    EXPECT_EQ(result, static_cast<int>(PushResult::kClosed))
+        << "a blocked Push woken by Stop() must report kClosed, got " << result;
     EXPECT_EQ(pipeline->Push("push-source", MakeMessage(5)), PushResult::kNotRunning);
     EXPECT_EQ(pipeline->TryPush("push-source", MakeMessage(5)), PushResult::kNotRunning);
 

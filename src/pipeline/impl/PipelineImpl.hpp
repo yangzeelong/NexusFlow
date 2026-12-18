@@ -69,6 +69,10 @@ public:
     // before Init() runs, so 0 here means a caller skipped InitWithGraph().
     int messageQueueCapacity = 0;
     std::vector<std::string> queueNames;
+    // Queue-full policy read once by Start() and used for the whole run by the
+    // external Push path too, matching the edge queues and Dispatcher which freeze
+    // it when the run starts.
+    QueueFullPolicy frozenQueuePolicy = QueueFullPolicy::kBlock;
 
     /**
      * @brief Immutable read-only view of everything Pipeline::GetSnapshot() reads
@@ -308,8 +312,8 @@ public:
     std::atomic<const InjectTarget*> injectTargetCache{nullptr};
 
     /// Rebuilds the injection-target cache from actorModuleMap. Pipeline::Start()
-    /// calls it once every Module::Init() has run and before it opens the Push
-    /// gate; see the comment there for why it cannot happen at build time.
+    /// calls it after every Module::Init() has run, after the passive-source
+    /// decision is frozen and before any worker starts or the Push gate opens.
     void BuildInjectTargets();
 
     /**

@@ -114,4 +114,4 @@ struct CloneAble<DeviceBuffer> {
 } // namespace nexusflow
 ```
 
-The accepted shape is exactly `static T Clone(const T&)`, returning `T` by value. A payload's own member `Clone()` is not treated as this protocol; use `IsCloneAble<T>` to check a specialisation at compile time. A payload that is not copy-constructible can still be held, copied and accessed through `Message` -- only `Clone()` is unavailable, and it throws `std::logic_error`.
+The accepted shape is exactly `static T Clone(const T&)`, returning `T` by value. A payload's own member `Clone()` is not treated as this protocol; use `IsCloneAble<T>` to check a specialisation at compile time. A payload that is not copy-constructible can still be held, copied and accessed through `Message` -- without a `CloneAble<T>` specialisation, only `Clone()` is unavailable, and it throws `std::logic_error`.

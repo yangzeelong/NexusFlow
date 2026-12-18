@@ -17,10 +17,10 @@ namespace core {
 
 /// Counters a pool publishes for one run; see ThreadPool::Snapshot().
 struct ThreadPoolStats {
-    std::uint64_t rounds = 0;         ///< slot passes over its whole worker list
-    std::uint64_t turns = 0;          ///< RunStep() calls that did work
-    std::uint64_t blockedRounds = 0;  ///< rounds that ended on a full output edge
-    std::uint64_t idleRounds = 0;     ///< rounds where nothing on the slot had work
+    std::uint64_t roundsTotal = 0;         ///< slot passes over its whole worker list
+    std::uint64_t turnsTotal = 0;          ///< RunStep() calls that did work
+    std::uint64_t blockedRoundsTotal = 0;  ///< rounds that ended on a full output edge
+    std::uint64_t idleRoundsTotal = 0;     ///< rounds where nothing on the slot had work
 };
 
 /**

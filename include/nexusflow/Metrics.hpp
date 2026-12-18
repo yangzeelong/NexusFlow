@@ -100,7 +100,7 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-/// RAII timer returned by Metrics::ScopeTimer() / TIMER_SCOPE*.
+/// RAII timer returned by Metrics::ScopeTimer().
 class Metrics::TimerScope {
 public:
     TimerScope(Metrics& metrics, std::string name, TimerPrintPolicy policy,
@@ -120,78 +120,5 @@ private:
 };
 
 } // namespace nexusflow
-
-// ---------------------------------------------------------------------------
-// Instrumentation macros
-//
-// All macros use the process-wide Metrics::Instance(). A name should be
-// composed as "<module>.<label>" so it stays attributable.
-//
-//   TIMER_START(moduleName + ".Decode");
-//   // do something
-//   TIMER_STOP(moduleName + ".Decode");
-//
-// Aggregated timing reports every `ms` milliseconds or every `calls`
-// measurements:
-//
-//   TIMER_START_AVERAGE_MS(moduleName + ".Batch", 5000);
-//   TIMER_INCREMENT_AVERAGE(moduleName + ".Batch", batchSize);
-//   // do something
-//   TIMER_STOP_AVERAGE(moduleName + ".Batch");
-//
-// Scoped timing ends at scope exit and is preferable with early returns:
-//
-//   TIMER_SCOPE_AVERAGE_MS(moduleName + ".Preprocess", 5000);
-//
-// Record an already measured duration with TIMER_ADD_ITEMS. Wrap arguments
-// containing commas in parentheses.
-// ---------------------------------------------------------------------------
-
-#define NEXUSFLOW_TIMER_CONCAT_INNER(a, b) a##b
-#define NEXUSFLOW_TIMER_CONCAT(a, b) NEXUSFLOW_TIMER_CONCAT_INNER(a, b)
-
-#define TIMER_START(name) \
-    ::nexusflow::Metrics::Instance().StartTimer( \
-        (name), ::nexusflow::TimerPrintPolicy::EachCall(), __FILE__, __LINE__)
-
-#define TIMER_STOP(name) \
-    ::nexusflow::Metrics::Instance().EndTimer((name))
-
-#define TIMER_START_AVERAGE_MS(name, ms) \
-    ::nexusflow::Metrics::Instance().StartTimer( \
-        (name), ::nexusflow::TimerPrintPolicy::EveryMs(ms), __FILE__, __LINE__)
-
-#define TIMER_START_AVERAGE_N(name, calls) \
-    ::nexusflow::Metrics::Instance().StartTimer( \
-        (name), ::nexusflow::TimerPrintPolicy::EveryCalls(calls), \
-        __FILE__, __LINE__)
-
-#define TIMER_STOP_AVERAGE(name) TIMER_STOP(name)
-
-#define TIMER_INCREMENT_AVERAGE(name, items) \
-    ::nexusflow::Metrics::Instance().IncrementTimerItems((name), (items))
-
-#define TIMER_START_INTERVAL(name, calls) \
-    ::nexusflow::Metrics::Instance().StartTimer( \
-        (name), ::nexusflow::TimerPrintPolicy::Interval(calls), \
-        __FILE__, __LINE__)
-
-#define TIMER_STOP_INTERVAL(name) TIMER_STOP(name)
-
-#define TIMER_SCOPE(name) \
-    auto NEXUSFLOW_TIMER_CONCAT(nexusflowTimer_, __LINE__) = \
-        ::nexusflow::Metrics::Instance().ScopeTimer( \
-            (name), ::nexusflow::TimerPrintPolicy::EachCall(), \
-            __FILE__, __LINE__)
-
-#define TIMER_SCOPE_AVERAGE_MS(name, ms) \
-    auto NEXUSFLOW_TIMER_CONCAT(nexusflowTimer_, __LINE__) = \
-        ::nexusflow::Metrics::Instance().ScopeTimer( \
-            (name), ::nexusflow::TimerPrintPolicy::EveryMs(ms), \
-            __FILE__, __LINE__)
-
-#define TIMER_ADD_ITEMS(name, ms, items) \
-    ::nexusflow::Metrics::Instance().AddSample( \
-        (name), ((ms) < 0.0 ? 0.0 : (ms)), (items), __FILE__, __LINE__)
 
 #endif // NEXUSFLOW_METRICS_HPP

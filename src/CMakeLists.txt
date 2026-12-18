@@ -62,3 +62,12 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/NexusflowConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/NexusflowConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Nexusflow)
+
+# Ship the project and bundled third-party license texts alongside the binaries
+# and headers so binary/install-prefix distributions carry the required notices.
+install(FILES "${NEXUSFLOW_ROOT_DIR}/LICENSE"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/Nexusflow")
+install(FILES "${NEXUSFLOW_ROOT_DIR}/vendor/spdlog/LICENSE"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/Nexusflow/licenses/spdlog")
+install(FILES "${NEXUSFLOW_ROOT_DIR}/vendor/yaml-cpp/LICENSE"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/Nexusflow/licenses/yaml-cpp")
