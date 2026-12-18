@@ -16,7 +16,7 @@ Three guarantees are checked:
   stop operation's result and remains separate from the run result.
 - **`*Total` counters never go back.** `pushedTotal` after run 2 is strictly
   larger than after run 1.
-- **`ResetMetrics()` clears only water marks.** It sets `maxSize` back to 0 and
+- **`ResetWatermarks()` clears only water marks.** It sets `maxSize` back to 0 and
   leaves `pushedTotal` unchanged.
 
 ## Run

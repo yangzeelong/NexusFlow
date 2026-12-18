@@ -18,7 +18,7 @@
 auto& metrics = GetContext()->GetMetrics();        // per pipeline, not global
 nexusflow::Summary summary;
 if (metrics.GetSummary("detect.infer", summary)) {
-    // summary.count, summary.sum, summary.average, summary.min, summary.max,
+    // summary.itemsTotal, summary.sum, summary.average, summary.min, summary.max,
     // summary.p95, summary.p99, summary.last, summary.windowSamples,
     // summary.windowSpanMs
 }
@@ -33,17 +33,17 @@ percentiles come from the same ordered window, and `windowSamples` travels with
 the number because a p99 over 20 samples is just the slowest of those 20, not a
 tail.
 
-There is deliberately no throughput field: a rate is `count` divided by wall-clock
+There is deliberately no throughput field: a rate is `itemsTotal` divided by wall-clock
 time, and these samples are cumulative, so they cannot tell how long the run has
 been going. Take two snapshots and divide the deltas:
 
 ```cpp
 const auto start = std::chrono::steady_clock::now();
-snapshotNow();                                     // read count here
+snapshotNow();                                     // read itemsTotal here
 // ... run for a while ...
 const double wallS = std::chrono::duration<double>(
     std::chrono::steady_clock::now() - start).count();
-const double itemsPerSecond = (countNow - countThen) / wallS;
+const double itemsPerSecond = (itemsNow - itemsThen) / wallS;
 ```
 
 `Metrics::Instance()` is the process-wide store used by the instrumentation

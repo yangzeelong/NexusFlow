@@ -28,12 +28,12 @@
 仍在生效的不变式：
 
 ```text
-edge.poppedTotal + edge.size <= edge.pushedTotal <= edge.poppedTotal + edge.size + edge.discardedTotal
+edge.poppedTotal + edge.size <= edge.pushedTotal <= edge.poppedTotal + edge.size + edge.droppedTotal + edge.discardedTotal
 ```
 
-- `discardedTotal` 只记在边上，**不要**计入任何模块的 `droppedTotal`：生产者已经把它算进
-  `processedTotal` + `pushedTotal`，记给谁都是重复计账。
-- `*Total` 在流水线生命周期内永不回退；`ResetMetrics()` 只清 water mark（`maxSize`）。
+- `droppedTotal` / `discardedTotal` 只记在边上，**不要**计入任何模块的 `droppedTotal`：生产者已经把它算进
+  `processTotal` + `pushedTotal`，记给谁都是重复计账。
+- `*Total` 在流水线生命周期内永不回退；`ResetWatermarks()` 只清 water mark（`maxSize`）。
 
 ---
 
@@ -62,24 +62,15 @@ edge.poppedTotal + edge.size <= edge.pushedTotal <= edge.poppedTotal + edge.size
 - 待做：空闲等待换成高精度可等待定时器（Windows）/ `eventfd`（Linux），正常唤醒走事件，超时只兜底。
 - 验收：100 msg/s 持续 30 s，p99 < 2 ms。
 
-### 2.4 快照字符串
+### 2.4 错误上下文（`Result`）
 
-- 现状：`include/nexusflow/Stats.hpp` 只有 `ToString()`，`GetSnapshot()` 与 `ToString()` 各拼一次。
-- 待做：`AppendTo(std::string&)`。
-
-### 2.5 Metrics 窗口容量
-
-- 现状：`src/common/Metrics.cpp:17` 的 `kRecentCapacity = 1024` 是编译期常量，p95/p99 的可信度直接绑在它上面。
-- 待做：容量可配，并在 `docs/design/telemetry.md` 写明窗口大小与可信度。
-
-### 2.6 错误上下文（`Result`）
-
-- 现状：`include/nexusflow/ErrorCode.hpp` 是 9 值裸 `enum`；`Init/Start/Stop/DeInit` 只能返回它。
+- 现状：`include/nexusflow/ErrorCode.hpp` 已是 10 值 `enum class` 且有 `ToString()`，三处工厂已支持可选
+  `ErrorCode* outCode`；`Init/Start/Stop/DeInit` 仍只返回 `ErrorCode`。
 - 待做：引入携带上下文的 `Result`。**破坏性变更**，走 major 版本，同步改 `PipelineBuilder`、
   `examples/`、扩展与全部用例。
 - 未确认：是否仍用"源码内化 `yangzeelong/Containers`"的方案，见 [`NEXT-VERSION.md`](NEXT-VERSION.md) 决策节。
 
-### 2.7 明确不做
+### 2.5 明确不做
 
 - **仓库层清理**（73 个本地分支 / 6 个 worktree / 2 个 stash）：2026-12-18 决定整体跳过。
   全量 ref 已备份为 `tmp/backup/all-refs-20261218.bundle`（`tmp/` 不入库）。

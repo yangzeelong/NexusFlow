@@ -92,18 +92,18 @@ GitHub 的自动生成结果只是**草稿**，不能直接发布：
 
 ## 4. Label 与分类的映射
 
-`.github/release.yml` 依赖下列 label。仓库目前只有 GitHub 默认 label，以下自定义 label
-需要由维护者创建后自动分类才会生效（`gh label create <name> --description "..."`）：
+`.github/release.yml` 依赖下列 label。表内除 `feature` 外均已存在；缺失的 label 由维护者用
+`gh label create <name> --description "..."` 补齐后，自动分类才会完全生效：
 
 | 分类 | Label | 状态 |
 |---|---|---|
-| Breaking Changes | `breaking-change` | 待创建 |
+| Breaking Changes | `breaking-change` | 已存在 |
 | New Features | `enhancement` / `feature` | `enhancement` 已存在；`feature` 待创建 |
-| Performance | `performance` | 待创建 |
+| Performance | `performance` | 已存在 |
 | Bug Fixes | `bug` | 已存在 |
 | Documentation | `documentation` | 已存在 |
-| Maintenance | `maintenance` / `dependencies` | 待创建 |
-| 排除 | `skip-changelog` | 待创建 |
+| Maintenance | `maintenance` / `dependencies` | 已存在 |
+| 排除 | `skip-changelog` | 已存在 |
 
 不改动现有 label 的语义；新增 label 只用于发布分类。
 

@@ -36,10 +36,11 @@ fake timeout. `Module::Process()`, source callbacks and worker threads must not
 synchronously call `Start()`, `Stop()` or `DeInit()` (that would wait for their own
 worker).
 
-Calling `Stop()` when the pipeline is not running is a no-op that returns
-`FAILED_ALREADY_STOP`; repeated calls never join or tear down twice. `Start()`,
-`Stop()` and `DeInit()` are serialised by one non-recursive control mutex, so
-concurrent lifecycle calls from different threads are ordered by lock acquisition.
+Calling `Stop()` when the pipeline is not running is an idempotent no-op that
+returns `ErrorCode::SUCCESS` (matching `Start()` on a running pipeline);
+repeated calls never join or tear down twice. `Start()`, `Stop()` and `DeInit()`
+are serialised by one non-recursive control mutex, so concurrent lifecycle calls
+from different threads are ordered by lock acquisition.
 
 No module stop callback is invoked and there are no stop tokens on
 `PipelineContext` to poll: `Module::Process()` handles one message per call and the
