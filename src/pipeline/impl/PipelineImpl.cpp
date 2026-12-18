@@ -97,7 +97,7 @@ ErrorCode Pipeline::Impl::Init() {
             messageQueueCapacity > std::numeric_limits<int>::max() - headroom
                 ? std::numeric_limits<int>::max()
                 : messageQueueCapacity + headroom;
-        auto queue = std::make_unique<MessageQueue>(edgeCapacity);
+        auto queue = std::make_shared<MessageQueue>(edgeCapacity);
         auto queueView = makeViewPtr(queue.get());
 
         std::string queueName = srcNode->name + " -> " + dstNode->name;
@@ -106,6 +106,9 @@ ErrorCode Pipeline::Impl::Init() {
         srcActorNode->AddOutputQueue(queueName, queueView);
         dstActorNode->AddInputQueue(queueName, queueView);
 
+        // One injection-path refusal counter per edge, created with the edge it
+        // belongs to; RunLoop does not touch it (a refusal is the only writer).
+        injectDropCounts.emplace(queue.get(), std::make_shared<std::atomic<std::uint64_t>>(0U));
         queues.push_back(std::move(queue));
 
         // Store actors in the order the graph exposes them. The edge list comes
@@ -122,7 +125,47 @@ ErrorCode Pipeline::Impl::Init() {
           actorModuleMap.size(), actorOrderedNodes.size());
 
     BuildTopologicalOrder();
+    // Last step: publish the immutable view Pipeline::GetSnapshot() reads, so a
+    // view is only ever visible once every member it mirrors is complete.
+    PublishSnapshotView();
     return ErrorCode::SUCCESS;
+}
+
+void Pipeline::Impl::PublishSnapshotView() {
+    std::shared_ptr<SnapshotView> view = std::make_shared<SnapshotView>();
+    view->name = graph ? graph->getName() : std::string();
+    view->context = context;
+    view->edgeQueues = queues;
+    view->edgeNames = queueNames;
+    view->actors = actorOrderedNodes;
+    // Shared handles, not copies of the counters: the injection thread keeps
+    // charging these after the view is published, and GetSnapshot() sums them with
+    // the dispatcher's per-edge counts.
+    view->injectDropCounts = injectDropCounts;
+    // Swap inside the lock and release the old view outside it: a reader may be
+    // holding the previous one, and its destructor (which can release the last
+    // reference to a queue) must not run under the lock.
+    std::shared_ptr<const SnapshotView> previous;
+    {
+        std::lock_guard<std::mutex> lock(snapshotMutex);
+        previous.swap(snapshotView);
+        snapshotView = view;
+    }
+}
+
+std::shared_ptr<const Pipeline::Impl::SnapshotView> Pipeline::Impl::AcquireSnapshotView() const {
+    std::lock_guard<std::mutex> lock(snapshotMutex);
+    return snapshotView;
+}
+
+void Pipeline::Impl::RetireSnapshotView() {
+    std::shared_ptr<const SnapshotView> retired;
+    {
+        std::lock_guard<std::mutex> lock(snapshotMutex);
+        retired.swap(snapshotView);
+    }
+    // `retired` is destroyed here, outside the lock; a reader that already copied
+    // the view keeps the queues and runtimes it points at alive.
 }
 
 ErrorCode Pipeline::Impl::ValidateMetricsLabels() const {
@@ -327,6 +370,16 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
             }
             const int capacity = queue->capacity();
             if (capacity > 0 && queue->getSize() >= static_cast<std::size_t>(capacity)) {
+                // The drop policy refused this message on THIS edge. Charge it to
+                // that edge, exactly as the dispatcher charges a module's own
+                // refused send, so EdgeSnapshot::droppedTotal reports one number
+                // per edge whichever producer fed it. Only a policy refusal is a
+                // drop: TryPush() under kBlock refuses because the CALLER asked
+                // not to wait, and the module path has no such case (it blocks),
+                // so counting it would make the two paths disagree.
+                if (policy == QueueFullPolicy::kDropCurrent) {
+                    RecordInjectDrop(queue.operator->());
+                }
                 return PushResult::kQueueFull;
             }
         }
@@ -341,7 +394,18 @@ PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Mes
             pushed = blocking ? queue->push(msg) : queue->tryPush(msg);
         }
         if (!pushed) {
-            return queue->isShutdown() ? PushResult::kClosed : PushResult::kQueueFull;
+            if (queue->isShutdown()) {
+                // Closing is not a policy drop: the queue charges it as a
+                // shutdown discard (EdgeSnapshot::discardedTotal).
+                return PushResult::kClosed;
+            }
+            if (policy == QueueFullPolicy::kDropCurrent) {
+                // The room pre-check above passed and the queue still refused:
+                // the consumer never freed a slot, so this is a policy drop of
+                // this edge and belongs in the same counter.
+                RecordInjectDrop(queue.operator->());
+            }
+            return PushResult::kQueueFull;
         }
     }
     return PushResult::kOk;

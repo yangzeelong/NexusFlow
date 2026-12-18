@@ -188,8 +188,8 @@ TEST(ThreadPoolTest, SnapshotReportsRoundsTurnsAndTheBlockedIdleSplit) {
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
     std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
 
-    // Pool stats are readable only while the pool exists: Stop() destroys it and
-    // the snapshot turns into zeros.
+    // Pool stats are readable while the pool runs and survive Stop() as the
+    // final counters of the most recent run until the next Start() clears them.
     const ThreadPoolSnapshot stats = pipeline->GetThreadPoolStats();
     EXPECT_GT(stats.rounds, 0u) << "a pooled run must have executed rounds";
     EXPECT_GT(stats.turns, 0u) << "a pooled run must have completed work turns";
@@ -199,8 +199,25 @@ TEST(ThreadPoolTest, SnapshotReportsRoundsTurnsAndTheBlockedIdleSplit) {
         << "an idle round is still a round";
 
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_EQ(pipeline->GetThreadPoolStats().turns, 0u)
-        << "Stop() destroys the pool, so its counters are gone";
+    const ThreadPoolSnapshot afterStop = pipeline->GetThreadPoolStats();
+    EXPECT_GE(afterStop.rounds, stats.rounds)
+        << "Stop() captures the pool's final counters before releasing it";
+    EXPECT_GE(afterStop.turns, stats.turns)
+        << "Stop() preserves the run's turn count for post-stop inspection";
+    EXPECT_LE(afterStop.blockedRounds, afterStop.rounds);
+    EXPECT_LE(afterStop.idleRounds, afterStop.rounds);
+
+    // Starting a new run clears the previous run's captured pool counters: when
+    // the new run uses dedicated threads (pool size 0), GetThreadPoolStats()
+    // reports all zeros again instead of stale numbers from the pooled run.
+    pipeline->GetContext()->WithThreadPoolSize(0);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    const ThreadPoolSnapshot nextRun = pipeline->GetThreadPoolStats();
+    EXPECT_EQ(nextRun.rounds, 0u);
+    EXPECT_EQ(nextRun.turns, 0u);
+    EXPECT_EQ(nextRun.blockedRounds, 0u);
+    EXPECT_EQ(nextRun.idleRounds, 0u);
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 }
 
 // kRoundRobin deals stages out one by one instead of in contiguous blocks; the

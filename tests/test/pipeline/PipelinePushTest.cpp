@@ -43,6 +43,35 @@ protected:
     }
 };
 
+// Answers IsPassiveSource() from a member that only Init() writes, so the two
+// possible freeze points are distinguishable: the constructor value is false and
+// the post-Init() value is true. A decision cached at build time would leave the
+// source unpushable; a decision cached in Start() (after every Module::Init())
+// makes it pushable, and the flips afterwards must have no effect.
+class InitDecidesPassiveSourceModule : public Module {
+public:
+    explicit InitDecidesPassiveSourceModule(const std::string& name) : Module(name) {}
+
+    bool IsPassiveSource() const override { return m_passive.load(std::memory_order_acquire); }
+
+    void SetPassive(bool passive) { m_passive.store(passive, std::memory_order_release); }
+
+    bool InitRan() const { return m_initRan; }
+
+protected:
+    ErrorCode Init() override {
+        m_initRan = true;
+        m_passive.store(true, std::memory_order_release);
+        return ErrorCode::SUCCESS;
+    }
+
+    void Process(Message& inputMessage) override { (void)inputMessage; }
+
+private:
+    std::atomic<bool> m_passive{false};
+    bool m_initRan = false;
+};
+
 class CountingSinkModule : public Module {
 public:
     explicit CountingSinkModule(const std::string& name) : Module(name) {}
@@ -201,6 +230,41 @@ TEST(PipelinePushTest, PushRejectsAnActiveSource) {
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
 
     EXPECT_EQ(pipeline->Push("source", MakeMessage(1)), PushResult::kNotPassiveSource);
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+}
+
+// The passive-source decision is taken once, in Start(), after every
+// Module::Init() has run (ADR-011). Both halves of that are checked: a source
+// whose answer only becomes true inside Init() is still pushable, so the
+// decision is not frozen at construction time; and flipping the answer while
+// the pipeline runs changes nothing, so it is not re-read per message.
+TEST(PipelinePushTest, PassiveSourceDecisionIsFrozenAfterInitAndNotReevaluated) {
+    auto source = std::make_shared<InitDecidesPassiveSourceModule>("source");
+    EXPECT_FALSE(source->IsPassiveSource()) << "the member starts false; only Init() writes it";
+
+    auto sink     = std::make_shared<CountingSinkModule>("sink");
+    auto pipeline = BuildTwoStagePipeline(source, sink, 8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_TRUE(source->InitRan());
+    ASSERT_TRUE(source->IsPassiveSource()) << "Init() is what flips the answer";
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    ASSERT_EQ(pipeline->Push("source", MakeMessage(1)), PushResult::kOk)
+        << "the decision was cached before Init() ran";
+    EXPECT_TRUE(WaitForReceived(*sink, 1, 2000));
+
+    // Frozen at Start(): a module that flips its own answer at run time must not
+    // change the admission result any more.
+    source->SetPassive(false);
+    EXPECT_EQ(pipeline->Push("source", MakeMessage(2)), PushResult::kOk)
+        << "the decision is frozen in Start() and must not be re-read per message";
+    EXPECT_TRUE(WaitForReceived(*sink, 2, 2000));
+
+    source->SetPassive(true);
+    EXPECT_EQ(pipeline->Push("source", MakeMessage(3)), PushResult::kOk);
+    EXPECT_TRUE(WaitForReceived(*sink, 3, 2000));
+
     EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 }
 
@@ -396,4 +460,60 @@ TEST(PipelinePushTest, StopWakesBlockedPushAndWaitsForItToExit) {
     EXPECT_LE(after.edges[0].pushedTotal,
               after.edges[0].poppedTotal + after.edges[0].size + after.edges[0].droppedTotal +
                   after.edges[0].discardedTotal);
+}
+
+// External injection under kDropCurrent must account for refused messages in
+// EdgeSnapshot::droppedTotal just like a module's Dispatcher does. Conversely,
+// TryPush() under kBlock refuses because the caller asked not to wait, not
+// because of a drop policy, so it must not increment droppedTotal.
+TEST(PipelinePushTest, DropCurrentInjectionCountsRefusalsInEdgeDroppedTotal) {
+    {
+        auto source = std::make_shared<PassiveSourceModule>("drop-src");
+        auto sink = std::make_shared<GateSinkModule>("drop-sink");
+        auto pipeline = BuildTwoStagePipeline(source, sink, 1);
+        ASSERT_NE(pipeline, nullptr);
+        pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
+        ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+        ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+        ASSERT_EQ(pipeline->Push("drop-src", MakeMessage(1)), PushResult::kOk);
+        ASSERT_TRUE(WaitForFirstPopped(*pipeline, 2000));
+        ASSERT_EQ(pipeline->Push("drop-src", MakeMessage(2)), PushResult::kOk);
+
+        // Edge is now full (capacity 1): both TryPush and Push must refuse and
+        // charge the refusal to EdgeSnapshot::droppedTotal.
+        EXPECT_EQ(pipeline->TryPush("drop-src", MakeMessage(3)), PushResult::kQueueFull);
+        EXPECT_EQ(pipeline->Push("drop-src", MakeMessage(4)), PushResult::kQueueFull);
+
+        const PipelineSnapshot mid = pipeline->GetSnapshot();
+        ASSERT_EQ(mid.edges.size(), std::size_t(1));
+        EXPECT_EQ(mid.edges[0].droppedTotal, static_cast<std::uint64_t>(2));
+
+        sink->Release();
+        EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+        EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+    }
+
+    {
+        auto source = std::make_shared<PassiveSourceModule>("block-src");
+        auto sink = std::make_shared<GateSinkModule>("block-sink");
+        auto pipeline = BuildTwoStagePipeline(source, sink, 1);
+        ASSERT_NE(pipeline, nullptr);
+        ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+        ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+        ASSERT_EQ(pipeline->Push("block-src", MakeMessage(1)), PushResult::kOk);
+        ASSERT_TRUE(WaitForFirstPopped(*pipeline, 2000));
+        ASSERT_EQ(pipeline->Push("block-src", MakeMessage(2)), PushResult::kOk);
+        EXPECT_EQ(pipeline->TryPush("block-src", MakeMessage(3)), PushResult::kQueueFull);
+
+        const PipelineSnapshot mid = pipeline->GetSnapshot();
+        ASSERT_EQ(mid.edges.size(), std::size_t(1));
+        EXPECT_EQ(mid.edges[0].droppedTotal, static_cast<std::uint64_t>(0))
+            << "TryPush() under kBlock is a caller back-off, not a policy drop";
+
+        sink->Release();
+        EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+        EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+    }
 }

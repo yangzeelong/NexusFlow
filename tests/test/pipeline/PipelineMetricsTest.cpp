@@ -541,4 +541,53 @@ TEST(PipelineMetricsTest, SnapshotCountersNeverRegressWhileThePipelineRuns) {
     EXPECT_GE(sinkProcessed + sourceDropped + edgeDiscarded, static_cast<std::uint64_t>(source->Emitted()));
 }
 
+// GetSnapshot(), ResetMetrics(), GetContext() and GetThreadPoolStats() are
+// documented safe to call concurrently with Stop() and DeInit(). SnapshotView
+// pins the queues, actors and context while a reader holds it so DeInit()
+// clearing Impl members cannot cause a use-after-free.
+TEST(PipelineMetricsTest, GetSnapshotAndResetWatermarksAreSafeAcrossStopAndDeInit) {
+    constexpr int kIterations = 25;
+    for (int iter = 0; iter < kIterations; ++iter) {
+        auto source = std::make_shared<MetricsStreamSourceModule>("uaf-source");
+        auto sink = std::make_shared<MetricsSinkModule>("uaf-sink");
+        auto pipeline = PipelineBuilder()
+                            .AddModule(source)
+                            .AddModule(sink)
+                            .Connect("uaf-source", "uaf-sink")
+                            .Build(8);
+        ASSERT_NE(pipeline, nullptr);
+        ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+        ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+        std::atomic<bool> stopReader{false};
+        std::atomic<int> snapshotsRead{0};
+        std::thread reader([&]() {
+            while (!stopReader.load(std::memory_order_acquire)) {
+                const PipelineSnapshot snap = pipeline->GetSnapshot();
+                (void)snap.edges.size();
+                (void)snap.modules.size();
+                pipeline->ResetMetrics();
+                (void)pipeline->GetContext();
+                (void)pipeline->GetThreadPoolStats();
+                snapshotsRead.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+
+        while (snapshotsRead.load(std::memory_order_relaxed) < 5) {
+            std::this_thread::yield();
+        }
+        ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+        ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+
+        stopReader.store(true, std::memory_order_release);
+        reader.join();
+
+        EXPECT_GT(snapshotsRead.load(std::memory_order_relaxed), 0);
+        const PipelineSnapshot afterDeInit = pipeline->GetSnapshot();
+        EXPECT_TRUE(afterDeInit.edges.empty());
+        EXPECT_TRUE(afterDeInit.modules.empty());
+        EXPECT_EQ(pipeline->GetContext(), nullptr);
+    }
+}
+
 } // namespace
