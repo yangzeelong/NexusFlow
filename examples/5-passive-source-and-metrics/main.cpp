@@ -134,7 +134,7 @@ int main() {
             throw std::runtime_error("DeInit() failed");
         }
         for (const auto& metric : context->GetMetrics().GetAllSummaries()) {
-            LOG_INFO("metric {}: count={} avg={:.3f} ms", metric.name, metric.count, metric.average);
+            LOG_INFO("metric {}: items={} avg={:.3f} ms", metric.name, metric.itemsTotal, metric.average);
         }
     } catch (const std::exception& e) {
         LOG_CRITICAL("An exception occurred: {}", e.what());

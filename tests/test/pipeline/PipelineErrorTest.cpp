@@ -1,6 +1,7 @@
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Module.hpp>
+#include <nexusflow/ModuleFactory.hpp>
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow/PipelineContext.hpp>
@@ -126,9 +127,10 @@ TEST(PipelineErrorTest, InvalidDownstreamBatchConfigLeavesPipelineNotRunning) {
         ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
 
         // Preflight failure must leave no workers running and the Push gate
-        // closed; a retry reports the same validation error.
+        // closed; Stop() is an idempotent no-op SUCCESS and a retry reports the
+        // same validation error.
         EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
-        EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP);
+        EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
         EXPECT_EQ(pipeline->TryPush("source", MakeMessage(1)), PushResult::kNotRunning);
         EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
         EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
@@ -184,12 +186,12 @@ TEST(PipelineErrorTest, BuilderRejectsCycle) {
 }
 
 // Queue depth belongs to the pipeline, not to the framework: a caller that
-// forgets to state it gets a refusal, not someone else's default.
+// forgets to state it gets a refusal, not someone else's default. The forgetting
+// itself is a compile error now -- Build() without a capacity is deleted.
 TEST(PipelineErrorTest, BuilderRefusesToGuessAnEdgeCapacity) {
     auto source = std::make_shared<NoOpSourceModule>("source");
     auto sink = std::make_shared<NoOpSinkModule>("sink");
 
-    EXPECT_EQ(PipelineBuilder().AddModule(source).AddModule(sink).Connect("source", "sink").Build(), nullptr);
     EXPECT_EQ(PipelineBuilder().AddModule(source).AddModule(sink).Connect("source", "sink").Build(0), nullptr);
     EXPECT_EQ(PipelineBuilder().AddModule(source).AddModule(sink).Connect("source", "sink").Build(-4), nullptr);
 }
@@ -216,6 +218,122 @@ TEST(PipelineErrorTest, BuilderStillBuildsAValidPipeline) {
                                              .Build(8);
     ASSERT_NE(pipeline, nullptr);
     EXPECT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+}
+
+namespace {
+
+class RejectingConfigModule : public Module {
+public:
+    explicit RejectingConfigModule(const std::string& name) : Module(name) {}
+
+    ErrorCode Configure(const Config& config) override {
+        if (config.GetValueOrDefault<bool>("reject", false)) {
+            return ErrorCode::UNINITIALIZED_ERROR;
+        }
+        return ErrorCode::SUCCESS;
+    }
+
+protected:
+    void Process(Message&) override {}
+};
+
+} // namespace
+
+TEST(PipelineErrorTest, FactoriesReportFailureCodesAndLeaveOutCodeUntouchedOnSuccess) {
+    // 1. Pipeline::CreateFromYaml
+    ErrorCode code = ErrorCode::SUCCESS;
+    EXPECT_EQ(Pipeline::CreateFromYaml("missing_factory_outcode_test.yaml", &code), nullptr);
+    EXPECT_EQ(code, ErrorCode::FAILED_TO_OPEN_FILE);
+
+    TempYamlFile badYaml("graph: [unterminated");
+    code = ErrorCode::SUCCESS;
+    EXPECT_EQ(Pipeline::CreateFromYaml(badYaml.Path(), &code), nullptr);
+    EXPECT_EQ(code, ErrorCode::UNINITIALIZED_ERROR);
+
+    TempYamlFile noCapYaml(
+        "graph:\n"
+        "  name: NoCap\n"
+        "  modules:\n"
+        "    - name: a\n"
+        "      class: NoOpSourceModule\n"
+        "    - name: b\n"
+        "      class: NoOpSinkModule\n"
+        "  connections:\n"
+        "    - from: a\n"
+        "      to: b\n");
+    code = ErrorCode::SUCCESS;
+    EXPECT_EQ(Pipeline::CreateFromYaml(noCapYaml.Path(), &code), nullptr);
+    EXPECT_EQ(code, ErrorCode::FAILURE);
+
+    // 2. PipelineBuilder::Build
+    auto source = std::make_shared<NoOpSourceModule>("outcode-src");
+    auto sink = std::make_shared<NoOpSinkModule>("outcode-sink");
+    code = ErrorCode::SUCCESS;
+    EXPECT_EQ(PipelineBuilder().AddModule(source).AddModule(sink).Connect("outcode-src", "outcode-sink").Build(0, &code),
+              nullptr);
+    EXPECT_EQ(code, ErrorCode::FAILURE);
+
+    ErrorCode sentinel = ErrorCode::FAILED_TO_OPEN_FILE;
+    auto okPipeline =
+        PipelineBuilder().AddModule(source).AddModule(sink).Connect("outcode-src", "outcode-sink").Build(8, &sentinel);
+    ASSERT_NE(okPipeline, nullptr);
+    EXPECT_EQ(sentinel, ErrorCode::FAILED_TO_OPEN_FILE) << "successful Build() must leave *outCode untouched";
+
+    // 3. ModuleFactory::CreateModule
+    auto& factory = ModuleFactory::GetInstance();
+    factory.Register<RejectingConfigModule>("RejectingConfigModuleForOutCodeTest");
+
+    code = ErrorCode::SUCCESS;
+    EXPECT_EQ(factory.CreateModule("UnknownClassForOutCodeTest", "u", Config(), &code), nullptr);
+    EXPECT_EQ(code, ErrorCode::FAILURE);
+
+    Config rejectCfg;
+    rejectCfg.Add<bool>("reject", true);
+    code = ErrorCode::SUCCESS;
+    EXPECT_EQ(factory.CreateModule("RejectingConfigModuleForOutCodeTest", "r", rejectCfg, &code), nullptr);
+    EXPECT_EQ(code, ErrorCode::UNINITIALIZED_ERROR) << "Configure() failure code must propagate";
+
+    sentinel = ErrorCode::FAILED_TO_OPEN_FILE;
+    auto okMod = factory.CreateModule("RejectingConfigModuleForOutCodeTest", "ok", Config(), &sentinel);
+    ASSERT_NE(okMod, nullptr);
+    EXPECT_EQ(sentinel, ErrorCode::FAILED_TO_OPEN_FILE) << "successful CreateModule() must leave *outCode untouched";
+
+    // 4. Pipeline::CreateFromYaml propagates a module's Configure() ErrorCode.
+    TempYamlFile configureRejectYaml(
+        "graph:\n"
+        "  name: ConfigureReject\n"
+        "  messageQueueCapacity: 4\n"
+        "  modules:\n"
+        "    - name: a\n"
+        "      class: RejectingConfigModuleForOutCodeTest\n"
+        "      config:\n"
+        "        reject: true\n"
+        "    - name: b\n"
+        "      class: RejectingConfigModuleForOutCodeTest\n"
+        "  connections:\n"
+        "    - from: a\n"
+        "      to: b\n");
+    code = ErrorCode::SUCCESS;
+    EXPECT_EQ(Pipeline::CreateFromYaml(configureRejectYaml.Path(), &code), nullptr);
+    EXPECT_EQ(code, ErrorCode::UNINITIALIZED_ERROR)
+        << "CreateFromYaml() must propagate the failing module's Configure() ErrorCode";
+
+    TempYamlFile validYaml(
+        "graph:\n"
+        "  name: ValidYamlOutCode\n"
+        "  messageQueueCapacity: 4\n"
+        "  modules:\n"
+        "    - name: a\n"
+        "      class: RejectingConfigModuleForOutCodeTest\n"
+        "    - name: b\n"
+        "      class: RejectingConfigModuleForOutCodeTest\n"
+        "  connections:\n"
+        "    - from: a\n"
+        "      to: b\n");
+    sentinel = ErrorCode::FAILED_TO_OPEN_FILE;
+    auto okYaml = Pipeline::CreateFromYaml(validYaml.Path(), &sentinel);
+    ASSERT_NE(okYaml, nullptr);
+    EXPECT_EQ(sentinel, ErrorCode::FAILED_TO_OPEN_FILE) << "successful CreateFromYaml() must leave *outCode untouched";
 }
 
 } // namespace

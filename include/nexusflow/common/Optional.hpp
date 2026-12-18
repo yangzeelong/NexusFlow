@@ -4,15 +4,24 @@
 #include <memory>
 #include <type_traits>
 #include <stdexcept>
+#include <utility>
+
+namespace nexusflow {
+
+namespace detail {
 
 template <class T>
-struct is_always_false : std::false_type {};
+struct IsAlwaysFalse : std::false_type {};
 
-namespace {
-struct OptionalNullStruct {};
-} // namespace
+/// Tag type of an empty Optional. It is a plain tag and not a value of some T,
+/// because a non-template variable can only be accepted by every Optional<T>
+/// through a converting constructor.
+struct NullOptTag {};
 
-static constexpr OptionalNullStruct nullOpt{};
+} // namespace detail
+
+/// Empty-value tag: `Optional<T> value = nullOpt;`
+constexpr detail::NullOptTag nullOpt{};
 
 // Optional is a class template that provides a way to represent an optional value.
 // It can be used to avoid null pointer dereferencing and to handle cases where a value may or may not be present.
@@ -23,7 +32,7 @@ public:
     // Constructors and destructors
     Optional() noexcept : m_hasValue(false) {}
 
-    Optional(const OptionalNullStruct&) noexcept : m_hasValue(false) {}
+    Optional(const detail::NullOptTag&) noexcept : m_hasValue(false) {}
 
     Optional(T value) : m_hasValue(true) { new (&m_value) T(std::move(value)); }
 
@@ -144,12 +153,14 @@ private:
 
 template <class T>
 class Optional<T*> {
-    static_assert(is_always_false<T>::value, "Not Support Pointer Type Now.");
+    static_assert(detail::IsAlwaysFalse<T>::value, "Not Support Pointer Type Now.");
 };
 
 template <class T>
 class Optional<std::reference_wrapper<T>> {
-    static_assert(is_always_false<T>::value, "Not Support Refernce Type Now.");
+    static_assert(detail::IsAlwaysFalse<T>::value, "Not Support Refernce Type Now.");
 };
+
+} // namespace nexusflow
 
 #endif // NEXUSFLOW_COMMON_OPTIONAL_HPP_

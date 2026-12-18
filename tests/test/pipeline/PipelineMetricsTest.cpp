@@ -426,7 +426,7 @@ TEST(PipelineMetricsTest, SnapshotNamesEdgesAndRendersALine) {
 }
 
 // maxSize is a water mark, so it survives the queue draining but starts over
-// after ResetMetrics(), while the counters keep accumulating.
+// after ResetWatermarks(), while the counters keep accumulating.
 TEST(PipelineMetricsTest, ResetMetricsClearsOnlyTheWaterMark) {
     auto source = std::make_shared<MetricsSourceModule>("reset-source");
     auto sink = std::make_shared<MetricsSinkModule>("reset-sink");
@@ -447,7 +447,7 @@ TEST(PipelineMetricsTest, ResetMetricsClearsOnlyTheWaterMark) {
     ASSERT_GE(before.edges[0].maxSize, std::size_t(1));
     const std::uint64_t pushedBefore = before.edges[0].pushedTotal;
 
-    pipeline->ResetMetrics();
+    pipeline->ResetWatermarks();
     const PipelineSnapshot after = pipeline->GetSnapshot();
     // The water mark restarts from whatever is still queued: after a stop that
     // is usually nothing, but a sink that left a backlog makes it that backlog.
@@ -541,7 +541,7 @@ TEST(PipelineMetricsTest, SnapshotCountersNeverRegressWhileThePipelineRuns) {
     EXPECT_GE(sinkProcessed + sourceDropped + edgeDiscarded, static_cast<std::uint64_t>(source->Emitted()));
 }
 
-// GetSnapshot(), ResetMetrics(), GetContext() and GetThreadPoolStats() are
+// GetSnapshot(), ResetWatermarks(), GetContext() and GetThreadPoolStats() are
 // documented safe to call concurrently with Stop() and DeInit(). SnapshotView
 // pins the queues, actors and context while a reader holds it so DeInit()
 // clearing Impl members cannot cause a use-after-free.
@@ -569,7 +569,7 @@ TEST(PipelineMetricsTest, GetSnapshotAndResetWatermarksAreSafeAcrossStopAndDeIni
                 const PipelineSnapshot snap = pipeline->GetSnapshot();
                 (void)snap.edges.size();
                 (void)snap.modules.size();
-                pipeline->ResetMetrics();
+                pipeline->ResetWatermarks();
                 (void)pipeline->GetContext();
                 (void)pipeline->GetThreadPoolStats();
                 snapshotsRead.fetch_add(1, std::memory_order_relaxed);
@@ -591,6 +591,26 @@ TEST(PipelineMetricsTest, GetSnapshotAndResetWatermarksAreSafeAcrossStopAndDeIni
         EXPECT_TRUE(afterDeInit.modules.empty());
         EXPECT_EQ(pipeline->GetContext(), nullptr);
     }
+}
+
+TEST(PipelineMetricsTest, SnapshotAppendToMatchesToStringAndPreservesPrefix) {
+    auto source = std::make_shared<MetricsSourceModule>("append-source");
+    auto sink = std::make_shared<MetricsSinkModule>("append-sink");
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("append-source", "append-sink")
+                        .Build(4);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+
+    const PipelineSnapshot snapshot = pipeline->GetSnapshot();
+    const std::string rendered = snapshot.ToString();
+    std::string buffer = "[prefix] ";
+    snapshot.AppendTo(buffer);
+    EXPECT_EQ(buffer, "[prefix] " + rendered);
+
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
 } // namespace

@@ -8,7 +8,7 @@
 #include <mutex>
 #include <ostream>
 #include <sstream>
-#include <stdexcept> // for std::runtime_error
+#include <stdexcept> // for std::logic_error
 #include <string>
 #include <type_traits>
 #include <typeindex>
@@ -295,11 +295,21 @@ public:
 
     // --- Reference-based (throwing) accessors ---
 
+    /**
+     * @brief Reads the payload as T.
+     *
+     * Contract: the caller must know the payload type -- asking the wrong type,
+     * or reading an empty Message, is a programmer error rather than a runtime
+     * condition, so it throws std::logic_error like every other contract
+     * violation in the framework (Message::Clone() on a non-cloneable payload,
+     * Module's one-output-per-Process() rule).
+     * @throws std::logic_error if the Message is empty or holds another type.
+     */
     template <typename T>
     const T& Borrow() const {
         if (!HasType<T>()) {
-            throw std::runtime_error("Message type mismatch or empty. Requested: " + std::string(typeid(T).name()) +
-                                     ", Actual: " + (m_content ? m_content->getTypeIndex().name() : "[null]"));
+            throw std::logic_error("Message type mismatch or empty. Requested: " + std::string(typeid(T).name()) +
+                                   ", Actual: " + (m_content ? m_content->getTypeIndex().name() : "[null]"));
         }
         return static_cast<const Model<T>*>(m_content.get())->m_data;
     }
@@ -309,13 +319,17 @@ public:
      *
      * Writes the payload held by this Message. No detach happens: if other
      * Messages share the holder, they see this change too.
-     * @throws std::runtime_error if the Message is empty or holds another type.
+     *
+     * Contract: same as Borrow() -- the payload type is the caller's
+     * responsibility, so a mismatch is a std::logic_error and not a runtime
+     * error.
+     * @throws std::logic_error if the Message is empty or holds another type.
      */
     template <typename T>
     T& Mut() {
         if (!HasType<T>()) {
-            throw std::runtime_error("Message type mismatch or empty. Requested: " + std::string(typeid(T).name()) +
-                                     ", Actual: " + (m_content ? m_content->getTypeIndex().name() : "[null]"));
+            throw std::logic_error("Message type mismatch or empty. Requested: " + std::string(typeid(T).name()) +
+                                   ", Actual: " + (m_content ? m_content->getTypeIndex().name() : "[null]"));
         }
         return static_cast<Model<T>*>(m_content.get())->m_data;
     }

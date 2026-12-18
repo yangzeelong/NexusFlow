@@ -19,7 +19,7 @@ TEST(MetricsTest, CountsOneItemPerMeasurementByDefault) {
 
     Summary stats;
     ASSERT_TRUE(metrics.GetSummary("test.aggregate", stats));
-    EXPECT_EQ(stats.count, 2U);
+    EXPECT_EQ(stats.itemsTotal, 2U);
     EXPECT_DOUBLE_EQ(stats.sum, 30.0);
     EXPECT_DOUBLE_EQ(stats.average, 15.0);
     EXPECT_DOUBLE_EQ(stats.last, 20.0);
@@ -40,7 +40,7 @@ TEST(MetricsTest, DeclaredItemsNormalizeEveryDuration) {
 
     Summary stats;
     ASSERT_TRUE(metrics.GetSummary("test.batch", stats));
-    EXPECT_EQ(stats.count, 12U);
+    EXPECT_EQ(stats.itemsTotal, 12U);
     EXPECT_DOUBLE_EQ(stats.sum, 120.0);
     EXPECT_DOUBLE_EQ(stats.average, 10.0);
     EXPECT_DOUBLE_EQ(stats.last, 10.0);
@@ -90,7 +90,7 @@ TEST(MetricsTest, SupportsScopedAndIncrementedItems) {
     EXPECT_GT(elapsedMs, 0.0);
     Summary stats;
     ASSERT_TRUE(metrics.GetSummary("test.scoped", stats));
-    EXPECT_EQ(stats.count, 5U);
+    EXPECT_EQ(stats.itemsTotal, 5U);
     EXPECT_DOUBLE_EQ(stats.sum, elapsedMs);
     EXPECT_DOUBLE_EQ(stats.average, elapsedMs / 5.0);
     EXPECT_DOUBLE_EQ(stats.last, elapsedMs / 5.0);
@@ -102,7 +102,7 @@ TEST(MetricsTest, SupportsScopedAndIncrementedItems) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     ASSERT_TRUE(metrics.GetSummary("test.raii", stats));
-    EXPECT_EQ(stats.count, 1U);
+    EXPECT_EQ(stats.itemsTotal, 1U);
     EXPECT_GT(stats.sum, 0.0);
 
     {
@@ -112,7 +112,7 @@ TEST(MetricsTest, SupportsScopedAndIncrementedItems) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     ASSERT_TRUE(metrics.GetSummary("test.every-call", stats));
-    EXPECT_EQ(stats.count, 1U);
+    EXPECT_EQ(stats.itemsTotal, 1U);
 
     // Two measurements that declare nothing count two items.
     metrics.StartTimer("test.two-calls", TimerPrintPolicy::EveryMs(1000));
@@ -120,7 +120,7 @@ TEST(MetricsTest, SupportsScopedAndIncrementedItems) {
     metrics.StartTimer("test.two-calls", TimerPrintPolicy::EveryMs(1000));
     metrics.EndTimer("test.two-calls");
     ASSERT_TRUE(metrics.GetSummary("test.two-calls", stats));
-    EXPECT_EQ(stats.count, 2U);
+    EXPECT_EQ(stats.itemsTotal, 2U);
 }
 
 TEST(MetricsTest, ReportingPoliciesDoNotAffectAggregation) {
@@ -138,7 +138,7 @@ TEST(MetricsTest, ReportingPoliciesDoNotAffectAggregation) {
 
     Summary stats;
     ASSERT_TRUE(metrics.GetSummary("test.interval", stats));
-    EXPECT_EQ(stats.count, 9U);
+    EXPECT_EQ(stats.itemsTotal, 9U);
     EXPECT_GT(stats.sum, 0.0);
 }
 
@@ -160,13 +160,13 @@ TEST(MetricsTest, AggregationIsThreadSafe) {
 
     Summary stats;
     ASSERT_TRUE(metrics.GetSummary("test.concurrent", stats));
-    EXPECT_EQ(stats.count, static_cast<std::uint64_t>(kThreadCount * kItemsPerThread * 3));
+    EXPECT_EQ(stats.itemsTotal, static_cast<std::uint64_t>(kThreadCount * kItemsPerThread * 3));
     EXPECT_DOUBLE_EQ(stats.sum,
                      static_cast<double>(kThreadCount * kItemsPerThread * 2));
     // 2 ms per measurement spread over 3 items.
     EXPECT_DOUBLE_EQ(stats.average, 2.0 / 3.0);
     EXPECT_DOUBLE_EQ(stats.max, 2.0 / 3.0);
-    // Each AddSample call records one window sample; items only scale count/sum.
+    // Each AddSample call records one window sample; items only scale itemsTotal/sum.
     EXPECT_EQ(stats.windowSamples,
               static_cast<std::uint64_t>(kThreadCount * kItemsPerThread));
 }
@@ -179,7 +179,7 @@ TEST(MetricsTest, RepeatedSampleNamesAccumulateInOneSeries) {
 
     Summary stats;
     ASSERT_TRUE(metrics.GetSummary("test.name", stats));
-    EXPECT_EQ(stats.count, 2U);
+    EXPECT_EQ(stats.itemsTotal, 2U);
     EXPECT_DOUBLE_EQ(stats.sum, 30.0);
     EXPECT_DOUBLE_EQ(stats.min, 10.0);
     EXPECT_DOUBLE_EQ(stats.max, 20.0);
@@ -202,7 +202,7 @@ TEST(MetricsTest, ScopeTimerRecordsCallSiteAcrossReset) {
 
     Summary stats;
     ASSERT_TRUE(metrics.GetSummary("test.scope", stats));
-    EXPECT_EQ(stats.count, 1U);
+    EXPECT_EQ(stats.itemsTotal, 1U);
     EXPECT_GT(stats.sum, 0.0);
     EXPECT_FALSE(stats.file.empty());
     EXPECT_GT(stats.line, 0);
@@ -217,7 +217,7 @@ TEST(MetricsTest, ScopeTimerRecordsCallSiteAcrossReset) {
     metrics.IncrementTimerItems("test.scope", 6);
     metrics.EndTimer("test.scope");
     ASSERT_TRUE(metrics.GetSummary("test.scope", stats));
-    EXPECT_EQ(stats.count, 10U);
+    EXPECT_EQ(stats.itemsTotal, 10U);
     EXPECT_EQ(stats.file, __FILE__);
     EXPECT_EQ(stats.line, expectedLine);
 }
@@ -251,7 +251,7 @@ TEST(MetricsTest, PercentilesCarryTheirWindow) {
 
     Summary stats;
     ASSERT_TRUE(metrics.GetSummary("test.percentile.window", stats));
-    EXPECT_EQ(stats.count, 100U);
+    EXPECT_EQ(stats.itemsTotal, 100U);
     EXPECT_DOUBLE_EQ(stats.p95, 94.0);
     EXPECT_DOUBLE_EQ(stats.p99, 98.0);
     EXPECT_LT(stats.p95, stats.p99)
@@ -279,11 +279,33 @@ TEST(MetricsTest, WindowStopsGrowingAtItsCapacity) {
 
     Summary stats;
     ASSERT_TRUE(metrics.GetSummary("test.percentile.capacity", stats));
-    EXPECT_EQ(stats.count, 2000U);
+    EXPECT_EQ(stats.itemsTotal, 2000U);
     EXPECT_EQ(stats.windowSamples, 1024U);
     EXPECT_DOUBLE_EQ(stats.sum, 10784.0);
     EXPECT_DOUBLE_EQ(stats.min, 1.0);
     EXPECT_DOUBLE_EQ(stats.max, 10.0);
     EXPECT_DOUBLE_EQ(stats.p95, 10.0);
     EXPECT_DOUBLE_EQ(stats.p99, 10.0);
+
+    // The window size is a constructor argument, not a compile-time constant:
+    // a narrower instance keeps only its last four samples while the item total
+    // still counts every measurement.
+    Metrics narrow(4);
+    for (int i = 0; i < 10; ++i) {
+        narrow.AddSample("test.percentile.narrow", 1.0);
+    }
+    Summary narrowStats;
+    ASSERT_TRUE(narrow.GetSummary("test.percentile.narrow", narrowStats));
+    EXPECT_EQ(narrowStats.itemsTotal, 10U);
+    EXPECT_EQ(narrowStats.windowSamples, 4U);
+
+    // Zero capacity clamps to 1 so the window remains non-empty and never divides by zero.
+    Metrics zeroCap(0);
+    zeroCap.AddSample("test.percentile.zero", 5.0);
+    zeroCap.AddSample("test.percentile.zero", 9.0);
+    Summary zeroStats;
+    ASSERT_TRUE(zeroCap.GetSummary("test.percentile.zero", zeroStats));
+    EXPECT_EQ(zeroStats.itemsTotal, 2U);
+    EXPECT_EQ(zeroStats.windowSamples, 1U);
+    EXPECT_DOUBLE_EQ(zeroStats.p99, 9.0);
 }

@@ -67,25 +67,35 @@ PipelineBuilder& PipelineBuilder::SetModuleConfig(const std::string& moduleName,
     return *this;
 }
 
-std::unique_ptr<Pipeline> PipelineBuilder::Build() {
-    LOG_ERROR("PipelineBuilder::Build() needs the edge queue capacity: call Build(capacity).");
-    return nullptr;
+namespace {
+
+/// Writes the failure reason only when the caller asked for it.
+void ReportFailure(ErrorCode* outCode, ErrorCode code) {
+    if (outCode != nullptr) {
+        *outCode = code;
+    }
 }
 
-std::unique_ptr<Pipeline> PipelineBuilder::Build(int edgeQueueCapacity) {
+} // namespace
+
+std::unique_ptr<Pipeline> PipelineBuilder::Build(int edgeQueueCapacity, ErrorCode* outCode) {
     if (!m_pImpl) {
-        return nullptr; // Builder has been consumed
+        // Builder has been consumed
+        ReportFailure(outCode, ErrorCode::FAILURE);
+        return nullptr;
     }
 
     if (edgeQueueCapacity <= 0) {
         LOG_ERROR("PipelineBuilder::Build({}) needs a positive edge queue capacity; refusing to build a pipeline "
                   "without one.",
                   edgeQueueCapacity);
+        ReportFailure(outCode, ErrorCode::FAILURE);
         return nullptr;
     }
 
     if (m_pImpl->modules.empty()) {
         LOG_ERROR("PipelineBuilder::Build() called without any module.");
+        ReportFailure(outCode, ErrorCode::FAILURE);
         return nullptr;
     }
 
@@ -118,6 +128,7 @@ std::unique_ptr<Pipeline> PipelineBuilder::Build(int edgeQueueCapacity) {
     if (m_pImpl->connections.empty() && m_pImpl->modules.size() > 1) {
         LOG_ERROR("PipelineBuilder has {} modules but no connections; refusing to build a disconnected pipeline.",
                   m_pImpl->modules.size());
+        ReportFailure(outCode, ErrorCode::FAILURE);
         return nullptr;
     }
 
@@ -130,6 +141,7 @@ std::unique_ptr<Pipeline> PipelineBuilder::Build(int edgeQueueCapacity) {
 
         if (fromIt == nodeLookupMap.end() || toIt == nodeLookupMap.end()) {
             LOG_ERROR("Connection '{} -> {}' references a module that was not added to the builder.", fromName, toName);
+            ReportFailure(outCode, ErrorCode::FAILURE);
             return nullptr;
         }
 
@@ -153,6 +165,7 @@ std::unique_ptr<Pipeline> PipelineBuilder::Build(int edgeQueueCapacity) {
             if (entry.second == 0) {
                 LOG_ERROR("Module '{}' is connected to nothing; every module in a pipeline needs at least one edge.",
                           entry.first);
+                ReportFailure(outCode, ErrorCode::FAILURE);
                 return nullptr;
             }
         }
@@ -161,6 +174,7 @@ std::unique_ptr<Pipeline> PipelineBuilder::Build(int edgeQueueCapacity) {
     // --- Step 5: Check for cycles ---
     if (graph->hasCycle()) {
         LOG_ERROR("The graph built from the builder contains a cycle; refusing to build the pipeline.");
+        ReportFailure(outCode, ErrorCode::FAILURE);
         return nullptr;
     }
 
@@ -172,7 +186,8 @@ std::unique_ptr<Pipeline> PipelineBuilder::Build(int edgeQueueCapacity) {
     m_pImpl.reset(); // Consume the builder
 
     if (code != ErrorCode::SUCCESS) {
-        LOG_ERROR("Failed to initialize the pipeline built from the builder's modules.");
+        LOG_ERROR("Failed to initialize the pipeline built from the builder's modules: {}.", ToString(code));
+        ReportFailure(outCode, code);
         return nullptr;
     }
     return pipeline;

@@ -42,9 +42,12 @@ public:
     struct QueueStats {
         std::size_t size = 0;
         std::size_t capacity = 0; // 0 means unbounded
-        std::size_t highWaterMark = 0;
-        std::uint64_t pushed = 0;
-        std::uint64_t popped = 0;
+        /// Deepest backlog seen since the last reset (a water mark).
+        std::size_t maxSize = 0;
+        /// Items pushed into the queue (cumulative count).
+        std::uint64_t pushedTotal = 0;
+        /// Items popped out of the queue (cumulative count).
+        std::uint64_t poppedTotal = 0;
         /// Items evicted by pushEvictOldest() (the kDropOldest policy).
         std::uint64_t evictedTotal = 0;
         /// Pushes refused because the queue was already shut down.
@@ -61,9 +64,9 @@ public:
         QueueStats counters;
         counters.size = m_queue.size();
         counters.capacity = m_capacity < 0 ? 0 : static_cast<std::size_t>(m_capacity);
-        counters.highWaterMark = m_highWaterMark;
-        counters.pushed = m_pushed;
-        counters.popped = m_popped;
+        counters.maxSize = m_maxSize;
+        counters.pushedTotal = m_pushedTotal;
+        counters.poppedTotal = m_poppedTotal;
         counters.evictedTotal = m_evictedTotal;
         counters.closedPushRejectedTotal = m_closedPushRejectedTotal;
         counters.clearedTotal = m_clearedTotal;
@@ -93,7 +96,7 @@ public:
      */
     void resetHighWaterMark() {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_highWaterMark = m_queue.size();
+        m_maxSize = m_queue.size();
     }
 
     // Disable copy and move semantics to ensure a single owner.
@@ -266,10 +269,10 @@ public:
      * @return An Optional holding the item if the queue was not empty,
      *         otherwise nullOpt.
      */
-    Optional<T> tryPop() {
+    nexusflow::Optional<T> tryPop() {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_shutdown || m_queue.empty()) {
-            return nullOpt;
+            return nexusflow::nullOpt;
         }
         return PopLocked();
     }
@@ -349,9 +352,9 @@ private:
      */
     void PushLocked(T&& item) {
         m_queue.push(std::move(item));
-        ++m_pushed;
-        if (m_queue.size() > m_highWaterMark) {
-            m_highWaterMark = m_queue.size();
+        ++m_pushedTotal;
+        if (m_queue.size() > m_maxSize) {
+            m_maxSize = m_queue.size();
         }
         m_condNotEmpty.notify_one();
     }
@@ -362,7 +365,7 @@ private:
     T PopLocked() {
         T item = std::move(m_queue.front());
         m_queue.pop();
-        ++m_popped;
+        ++m_poppedTotal;
         m_condNotFull.notify_one();
         return item;
     }
@@ -381,16 +384,17 @@ private:
     std::condition_variable m_condNotEmpty;
     std::condition_variable m_condNotFull;
     std::queue<T> m_queue;
-    std::uint64_t m_pushed = 0;
-    std::uint64_t m_popped = 0;
-    /// Items pushEvictOldest() removed; kept apart from m_pushed/m_popped so
-    /// pushed == popped + size + evicted + cleared stays exact.
+    std::uint64_t m_pushedTotal = 0;
+    std::uint64_t m_poppedTotal = 0;
+    /// Items pushEvictOldest() removed; kept apart from m_pushedTotal/m_poppedTotal
+    /// so pushed == popped + size + evicted + cleared stays exact.
     std::uint64_t m_evictedTotal = 0;
     /// Pushes refused because the queue was shut down.
     std::uint64_t m_closedPushRejectedTotal = 0;
     /// Items clear()/restart() destroyed.
     std::uint64_t m_clearedTotal = 0;
-    std::size_t m_highWaterMark = 0;
+    /// Deepest backlog seen since the last reset.
+    std::size_t m_maxSize = 0;
     const int m_capacity;
     bool m_shutdown;
 };

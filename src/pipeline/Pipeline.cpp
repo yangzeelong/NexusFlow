@@ -131,22 +131,39 @@ ErrorCode Pipeline::InitWithGraph(std::unique_ptr<Graph> graph) {
 }
 
 // --- Public APIs ---
-std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath) {
+std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath, ErrorCode* outCode) {
+    // Every refusal below says why. The code is written only on a nullptr return
+    // (and only when the caller asked for it), so a successful call never touches
+    // the caller's variable.
+    const auto refuse = [outCode](ErrorCode code) -> std::unique_ptr<Pipeline> {
+        if (outCode) {
+            *outCode = code;
+        }
+        return nullptr;
+    };
+    // A successful build leaves *outCode alone: the caller's initial value is not
+    // a result the framework has anything to say about.
+
     YAML::Node root;
     try {
         root = YAML::LoadFile(configPath);
+    } catch (const YAML::BadFile& e) {
+        // The file is not there (or is not readable): a different failure from a
+        // file that opens but does not parse.
+        LOG_ERROR("Failed to open YAML file '{}': {}", configPath, e.what());
+        return refuse(ErrorCode::FAILED_TO_OPEN_FILE);
     } catch (const YAML::Exception& e) {
         LOG_ERROR("Failed to process YAML file '{}' due to a parsing error: {}", configPath, e.what());
-        return nullptr;
+        return refuse(ErrorCode::UNINITIALIZED_ERROR);
     } catch (const std::exception& e) {
         LOG_ERROR("Failed to build a graph from '{}': {}", configPath, e.what());
-        return nullptr;
+        return refuse(ErrorCode::UNINITIALIZED_ERROR);
     }
 
     auto graph = graphutils::CreateGraphFromYaml(root, configPath);
     if (!graph) {
         LOG_ERROR("Failed to create a pipeline graph from '{}'.", configPath);
-        return nullptr;
+        return refuse(ErrorCode::UNINITIALIZED_ERROR);
     }
 
     // A yaml pipeline states its own edge depth; the framework has no default.
@@ -165,7 +182,7 @@ std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath
                 LOG_ERROR("graph.messageQueueCapacity must be positive (got {}); refusing to build a pipeline "
                           "without an edge capacity.",
                           configured);
-                return nullptr;
+                return refuse(ErrorCode::FAILURE);
             }
         }
         if (graphNode && graphNode["queueFullPolicy"]) {
@@ -179,7 +196,7 @@ std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath
             } else {
                 LOG_ERROR("graph.queueFullPolicy '{}' is not one of block/drop/dropOldest in '{}'.", name,
                           configPath);
-                return nullptr;
+                return refuse(ErrorCode::FAILURE);
             }
             hasQueuePolicy = true;
         }
@@ -187,19 +204,23 @@ std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath
         LOG_ERROR("Could not read graph.messageQueueCapacity from '{}': {}; refusing to build a pipeline without an "
                   "edge capacity.",
                   configPath, e.what());
-        return nullptr;
+        return refuse(ErrorCode::FAILURE);
     }
 
     if (queueCapacity <= 0) {
         LOG_ERROR("'{}' has no graph.messageQueueCapacity; every pipeline states its own edge queue depth.",
                   configPath);
-        return nullptr;
+        return refuse(ErrorCode::FAILURE);
     }
 
     auto pipeline = std::unique_ptr<Pipeline>(new Pipeline());
     pipeline->m_pImpl->messageQueueCapacity = queueCapacity;
-    if (pipeline->InitWithGraph(std::move(graph)) != ErrorCode::SUCCESS) {
-        return nullptr;
+    // InitWithGraph() reports the code of the step that actually failed
+    // (UNINITIALIZED_ERROR, FAILURE, a module's own code), so it is passed through
+    // instead of being flattened into one generic reason.
+    const ErrorCode initCode = pipeline->InitWithGraph(std::move(graph));
+    if (initCode != ErrorCode::SUCCESS) {
+        return refuse(initCode);
     }
     // The context only exists after build initialization, so the policy the file
     // declared is applied here, before the caller can Start() the pipeline.
@@ -357,7 +378,7 @@ ErrorCode Pipeline::Start() {
             LOG_ERROR("Cannot start pipeline: module '{}' still owns a worker from an earlier run. "
                       "Stop the pipeline before starting it again.",
                       actorNode->GetModuleName());
-            return ErrorCode::FAILED_ALREADY_START;
+            return ErrorCode::FAILED_PREVIOUS_RUN_ACTIVE;
         }
     }
     // Strict preflight: refuse an uncertified run before touching any queue or
@@ -618,8 +639,11 @@ ErrorCode Pipeline::Stop() {
         }
     }
     if (!m_pImpl->running.load(std::memory_order_acquire) && !hasActiveActors && !m_pImpl->LoadThreadPool()) {
-        LOG_DEBUG("Pipeline is already stopped.");
-        return ErrorCode::FAILED_ALREADY_STOP;
+        // Same rule as Start() on a running pipeline: the two symmetric operations
+        // are both idempotent no-ops when nothing is active, so a repeat reports
+        // SUCCESS without touching any worker, queue or pool.
+        LOG_DEBUG("Pipeline is already stopped; Stop() is a no-op.");
+        return ErrorCode::SUCCESS;
     }
     return m_pImpl->StopInternal();
 }
@@ -727,9 +751,9 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
         }
         edge.capacity = stats.capacity;
         edge.size = stats.size;
-        edge.maxSize = stats.highWaterMark;
-        edge.pushedTotal = stats.pushed;
-        edge.poppedTotal = stats.popped;
+        edge.maxSize = stats.maxSize;
+        edge.pushedTotal = stats.pushedTotal;
+        edge.poppedTotal = stats.poppedTotal;
         // Dropped is everything this edge lost while the pipeline was running:
         // the policy refused it (kDropCurrent) or the queue evicted an older
         // message to make room (kDropOldest). Neither ever reached a consumer.
@@ -756,7 +780,7 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
     return metrics;
 }
 
-void Pipeline::ResetMetrics() {
+void Pipeline::ResetWatermarks() {
     if (!m_pImpl) {
         return;
     }

@@ -88,21 +88,22 @@ public:
      * @param edgeQueueCapacity Maximum in-flight messages per edge. Required:
      * queue depth is a property of the pipeline being built, so the builder
      * will not guess one. Must be positive.
+     * @param outCode Optional: left untouched on success, receives the reason on
+     * failure. The builder's own refusals (consumed builder, non-positive
+     * capacity, no modules, a module with no edge, a connection naming an
+     * unknown module, a cycle) report FAILURE; a failing build-time graph
+     * initialization (InitWithGraph()) reports the code that step returned.
+     * Note that callers still invoke Pipeline::Init() on the returned pipeline
+     * before Start().
      * @return A unique_ptr to the constructed Pipeline, or nullptr on failure.
-     * @note The no-argument overload below is kept only to fail loudly at run
-     * time (it logs and returns nullptr); new code must pass the capacity.
      */
-    std::unique_ptr<Pipeline> Build(int edgeQueueCapacity);
+    std::unique_ptr<Pipeline> Build(int edgeQueueCapacity, ErrorCode* outCode = nullptr);
 
-    /**
-     * @brief Rejected overload for callers written before the capacity became
-     * required.
-     * @details Kept so an old call site fails loudly at run time instead of
-     * silently using an arbitrary capacity. New code must call
-     * Build(edgeQueueCapacity).
-     * @return nullptr, after logging which capacity to pass to Build().
-     */
-    std::unique_ptr<Pipeline> Build();
+    /// Removed: a pipeline must state its edge queue capacity. The overload used
+    /// to log and return nullptr at run time, which turned a call-site mistake
+    /// into a failure nobody saw until the binary was running. Pass the capacity:
+    /// Build(edgeQueueCapacity).
+    std::unique_ptr<Pipeline> Build() = delete;
 
 private:
     class Impl;

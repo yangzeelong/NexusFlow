@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <utility>
 
+using nexusflow::Optional;
+
 namespace {
 
 // Tracks whether every constructed ThrowingCopy is destroyed exactly once, and

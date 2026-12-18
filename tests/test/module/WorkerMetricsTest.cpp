@@ -88,7 +88,7 @@ TEST(WorkerMetricsTest, MetricsRecordTheSourceProcessTimer) {
     auto& registry = Metrics::Instance();
     Summary stats;
     ASSERT_TRUE(registry.GetSummary("PROFILED_SOURCE_PROCESS", stats));
-    EXPECT_GT(stats.count, 0U);
+    EXPECT_GT(stats.itemsTotal, 0U);
     // A source never pulls from an input queue, so it has no wait timer.
     EXPECT_FALSE(registry.GetSummary("PROFILED_SOURCE_WAIT", stats));
 }
@@ -114,25 +114,36 @@ TEST(WorkerMetricsTest, MetricsRecordWaitAndBatchProcessTimers) {
     auto& registry = Metrics::Instance();
     Summary stats;
     ASSERT_TRUE(registry.GetSummary("PROFILED_SINK_WAIT", stats));
-    EXPECT_GT(stats.count, 0U);
+    EXPECT_GT(stats.itemsTotal, 0U);
     ASSERT_TRUE(registry.GetSummary("PROFILED_SINK_PROCESS", stats));
-    EXPECT_GT(stats.count, 0U);
+    EXPECT_GT(stats.itemsTotal, 0U);
     // The batch path declares one item per message, so the count follows the
     // messages rather than the iterations.
-    EXPECT_GE(stats.count, 1U);
+    EXPECT_GE(stats.itemsTotal, 1U);
 }
 
 TEST(WorkerMetricsTest, MetricsRecordDroppedAndFailedCounters) {
+    // Metrics::Instance() is process-wide and the binary runs every case in one
+    // process, so these two counters may already hold a previous run's value
+    // (--gtest_repeat, --gtest_shuffle). Assert the delta recorded by this case
+    // instead of an absolute total, which keeps the assertion as strict without
+    // depending on what ran before.
+    auto& registry = Metrics::Instance();
+    CounterSnapshot baseline;
+    const std::uint64_t droppedBaseline =
+        registry.GetCounter("PROFILED_DROPPED_DROPPED", baseline) ? baseline.total : 0;
+    const std::uint64_t failedBaseline =
+        registry.GetCounter("PROFILED_FAIL_ONCE_FAILED", baseline) ? baseline.total : 0;
+
     auto sink = std::make_shared<MetricsSinkModule>("profiled_dropped");
     Config config;
     config.Add<bool>("moduleMetrics", true);
     ModuleRuntime worker(sink, config);
     worker.RecordDropped(3);
 
-    auto& registry = Metrics::Instance();
     CounterSnapshot counter;
     ASSERT_TRUE(registry.GetCounter("PROFILED_DROPPED_DROPPED", counter));
-    EXPECT_EQ(counter.total, 3U);
+    EXPECT_EQ(counter.total, droppedBaseline + 3U);
 
     auto failing = std::make_shared<MetricsFailOnceModule>("profiled_fail_once");
     ModuleRuntime failingWorker(failing, config);
@@ -142,7 +153,7 @@ TEST(WorkerMetricsTest, MetricsRecordDroppedAndFailedCounters) {
 
     EXPECT_GT(failing->calls.load(std::memory_order_relaxed), 1);
     ASSERT_TRUE(registry.GetCounter("PROFILED_FAIL_ONCE_FAILED", counter));
-    EXPECT_EQ(counter.total, 1U);
+    EXPECT_EQ(counter.total, failedBaseline + 1U);
     EXPECT_EQ(failingWorker.FailedCount(), 1U);
 }
 

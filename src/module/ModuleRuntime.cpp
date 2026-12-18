@@ -93,13 +93,13 @@ ErrorCode ModuleRuntime::DeInit() {
 ErrorCode ModuleRuntime::ValidateStart() const {
     if (m_workThread.joinable() || m_poolStarted) {
         LOG_WARN("ModuleRuntime '{}' is already started.", GetModuleName());
-        return ErrorCode::FAILED_ALREADY_START;
+        return ErrorCode::FAILED_PREVIOUS_RUN_ACTIVE;
     }
     // A run whose loop has not returned yet must not be started again: two loops
     // over the same runtime state would interleave in one thread-local pipeline.
     if (IsWorkerRunning()) {
         LOG_ERROR("Module '{}' cannot start again while its previous worker loop is still running.", GetModuleName());
-        return ErrorCode::FAILED_ALREADY_START;
+        return ErrorCode::FAILED_PREVIOUS_RUN_ACTIVE;
     }
     if (!m_options.configError.empty()) {
         LOG_ERROR("{}", m_options.configError);

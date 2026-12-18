@@ -17,7 +17,7 @@ namespace nexusflow {
  * (it only ever grows, so two snapshots can be subtracted to get a rate), and
  * everything else is a plain name describing the value right now. `size` is the
  * current backlog, `maxSize` the deepest backlog since the last
- * Pipeline::ResetMetrics().
+ * Pipeline::ResetWatermarks().
  *
  * A reader may see a trough that never happened (pushedTotal from after a push
  * next to poppedTotal from before the matching pop). ModuleSnapshot lists the
@@ -77,8 +77,10 @@ struct EdgeSnapshot {
  * cross-counter snapshot of this framework has (AGENTS.md §5): each counter is
  * monotonic on its own, and only a quiesced pipeline makes the combination exact.
  * Quiesced means Stop() returned ErrorCode::SUCCESS *and* every worker loop has
- * exited: Pipeline::StopInternal() returns early when a worker fails to stop and
- * leaves the pipeline running, so returning from Stop() alone is not enough. Use
+ * exited: when a worker fails to stop, Pipeline::StopInternal() stops the
+ * remaining actors and returns the failure code while deferring queue clearing
+ * and the stopped transition until a retry joins every worker, so checking
+ * Stop() == ErrorCode::SUCCESS is what guarantees quiescence. Use
  * SucceededTotal() instead of subtracting by hand: it clamps, so a live sample can
  * never underflow.
  *
@@ -124,7 +126,7 @@ struct ModuleSnapshot {
  * the pipeline runs. It deliberately holds no percentiles and no derived value
  * (throughput, fill ratio): those are computed from two snapshots.
  *
- * ResetMetrics() clears only the water marks (`maxSize`). The `*Total` fields
+ * ResetWatermarks() clears only the water marks (`maxSize`). The `*Total` fields
  * are cumulative for the life of the pipeline and never go back; that is what
  * makes differencing two snapshots a rate. A restart does not reset them either,
  * so a second Start() continues the same totals. What a restart does clear is the
@@ -173,6 +175,12 @@ struct PipelineSnapshot {
 
     /// One-line human readable form, for a log record or a CLI dump.
     std::string ToString() const;
+
+    /// Appends the same one line ToString() returns to @p out.
+    /// @details ToString() is AppendTo() on a fresh string, so a caller that
+    /// already owns a buffer (a log message being assembled) pays no second
+    /// allocation and the two forms can never drift apart.
+    void AppendTo(std::string& out) const;
 };
 
 } // namespace nexusflow

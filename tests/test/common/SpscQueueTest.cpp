@@ -113,10 +113,10 @@ TEST(SpscQueueTest, ShutdownWakesBlockedProducer) {
     queue.clear();
     const auto counters = queue.GetStats();
     EXPECT_EQ(counters.size, std::size_t(0));
-    EXPECT_EQ(counters.pushed, std::uint64_t(1));
-    EXPECT_EQ(counters.popped, std::uint64_t(0));
+    EXPECT_EQ(counters.pushedTotal, std::uint64_t(1));
+    EXPECT_EQ(counters.poppedTotal, std::uint64_t(0));
     EXPECT_EQ(counters.clearedTotal, std::uint64_t(1));
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
+    EXPECT_EQ(counters.pushedTotal, counters.poppedTotal + counters.size + counters.evictedTotal + counters.clearedTotal);
 }
 
 TEST(SpscQueueTest, StatsTrackCountersAndCapacity) {
@@ -130,9 +130,9 @@ TEST(SpscQueueTest, StatsTrackCountersAndCapacity) {
     const SpscQueue<int>::QueueStats stats = queue.GetStats();
     EXPECT_EQ(stats.size, 2u);
     EXPECT_EQ(stats.capacity, 3u);
-    EXPECT_EQ(stats.highWaterMark, 3u);
-    EXPECT_EQ(stats.pushed, 3u);
-    EXPECT_EQ(stats.popped, 1u);
+    EXPECT_EQ(stats.maxSize, 3u);
+    EXPECT_EQ(stats.pushedTotal, 3u);
+    EXPECT_EQ(stats.poppedTotal, 1u);
 }
 
 TEST(SpscQueueTest, HighWaterMarkDoesNotWrapWhenConsumerImmediatelyPops) {
@@ -155,7 +155,7 @@ TEST(SpscQueueTest, HighWaterMarkDoesNotWrapWhenConsumerImmediatelyPops) {
         start.store(true, std::memory_order_release);
         EXPECT_TRUE(queue.push(i));
         consumer.join();
-        EXPECT_EQ(queue.GetStats().highWaterMark, 1u) << "iteration " << i;
+        EXPECT_EQ(queue.GetStats().maxSize, 1u) << "iteration " << i;
     }
 }
 
@@ -236,11 +236,11 @@ TEST(SpscQueueTest, RestartDestroysLeftoversAndKeepsTotals) {
         // pushed/popped are derived from the indices, so a rewind must not take
         // *Total back to zero: Stats.hpp promises a cumulative counter.
         const auto afterRestart = queue.GetStats();
-        EXPECT_EQ(afterRestart.pushed, std::size_t(2)) << "*Total must not go backwards across a restart";
-        EXPECT_EQ(afterRestart.popped, std::size_t(0));
+        EXPECT_EQ(afterRestart.pushedTotal, std::size_t(2)) << "*Total must not go backwards across a restart";
+        EXPECT_EQ(afterRestart.poppedTotal, std::size_t(0));
 
         ASSERT_TRUE(queue.push(LifetimeTracked(3)));
-        EXPECT_EQ(queue.GetStats().pushed, std::size_t(3)) << "*Total must keep counting after a restart";
+        EXPECT_EQ(queue.GetStats().pushedTotal, std::size_t(3)) << "*Total must keep counting after a restart";
     }
     EXPECT_EQ(LifetimeTracked::live.load(), 0);
 }
@@ -296,9 +296,9 @@ TEST(SpscQueueTest, ClearDiscardsBufferedMessagesAndKeepsTheIdentity) {
         EXPECT_EQ(counters.size, std::size_t(0));
         EXPECT_EQ(counters.clearedTotal, static_cast<std::uint64_t>(2));
         // A *Total never moves backwards: the two discarded pushes stay counted.
-        EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(3));
-        EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(1));
-        EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
+        EXPECT_EQ(counters.pushedTotal, static_cast<std::uint64_t>(3));
+        EXPECT_EQ(counters.poppedTotal, static_cast<std::uint64_t>(1));
+        EXPECT_EQ(counters.pushedTotal, counters.poppedTotal + counters.size + counters.evictedTotal + counters.clearedTotal);
     }
     EXPECT_EQ(LifetimeTracked::live.load(), 0);
 }
@@ -333,10 +333,10 @@ TEST(SpscQueueTest, RepeatedClearsAccumulateInsteadOfRewindingTotals) {
 
     const auto counters = queue.GetStats();
     EXPECT_EQ(counters.size, std::size_t(0));
-    EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(3));
-    EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(counters.pushedTotal, static_cast<std::uint64_t>(3));
+    EXPECT_EQ(counters.poppedTotal, static_cast<std::uint64_t>(0));
     EXPECT_EQ(counters.clearedTotal, static_cast<std::uint64_t>(3));
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
+    EXPECT_EQ(counters.pushedTotal, counters.poppedTotal + counters.size + counters.evictedTotal + counters.clearedTotal);
 }
 
 // Same split as the locked queue: a full ring is a policy refusal, a shut-down
@@ -363,7 +363,7 @@ TEST(SpscQueueTest, ClosedPushIsCountedSeparatelyFromAFullRefusal) {
 
 // Overwrite-oldest: a push on a full ring sacrifices the oldest buffered item
 // and keeps the newest. The eviction is charged to evictedTotal (the item was
-// pushed, no consumer popped it) and never to popped, so the cumulative
+// pushed, no consumer popped it) and never to poppedTotal, so the cumulative
 // identity still holds.
 TEST(SpscQueueTest, OverwriteOldestKeepsNewestItemsAndCountsTheEviction) {
     SpscQueue<int> queue(2);
@@ -374,10 +374,10 @@ TEST(SpscQueueTest, OverwriteOldestKeepsNewestItemsAndCountsTheEviction) {
 
     const auto counters = queue.GetStats();
     EXPECT_EQ(counters.size, std::size_t(2));
-    EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(3));
-    EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(0)) << "an eviction is not a delivery";
+    EXPECT_EQ(counters.pushedTotal, static_cast<std::uint64_t>(3));
+    EXPECT_EQ(counters.poppedTotal, static_cast<std::uint64_t>(0)) << "an eviction is not a delivery";
     EXPECT_EQ(counters.evictedTotal, static_cast<std::uint64_t>(1));
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
+    EXPECT_EQ(counters.pushedTotal, counters.poppedTotal + counters.size + counters.evictedTotal + counters.clearedTotal);
 
     int value = 0;
     ASSERT_TRUE(queue.tryPop(value));
@@ -429,10 +429,10 @@ TEST(SpscQueueTest, OverwriteOldestIsSafeUnderConcurrentPop) {
     EXPECT_TRUE(ordered) << "a consumer saw an out-of-order or torn item while the producer was overwriting";
     EXPECT_GT(popped, 0);
     const auto counters = queue.GetStats();
-    EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(kItems));
+    EXPECT_EQ(counters.pushedTotal, static_cast<std::uint64_t>(kItems));
     EXPECT_GT(counters.evictedTotal, static_cast<std::uint64_t>(0)) << "the run must have exercised eviction";
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
-    EXPECT_EQ(static_cast<std::uint64_t>(popped), counters.popped);
+    EXPECT_EQ(counters.pushedTotal, counters.poppedTotal + counters.size + counters.evictedTotal + counters.clearedTotal);
+    EXPECT_EQ(static_cast<std::uint64_t>(popped), counters.poppedTotal);
 }
 
 // A spinning producer no longer re-reads the consumer's head on every retry
@@ -482,8 +482,8 @@ TEST(SpscQueueTest, SpinWithStaleCachedHeadStillDeliversEveryItemInOrder) {
     EXPECT_TRUE(producerDone.load(std::memory_order_acquire));
     EXPECT_TRUE(queue.isEmpty());
     const auto counters = queue.GetStats();
-    EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(kItems));
-    EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(kItems));
+    EXPECT_EQ(counters.pushedTotal, static_cast<std::uint64_t>(kItems));
+    EXPECT_EQ(counters.poppedTotal, static_cast<std::uint64_t>(kItems));
     EXPECT_EQ(counters.clearedTotal, static_cast<std::uint64_t>(0));
 }
 
@@ -557,7 +557,7 @@ TEST(SpscQueueTest, TimedPushToAClosedQueueIsCountedOnce) {
     EXPECT_FALSE(queue.pushFor(2, std::chrono::milliseconds(1)));
     const auto stats = queue.GetStats();
     EXPECT_EQ(stats.closedPushRejectedTotal, std::uint64_t(1));
-    EXPECT_EQ(stats.pushed, std::uint64_t(1)) << "a refused push never enters the ring";
+    EXPECT_EQ(stats.pushedTotal, std::uint64_t(1)) << "a refused push never enters the ring";
 }
 
 // Capacity 1 is the case the slot generation tag was rewritten for. The old
@@ -587,10 +587,10 @@ TEST(SpscQueueTest, CapacityOneOverwriteOldestReusesTheSlotAfterEviction) {
 
     const auto counters = queue.GetStats();
     EXPECT_EQ(counters.size, std::size_t(0));
-    EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(2 * kRounds));
-    EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(kRounds));
+    EXPECT_EQ(counters.pushedTotal, static_cast<std::uint64_t>(2 * kRounds));
+    EXPECT_EQ(counters.poppedTotal, static_cast<std::uint64_t>(kRounds));
     EXPECT_EQ(counters.evictedTotal, static_cast<std::uint64_t>(kRounds));
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
+    EXPECT_EQ(counters.pushedTotal, counters.poppedTotal + counters.size + counters.evictedTotal + counters.clearedTotal);
 }
 
 // Same ring, under the shape that actually hits the stale-head eviction: the
@@ -662,10 +662,10 @@ TEST(SpscQueueTest, CapacityOneOverwriteOldestDoesNotWedgeUnderConcurrentPop) {
     EXPECT_TRUE(ordered) << "the consumer saw a torn or reordered item";
     EXPECT_GT(popped, 0);
     const auto counters = queue.GetStats();
-    EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(kItems));
+    EXPECT_EQ(counters.pushedTotal, static_cast<std::uint64_t>(kItems));
     EXPECT_GT(counters.evictedTotal, static_cast<std::uint64_t>(0)) << "the run must have exercised eviction";
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
-    EXPECT_EQ(static_cast<std::uint64_t>(popped), counters.popped);
+    EXPECT_EQ(counters.pushedTotal, counters.poppedTotal + counters.size + counters.evictedTotal + counters.clearedTotal);
+    EXPECT_EQ(static_cast<std::uint64_t>(popped), counters.poppedTotal);
 }
 
 namespace {
@@ -809,7 +809,7 @@ TEST(SpscQueueTest, ConstructionAcceptsNormalCapacitiesAndKeepsTheFallback) {
 // GetStats() is allowed to run while clear()/restart() fold live indices into
 // the relaxed atomic baselines and rewind the ring. Every cumulative *Total
 // must stay monotonic across those folds, including under overwrite-oldest
-// evictions (where popped subtracts live evictions).
+// evictions (where poppedTotal subtracts live evictions).
 TEST(SpscQueueTest, GetStatsStaysMonotonicAcrossConcurrentClearAndRestart) {
     SpscQueue<int> queue(4);
     queue.SetOverwriteOldest(true);
@@ -824,8 +824,8 @@ TEST(SpscQueueTest, GetStatsStaysMonotonicAcrossConcurrentClearAndRestart) {
         observerStarted.store(true, std::memory_order_release);
         while (!done.load(std::memory_order_acquire)) {
             const SpscQueue<int>::QueueStats cur = queue.GetStats();
-            if (cur.pushed < prev.pushed ||
-                cur.popped < prev.popped ||
+            if (cur.pushedTotal < prev.pushedTotal ||
+                cur.poppedTotal < prev.poppedTotal ||
                 cur.evictedTotal < prev.evictedTotal ||
                 cur.clearedTotal < prev.clearedTotal) {
                 regressed.store(true, std::memory_order_relaxed);
@@ -864,12 +864,12 @@ TEST(SpscQueueTest, GetStatsStaysMonotonicAcrossConcurrentClearAndRestart) {
         << "a cumulative counter went backwards across concurrent clear()/restart()";
     EXPECT_GT(samples.load(std::memory_order_relaxed), 0);
     const auto finalStats = queue.GetStats();
-    EXPECT_EQ(finalStats.pushed, static_cast<std::uint64_t>(kRounds * 6));
-    EXPECT_EQ(finalStats.popped, static_cast<std::uint64_t>(kRounds * 2));
+    EXPECT_EQ(finalStats.pushedTotal, static_cast<std::uint64_t>(kRounds * 6));
+    EXPECT_EQ(finalStats.poppedTotal, static_cast<std::uint64_t>(kRounds * 2));
     EXPECT_EQ(finalStats.evictedTotal, static_cast<std::uint64_t>(kRounds * 2));
     EXPECT_EQ(finalStats.clearedTotal, static_cast<std::uint64_t>(kRounds * 2));
-    EXPECT_EQ(finalStats.pushed,
-              finalStats.popped + finalStats.size + finalStats.evictedTotal + finalStats.clearedTotal);
+    EXPECT_EQ(finalStats.pushedTotal,
+              finalStats.poppedTotal + finalStats.size + finalStats.evictedTotal + finalStats.clearedTotal);
 }
 
 // tryPush(..., &rejectedClosed) reports whether the refusal came from shutdown

@@ -166,13 +166,13 @@ int main() {
             return 1;
         }
         for (const auto& sample : stats) {
-            LOG_INFO("metric {}: count={} avg={:.3f} ms p95={:.3f} ms p99={:.3f} ms window={} samples / {:.1f} ms",
-                     sample.name, sample.count, sample.average, sample.p95, sample.p99,
+            LOG_INFO("metric {}: items={} avg={:.3f} ms p95={:.3f} ms p99={:.3f} ms window={} samples / {:.1f} ms",
+                     sample.name, sample.itemsTotal, sample.average, sample.p95, sample.p99,
                      sample.windowSamples, sample.windowSpanMs);
         }
 
         // The Timed module logs once per handled message, all through the sink.
-        if (sink->Info() == 0 || stats.front().count == 0) {
+        if (sink->Info() == 0 || stats.front().itemsTotal == 0) {
             LOG_ERROR("expected at least one sink record and one metric sample");
             return 1;
         }
