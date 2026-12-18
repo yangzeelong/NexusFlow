@@ -6,8 +6,8 @@ Two hooks live on `PipelineContext`:
   threads** to a custom `log::LogSink`. Records logged from the application
   thread still go to the process-wide sink.
 - `GetMetrics()` returns the pipeline's isolated `Metrics` store. Sample
-  summaries report cumulative `count / average / min / max` plus `p95` and
-  `p99` over a bounded window of the most recent items, so the tail reflects
+  summaries report cumulative `itemsTotal / average / min / max` plus `p95` and
+  `p99` over a bounded window of the most recent samples, so the tail reflects
   the current workload instead of the whole run.
 
 The example installs a counting sink, times each message in `TimedModule`, then
@@ -15,7 +15,7 @@ prints the sink totals and the metric summaries:
 
 ```
 custom sink: records=... info=... last="[Timed] handled ..."
-metric Timed.processMs: count=... avg=... ms p95=... ms p99=... ms window=... items / ... ms
+metric Timed.processMs: items=... avg=... ms p95=... ms p99=... ms window=... samples / ... ms
 ```
 
 ## Run

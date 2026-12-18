@@ -89,10 +89,11 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   pipeline 边传递，演示 fan-out 共享 Holder、分支 `Clone()` 独立写入、以及每个 buffer 只释放
   一次；后者在同一 pipeline 上执行 `Start -> Stop -> Start`，演示停止报告按 run 重置、
   `*Total` 跨重启不回退、`ResetWatermarks()` 只清 water mark。
-- 新增示例 `12-strict-lifecycle`、`13-stop-token`、`14-try-push`、`15-observability`、
-  `16-error-paths`：分别演示严格生命周期认证与拒绝、`StopRequested`/`InputStopRequested`/
-  `CancelRequested` 的协作停机、`TryPush` 非阻塞注入与 `Push` 背压、per-pipeline 日志
-  sink 与 `Profiler()` 的 p95/p99、以及 `Init` 回滚/`Start` 拒绝/缺失与环路 YAML。
+- 新增示例 `12-strict-lifecycle`、`13-stop-waits-for-process`（初建为 `13-stop-token`，后按
+  ADR-006 重写）、`14-try-push`、`15-observability`、`16-error-paths`：分别演示严格生命周期
+  认证与拒绝、同步 `Stop()` 等待已进入 `Process()` 并丢弃 backlog、`TryPush` 非阻塞注入与
+  `Push` 背压、per-pipeline 日志 sink 与 `GetMetrics()` 的 p95/p99、以及 `Init` 回滚/`Start`
+  拒绝/缺失与环路 YAML。
 - 扩展示例 `3-vision-join` 与 `4-lifecycle-hooks`：前者用 `dropEvery` + `joinTimeoutMs`
   演示 `kJoinTimeout` / `joinExpiredTotal` / `OnDropped`；后者新增
   `--queue-full block|drop|drop-oldest`，分别演示阻塞、丢弃当前消息与驱逐最旧消息。
@@ -216,9 +217,10 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - `Pipeline::GetThreadPoolStats()` 在 `Stop()` 之后保留本轮最终线程池计数（此前 `Stop()`
   销毁线程池后恒返回全零），下一次 `Start()` 时清零。
 - `StopInternal()` 在某个模块 `Stop()` 失败后不再提前返回丢下其余健康模块，改为继续停完
-  所有其余模块与共享线程池并返回首个失败错误码，同时推迟 `queue->clear()` 与切到已停止态
-  （`Stop()` 检测到仍有活跃 worker 时允许重试 join，避免并发清队列 UB 或永久卡死在不可
-  `Stop()` / 不可 `DeInit()` 的状态）。
+  所有其余模块与共享线程池、清 `running = false`（防止后续 `Start()` 误走幂等快路径放行半停机
+  状态）并返回首个失败错误码，同时推迟 `queue->clear()` 至重试 join 全部 worker 后执行；
+  `Stop()` / `DeInit()` / `~Pipeline()` 均直接检查活跃 worker 与线程池，确保重试安全且避免
+  并发清队列 UB。
 - 外部注入路径（`Pipeline::Push()` / `TryPush()`）在 `QueueFullPolicy::kDropCurrent` 下因边满
   拒收时，现在计入对应边的 `EdgeSnapshot::droppedTotal`，与模块 `Dispatcher` 路径口径统一；
   `kBlock` 下 `TryPush()` 返回 `kQueueFull` 属于调用方主动不等待，不计入 `droppedTotal`。
@@ -242,7 +244,7 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 ### Fixed
 
 - Quick Start 的 YAML 示例补上必填的 `graph.messageQueueCapacity`，`PipelineBuilder`
-  示例改用 `Build(64)`；`PipelineBuilder::Build(int)` 的注释不再声称无参重载是编译错误。
+  示例改用 `Build(64)`。
 - 仅初始化、未启动的 pipeline 在析构时不再误报 `Worker ... is still running` WARN；
   YAML 标量解析不再把裸 `+`/`-` 当作整数。
 - 边容量不再溢出成负数：`messageQueueCapacity + kPeerGroupHeadroom` 在接近 `int` 上限时
