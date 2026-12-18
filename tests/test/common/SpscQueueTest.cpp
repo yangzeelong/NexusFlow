@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -362,7 +363,7 @@ TEST(SpscQueueTest, ClosedPushIsCountedSeparatelyFromAFullRefusal) {
 
 // Overwrite-oldest: a push on a full ring sacrifices the oldest buffered item
 // and keeps the newest. The eviction is charged to evictedTotal (the item was
-// pushed, no consumer popped it) and never to poppedTotal, so the cumulative
+// pushed, no consumer popped it) and never to popped, so the cumulative
 // identity still holds.
 TEST(SpscQueueTest, OverwriteOldestKeepsNewestItemsAndCountsTheEviction) {
     SpscQueue<int> queue(2);
@@ -557,6 +558,338 @@ TEST(SpscQueueTest, TimedPushToAClosedQueueIsCountedOnce) {
     const auto stats = queue.GetStats();
     EXPECT_EQ(stats.closedPushRejectedTotal, std::uint64_t(1));
     EXPECT_EQ(stats.pushed, std::uint64_t(1)) << "a refused push never enters the ring";
+}
+
+// Capacity 1 is the case the slot generation tag was rewritten for. The old
+// scheme tagged a consumed slot with head + capacity, which at capacity 1 is
+// exactly the live tag head + 1, so a producer holding a stale head could evict
+// (and destroy) the slot the consumer had just freed and then wedge the ring.
+// A push-evict-pop cycle over the single slot must keep every value intact, must
+// report the eviction, and must keep the cumulative identity closed.
+TEST(SpscQueueTest, CapacityOneOverwriteOldestReusesTheSlotAfterEviction) {
+    SpscQueue<int> queue(1);
+    queue.SetOverwriteOldest(true);
+
+    constexpr int kRounds = 2000;
+    int next = 1;
+    for (int round = 0; round < kRounds; ++round) {
+        ASSERT_TRUE(queue.pushEvictOldest(next++)) << "round " << round;
+        bool evicted = false;
+        ASSERT_TRUE(queue.pushEvictOldest(next++, &evicted)) << "round " << round;
+        EXPECT_TRUE(evicted) << "a full capacity-1 ring must evict, round " << round;
+
+        int value = 0;
+        ASSERT_TRUE(queue.tryPop(value)) << "the slot stayed unreadable after the eviction, round " << round;
+        EXPECT_EQ(value, next - 1) << "round " << round;
+        EXPECT_FALSE(queue.tryPop(value)) << "round " << round;
+        EXPECT_TRUE(queue.isEmpty()) << "round " << round;
+    }
+
+    const auto counters = queue.GetStats();
+    EXPECT_EQ(counters.size, std::size_t(0));
+    EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(2 * kRounds));
+    EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(kRounds));
+    EXPECT_EQ(counters.evictedTotal, static_cast<std::uint64_t>(kRounds));
+    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
+}
+
+// Same ring, under the shape that actually hits the stale-head eviction: the
+// producer keeps pushing past the capacity while the consumer pops only
+// intermittently. The old bug left the producer spinning inside the eviction
+// loop forever, so a watchdog bounds the test and reports it rather than
+// hanging the suite.
+TEST(SpscQueueTest, CapacityOneOverwriteOldestDoesNotWedgeUnderConcurrentPop) {
+    SpscQueue<int> queue(1);
+    queue.SetOverwriteOldest(true);
+
+    constexpr int kItems = 200000;
+    std::atomic<bool> producerDone{false};
+    std::atomic<bool> pushFailed{false};
+
+    std::thread producer([&queue, &producerDone, &pushFailed, kItems]() {
+        for (int i = 1; i <= kItems; ++i) {
+            if (!queue.pushEvictOldest(i)) {
+                pushFailed.store(true, std::memory_order_relaxed);
+                break;
+            }
+        }
+        producerDone.store(true, std::memory_order_release);
+    });
+
+    std::atomic<bool> wedged{false};
+    std::thread watchdog([&queue, &producerDone, &wedged]() {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!producerDone.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (!producerDone.load(std::memory_order_acquire)) {
+            wedged.store(true, std::memory_order_release);
+            // Release a producer parked inside the eviction loop, so the join
+            // below cannot hang the whole binary.
+            queue.shutdown();
+        }
+    });
+
+    bool ordered = true;
+    int last     = 0;
+    int popped   = 0;
+    int value    = 0;
+    while (!producerDone.load(std::memory_order_acquire) || queue.getSize() > 0) {
+        if (!queue.tryPop(value)) {
+            if (queue.isShutdown()) {
+                break;
+            }
+            std::this_thread::yield();
+            continue;
+        }
+        if (value <= last) {
+            ordered = false;
+        }
+        last = value;
+        ++popped;
+        // Intermittent consumer: leaving the producer alone for a moment keeps
+        // the ring full, so most pushes have to evict the head slot.
+        if ((popped % 256) == 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
+    }
+
+    producer.join();
+    watchdog.join();
+
+    EXPECT_FALSE(wedged.load(std::memory_order_acquire)) << "capacity-1 overwrite-oldest wedged the producer";
+    EXPECT_FALSE(pushFailed.load(std::memory_order_relaxed));
+    EXPECT_TRUE(ordered) << "the consumer saw a torn or reordered item";
+    EXPECT_GT(popped, 0);
+    const auto counters = queue.GetStats();
+    EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(kItems));
+    EXPECT_GT(counters.evictedTotal, static_cast<std::uint64_t>(0)) << "the run must have exercised eviction";
+    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
+    EXPECT_EQ(static_cast<std::uint64_t>(popped), counters.popped);
+}
+
+namespace {
+
+/// Over-aligned payload: alignof(T) is wider than the queue's 64-byte line, so
+/// PayloadAlignment() has to widen the cell to alignof(T) instead of keeping the
+/// line. If it did not, every other cell would start 64 bytes into a 128-byte
+/// boundary and the placement-new would land on a misaligned address. Each
+/// constructor records its own `this`, which is the cell address for the copy
+/// that the queue constructs in place, so a misaligned cell is observable even
+/// though the queue exposes no element accessor.
+struct alignas(128) WidePayload {
+    enum : std::uint32_t { kHeadCanary = 0xA5A5A5A5u, kTailCanary = 0x5A5A5A5Au };
+    enum : int { kBodySize = 112, kBodyByte = 0x3C, kMaxRecorded = 8192 };
+
+    WidePayload() { ResetValue(0); }
+    explicit WidePayload(int initial) { ResetValue(initial); }
+    WidePayload(const WidePayload& other) { ResetValue(other.value); }
+    WidePayload(WidePayload&& other) { ResetValue(other.value); }
+    WidePayload& operator=(const WidePayload& other) {
+        ResetValue(other.value);
+        return *this;
+    }
+    WidePayload& operator=(WidePayload&& other) {
+        ResetValue(other.value);
+        return *this;
+    }
+
+    bool Intact() const {
+        if (head != kHeadCanary || tail != kTailCanary) {
+            return false;
+        }
+        for (int i = 0; i < kBodySize; ++i) {
+            if (body[i] != static_cast<char>(kBodyByte)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static void ResetRecords() { recorded.store(0, std::memory_order_relaxed); }
+    static int RecordCount() { return recorded.load(std::memory_order_relaxed); }
+
+    static std::atomic<int> recorded;
+    static std::uintptr_t addresses[kMaxRecorded];
+
+    std::uint32_t head = kHeadCanary;
+    int value          = 0;
+    char body[kBodySize];
+    std::uint32_t tail = kTailCanary;
+
+private:
+    void ResetValue(int initial) {
+        value = initial;
+        head  = kHeadCanary;
+        tail  = kTailCanary;
+        for (int i = 0; i < kBodySize; ++i) {
+            body[i] = static_cast<char>(kBodyByte);
+        }
+        const int slot = recorded.fetch_add(1, std::memory_order_relaxed);
+        if (slot < kMaxRecorded) {
+            addresses[slot] = reinterpret_cast<std::uintptr_t>(this);
+        }
+    }
+};
+
+std::atomic<int> WidePayload::recorded{0};
+std::uintptr_t WidePayload::addresses[WidePayload::kMaxRecorded] = {};
+
+}    // namespace
+
+// The `alignof(T) > kPayloadAlignment` branch of PayloadAlignment() had no
+// coverage: the widest payload the suite used was Message (alignof 8). A cell
+// that ignores alignof(T) is not merely slow, it is undefined behaviour for the
+// placement-new, so this asserts both the address alignment and that the stride
+// keeps neighbouring cells (`body` canaries) intact across many ring laps.
+TEST(SpscQueueTest, OverAlignedPayloadKeepsEveryCellAlignedAndIntact) {
+    static_assert(alignof(WidePayload) == 128, "the case only means something for alignof(T) > 64");
+    static_assert(sizeof(WidePayload) == 128, "the payload must occupy a full over-aligned cell");
+
+    WidePayload::ResetRecords();
+    SpscQueue<WidePayload> queue(8);
+    constexpr int kPrefill = 8;
+    constexpr int kItems   = 96;
+    for (int i = 1; i <= kPrefill; ++i) {
+        ASSERT_TRUE(queue.push(WidePayload(i)));
+    }
+    int next = kPrefill + 1;
+    for (int i = 1; i <= kItems; ++i) {
+        WidePayload out;
+        ASSERT_TRUE(queue.tryPop(out));
+        EXPECT_EQ(out.value, i);
+        EXPECT_TRUE(out.Intact()) << "cell " << i << " was corrupted by the payload stride";
+        if (next <= kItems) {
+            ASSERT_TRUE(queue.push(WidePayload(next)));
+            ++next;
+        }
+    }
+    EXPECT_TRUE(queue.isEmpty());
+
+    // Every construction site (including the in-place construction in a cell)
+    // recorded its `this`; a misaligned cell breaks alignof(T) here.
+    const int recorded = WidePayload::RecordCount();
+    ASSERT_GT(recorded, kItems);
+    for (int i = 0; i < recorded && i < WidePayload::kMaxRecorded; ++i) {
+        EXPECT_EQ(WidePayload::addresses[i] % alignof(WidePayload), std::uintptr_t(0))
+            << "an element was constructed at a misaligned address (record " << i << ")";
+    }
+}
+
+// The constructor's new size_t overflow guard (m_slotCount * m_payloadStride)
+// cannot be reached from a 64-bit build: capacity is an int (<= 2^31-1) and the
+// widest instantiated payload is a few hundred bytes, so the product stays far
+// below 2^64 no matter what a caller passes. What is testable is that the guard
+// did not turn a normal capacity into a rejection, and that capacity <= 0 still
+// takes the documented ConcurrentQueue fallback before the guard is reached.
+TEST(SpscQueueTest, ConstructionAcceptsNormalCapacitiesAndKeepsTheFallback) {
+    // A normal capacity (1 and a large one) must construct: reaching the overflow
+    // guard with a legitimate block size would throw std::length_error here.
+    SpscQueue<int> single(1);
+    EXPECT_TRUE(single.hasLockFreeStorage());
+    EXPECT_EQ(single.capacity(), 1);
+
+    SpscQueue<WidePayload> wide(4096);    // 512 KiB payload block
+    EXPECT_TRUE(wide.hasLockFreeStorage());
+    EXPECT_EQ(wide.capacity(), 4096);
+    ASSERT_TRUE(wide.push(WidePayload(1)));
+
+    // capacity <= 0 is the documented fallback: it returns before the payload
+    // block and its overflow check are ever computed.
+    SpscQueue<int> zero(0);
+    SpscQueue<int> negative(-7);
+    EXPECT_FALSE(zero.hasLockFreeStorage());
+    EXPECT_FALSE(negative.hasLockFreeStorage());
+    ASSERT_TRUE(zero.push(1));
+    ASSERT_TRUE(negative.push(2));
+    EXPECT_EQ(zero.GetStats().capacity, std::size_t(0));
+    EXPECT_EQ(negative.GetStats().size, std::size_t(1));
+}
+
+// GetStats() is allowed to run while clear()/restart() fold live indices into
+// the relaxed atomic baselines and rewind the ring. Every cumulative *Total
+// must stay monotonic across those folds, including under overwrite-oldest
+// evictions (where popped subtracts live evictions).
+TEST(SpscQueueTest, GetStatsStaysMonotonicAcrossConcurrentClearAndRestart) {
+    SpscQueue<int> queue(4);
+    queue.SetOverwriteOldest(true);
+
+    std::atomic<bool> observerStarted{false};
+    std::atomic<bool> done{false};
+    std::atomic<bool> regressed{false};
+    std::atomic<int> samples{0};
+
+    std::thread observer([&]() {
+        SpscQueue<int>::QueueStats prev = queue.GetStats();
+        observerStarted.store(true, std::memory_order_release);
+        while (!done.load(std::memory_order_acquire)) {
+            const SpscQueue<int>::QueueStats cur = queue.GetStats();
+            if (cur.pushed < prev.pushed ||
+                cur.popped < prev.popped ||
+                cur.evictedTotal < prev.evictedTotal ||
+                cur.clearedTotal < prev.clearedTotal) {
+                regressed.store(true, std::memory_order_relaxed);
+            }
+            prev = cur;
+            samples.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+
+    while (!observerStarted.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+
+    constexpr int kRounds = 2000;
+    for (int round = 0; round < kRounds; ++round) {
+        // Push 6 items into a 4-slot overwrite-oldest ring: 2 evictions, 4 buffered.
+        for (int i = 0; i < 6; ++i) {
+            ASSERT_TRUE(queue.pushEvictOldest(round * 10 + i));
+        }
+        int out = 0;
+        ASSERT_TRUE(queue.tryPop(out));
+        ASSERT_TRUE(queue.tryPop(out));
+        // Shutdown + clear folds 6 pushed, 2 delivered, 2 evicted, 2 cleared.
+        queue.shutdown();
+        queue.clear();
+        queue.restart();
+    }
+
+    while (samples.load(std::memory_order_relaxed) < 10) {
+        std::this_thread::yield();
+    }
+    done.store(true, std::memory_order_release);
+    observer.join();
+
+    EXPECT_FALSE(regressed.load(std::memory_order_relaxed))
+        << "a cumulative counter went backwards across concurrent clear()/restart()";
+    EXPECT_GT(samples.load(std::memory_order_relaxed), 0);
+    const auto finalStats = queue.GetStats();
+    EXPECT_EQ(finalStats.pushed, static_cast<std::uint64_t>(kRounds * 6));
+    EXPECT_EQ(finalStats.popped, static_cast<std::uint64_t>(kRounds * 2));
+    EXPECT_EQ(finalStats.evictedTotal, static_cast<std::uint64_t>(kRounds * 2));
+    EXPECT_EQ(finalStats.clearedTotal, static_cast<std::uint64_t>(kRounds * 2));
+    EXPECT_EQ(finalStats.pushed,
+              finalStats.popped + finalStats.size + finalStats.evictedTotal + finalStats.clearedTotal);
+}
+
+// tryPush(..., &rejectedClosed) reports whether the refusal came from shutdown
+// (already charged to closedPushRejectedTotal) or from a full ring (not charged
+// to closedPushRejectedTotal), removing the TOCTOU window between tryPush() and
+// a separate isShutdown() check.
+TEST(SpscQueueTest, TryPushDistinguishesFullFromClosedAtomically) {
+    SpscQueue<int> queue(1);
+    ASSERT_TRUE(queue.push(1));
+
+    bool rejectedClosed = true;
+    EXPECT_FALSE(queue.tryPush(2, &rejectedClosed));
+    EXPECT_FALSE(rejectedClosed) << "a full open ring must not report closed rejection";
+    EXPECT_EQ(queue.GetStats().closedPushRejectedTotal, std::uint64_t(0));
+
+    queue.shutdown();
+    rejectedClosed = false;
+    EXPECT_FALSE(queue.tryPush(3, &rejectedClosed));
+    EXPECT_TRUE(rejectedClosed) << "a shut-down ring must report closed rejection";
+    EXPECT_EQ(queue.GetStats().closedPushRejectedTotal, std::uint64_t(1));
 }
 
 }    // namespace

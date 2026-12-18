@@ -108,9 +108,9 @@ public:
     struct QueueStats {
         std::size_t size          = 0;
         std::size_t capacity      = 0;    // 0 means unbounded
-        std::size_t highWaterMark = 0;    // Conservative peak estimate under concurrent push/pop.
-        std::uint64_t pushed      = 0;
-        std::uint64_t popped      = 0;
+        std::size_t highWaterMark       = 0;    // Conservative peak estimate under concurrent push/pop.
+        std::uint64_t pushed = 0;
+        std::uint64_t popped = 0;
         /// Items evicted by pushEvictOldest() (the kDropOldest policy).
         std::uint64_t evictedTotal = 0;
         /// Pushes refused because the queue was already shut down.
@@ -430,14 +430,26 @@ public:
 
     /**
      * @brief Tries to push an item without blocking.
+     * @param item The item to push.
+     * @param rejectedClosed Optional output set to true if and only if this call
+     *        was refused because the queue was shut down (and therefore charged
+     *        to closedPushRejectedTotal). Always cleared on entry so a caller
+     *        under kDropCurrent never races a separate isShutdown() check and
+     *        loses drop/discard accounting.
      * @return false when the queue was full or has been shut down.
      */
-    bool tryPush(T&& item) {
-        if (m_fallback) {
-            return m_fallback->tryPush(std::move(item));
+    bool tryPush(T&& item, bool* rejectedClosed = nullptr) {
+        if (rejectedClosed != nullptr) {
+            *rejectedClosed = false;
         }
-        if (m_shutdown.load(std::memory_order_relaxed)) {
+        if (m_fallback) {
+            return m_fallback->tryPush(std::move(item), rejectedClosed);
+        }
+        if (m_shutdown.load(std::memory_order_acquire)) {
             NoteClosedPushRejected();
+            if (rejectedClosed != nullptr) {
+                *rejectedClosed = true;
+            }
             return false;
         }
         if (!PutIfSpace(item)) {
@@ -447,9 +459,9 @@ public:
         return true;
     }
 
-    bool tryPush(const T& item) {
+    bool tryPush(const T& item, bool* rejectedClosed = nullptr) {
         T temp = item;
-        return tryPush(std::move(temp));
+        return tryPush(std::move(temp), rejectedClosed);
     }
 
     /**
@@ -636,7 +648,7 @@ public:
      * throws the backlog away without reopening the queue.
      *
      * The destroyed messages are charged to discardedTotal and to neither
-     * pushedTotal nor poppedTotal, which is what keeps
+     * pushed nor popped, which is what keeps
      * pushed == popped + size + discarded true across any number of clears.
      */
     void clear() {
@@ -781,36 +793,56 @@ public:
             const typename ConcurrentQueue<T>::QueueStats fallbackCounters = m_fallback->GetStats();
             counters.size          = fallbackCounters.size;
             counters.capacity      = fallbackCounters.capacity;
-            counters.highWaterMark = fallbackCounters.highWaterMark;
-            counters.pushed        = fallbackCounters.pushed;
-            counters.popped        = fallbackCounters.popped;
+            counters.highWaterMark       = fallbackCounters.highWaterMark;
+            counters.pushed   = fallbackCounters.pushed;
+            counters.popped   = fallbackCounters.popped;
             counters.evictedTotal  = fallbackCounters.evictedTotal;
             counters.closedPushRejectedTotal = fallbackCounters.closedPushRejectedTotal;
             counters.clearedTotal  = fallbackCounters.clearedTotal;
             return counters;
         }
-        counters.size          = getSize();
-        counters.capacity      = static_cast<std::size_t>(m_capacity);
-        counters.highWaterMark = m_highWaterMark.load(std::memory_order_relaxed);
-        // The ring keeps no separate per-message counters: every successful
-        // push/pop moves the respective index by exactly one, and the hot path
-        // must not touch a third cache line for statistics. restart() and clear()
-        // fold the indices into a baseline first, so these two still only grow
-        // across a Stop()/Start() pair.
-        //
-        // An eviction (overwrite-oldest mode) advances head without delivering,
-        // so the published popped total subtracts those evictions back out. Read
-        // the eviction count before head: it never exceeds head, so reading it
-        // first keeps head >= evicted within the sample and the subtraction safe.
-        const std::uint64_t evicted = m_evictedTotal.load(std::memory_order_relaxed);
-        const std::size_t head = m_head.load(std::memory_order_acquire);
-        counters.pushed = m_pushedBase + m_tail.load(std::memory_order_relaxed);
-        const std::uint64_t deliveredHead = m_poppedBase + head;
-        counters.popped = deliveredHead >= evicted ? deliveredHead - evicted : 0;
-        counters.evictedTotal = m_evictedBase + evicted;
-        counters.closedPushRejectedTotal = m_closedPushRejectedTotal.load(std::memory_order_relaxed);
-        counters.clearedTotal = m_clearedTotal.load(std::memory_order_relaxed);
-        return counters;
+        // DiscardBufferedLocked() folds the live indices into the atomic
+        // baselines and rewinds m_evictedTotal/m_head/m_tail. Without a fold
+        // sequence guard, a concurrent GetStats() sampling across the fold
+        // would either transiently over-count (pre-rewind index + post-fold
+        // baseline) or under-count, causing the next sample to regress.
+        // m_foldSeq is only touched by DiscardBufferedLocked() (on stop/start)
+        // and PutEvictOldest() (only on an actual kDropOldest eviction), never
+        // on the normal push/pop hot path: odd means an update is in progress,
+        // even means settled, so GetStats() retries only if it raced a fold or
+        // eviction counter pair update.
+        for (;;) {
+            const std::uint64_t seq1 = m_foldSeq.load(std::memory_order_acquire);
+            if ((seq1 & 1u) != 0u) {
+                std::this_thread::yield();
+                continue;
+            }
+            const std::uint64_t evicted = m_evictedTotal.load(std::memory_order_relaxed);
+            const std::size_t head = m_head.load(std::memory_order_acquire);
+            const std::size_t tail = m_tail.load(std::memory_order_relaxed);
+            const std::uint64_t pushedBase = static_cast<std::uint64_t>(m_pushedBase.load(std::memory_order_relaxed));
+            const std::uint64_t poppedBase = static_cast<std::uint64_t>(m_poppedBase.load(std::memory_order_relaxed));
+            const std::uint64_t evictedBase = m_evictedBase.load(std::memory_order_relaxed);
+            const std::uint64_t closedRejected = m_closedPushRejectedTotal.load(std::memory_order_relaxed);
+            const std::uint64_t cleared = m_clearedTotal.load(std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (m_foldSeq.load(std::memory_order_relaxed) != seq1) {
+                continue;
+            }
+            counters.size = tail >= head ? tail - head : 0;
+            counters.capacity = static_cast<std::size_t>(m_capacity);
+            counters.highWaterMark = m_highWaterMark.load(std::memory_order_relaxed);
+            counters.pushed = pushedBase + static_cast<std::uint64_t>(tail);
+            const std::uint64_t liveDelivered =
+                head >= static_cast<std::size_t>(evicted)
+                    ? static_cast<std::uint64_t>(head) - evicted
+                    : 0;
+            counters.popped = poppedBase + liveDelivered;
+            counters.evictedTotal = evictedBase + evicted;
+            counters.closedPushRejectedTotal = closedRejected;
+            counters.clearedTotal = cleared;
+            return counters;
+        }
     }
 
     /**
@@ -1052,19 +1084,31 @@ private:
         const std::size_t delivered = head >= static_cast<std::size_t>(evicted)
                                           ? head - static_cast<std::size_t>(evicted)
                                           : 0;
-        m_pushedBase += tail;
-        m_poppedBase += delivered;
+        // Fold the indices into the published baselines and rewind them inside
+        // a cold-path seqlock bracket (odd = folding, even = settled). The
+        // explicit release fence after the opening increment pairs with the
+        // reader's trailing acquire fence (C++14 [atomics.fences]), forbidding
+        // any relaxed write below from becoming visible before the odd seq.
+        m_foldSeq.fetch_add(1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        m_pushedBase.fetch_add(tail, std::memory_order_relaxed);
+        m_poppedBase.fetch_add(delivered, std::memory_order_relaxed);
         // Evictions already happened and were published through evictedTotal; the
         // rewind must not lose them, so they move into the base. Only what is
         // still buffered here is a clear.
-        m_evictedBase += evicted;
+        m_evictedBase.fetch_add(evicted, std::memory_order_relaxed);
         m_clearedTotal.fetch_add(static_cast<std::uint64_t>(tail - head), std::memory_order_relaxed);
         m_evictedTotal.store(0, std::memory_order_relaxed);
         m_head.store(0, std::memory_order_release);
         m_tail.store(0, std::memory_order_release);
+        m_foldSeq.fetch_add(1, std::memory_order_release);
         // The cached indices are lower bounds on the real ones; after a rewind
         // they would be larger than the new head/tail and underflow the size
-        // arithmetic, so they are rewound with them.
+        // arithmetic, so they are rewound with them. Both are plain members: the
+        // write is safe only because this function runs while no worker uses the
+        // queue (clear() after Pipeline::Stop() joined every worker, restart()
+        // from Pipeline::Start() before any actor starts), and no observer reads
+        // them -- see their declarations.
         m_cachedHead = 0;
         m_cachedTail = 0;
         // Every slot is free again. Zero is the free sentinel (see the
@@ -1184,19 +1228,29 @@ private:
                 continue;
             }
             ElementAt(index)->~T();
-            m_evictedTotal.fetch_add(1, std::memory_order_relaxed);
             if (evicted != nullptr) {
                 *evicted = true;
             }
-            // Advance the head by one. fetch_add, not store(head + 1): the value
-            // validated above is the true head only while the claim is held, and
-            // by the time a plain store lands the consumer may already have
+            // Bracket the (m_evictedTotal, m_head) update pair with the cold-path
+            // seqlock so GetStats() never observes m_evictedTotal incremented
+            // ahead of m_head (which would make popped = head - evicted dip
+            // backwards by 1 for that instant). Only the single producer calls
+            // PutEvictOldest() while running, and DiscardBufferedLocked() runs
+            // only while no workers run, so m_foldSeq stays single-writer.
+            //
+            // Advance the head by one with fetch_add, not store(head + 1): the
+            // value validated above is the true head only while the claim is held,
+            // and by the time a plain store lands the consumer may already have
             // popped the next item and published head + 1. Storing the stale
             // value would rewind head, break the tail - head <= capacity
             // invariant, and leave both sides failing the generation check
             // forever. The check guarantees this slot held position `head`, so
             // exactly one increment belongs to this eviction.
+            m_foldSeq.fetch_add(1, std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_release);
+            m_evictedTotal.fetch_add(1, std::memory_order_relaxed);
             m_head.fetch_add(1, m_localMode ? std::memory_order_relaxed : std::memory_order_seq_cst);
+            m_foldSeq.fetch_add(1, std::memory_order_release);
             new (ElementAt(index)) T(std::move(item));
             slot.seq.store(tail + 1, std::memory_order_release);
             slot.claim.store(kClaimNone, std::memory_order_release);
@@ -1346,7 +1400,13 @@ private:
                   "producer hot fields must fit in one cache line");
     std::atomic<std::size_t> m_tail{0};
     /// Producer-local lower bound on m_head; reloaded only when the ring looks
-    /// full. Plain (not atomic): only the single producer touches it.
+    /// full. Plain (not atomic): only the single producer touches it on the hot
+    /// path, and DiscardBufferedLocked() rewinds it only from a clear()/restart()
+    /// that runs while NO worker is using the queue -- clear() follows
+    /// Pipeline::Stop()'s join of every worker, restart() runs in
+    /// Pipeline::Start() before any actor is started. No other reader exists:
+    /// getSize()/GetStats() read m_head and m_tail, never this cache, so an
+    /// observer can never race a write here.
     std::size_t m_cachedHead = 0;
 
     /// Set before any worker thread starts; read on both hot paths.
@@ -1369,7 +1429,9 @@ private:
                   "consumer hot fields must fit in one cache line");
     std::atomic<std::size_t> m_head{0};
     /// Consumer-local lower bound on m_tail; reloaded only when the ring looks
-    /// empty. Plain (not atomic): only the single consumer touches it.
+    /// empty. Plain (not atomic) under the same premise as m_cachedHead: only the
+    /// single consumer touches it, DiscardBufferedLocked() rewinds it only while
+    /// no worker runs, and getSize()/GetStats() never read it.
     std::size_t m_cachedTail = 0;
     char m_consumerLine[kCacheLineSize - sizeof(ConsumerHotFields)];
 
@@ -1389,10 +1451,13 @@ private:
 
     // Offsets folded in by restart()/clear(): the hot indices are rewound there,
     // but the published *Total values must not go backwards, so GetStats() adds
-    // these. Written only when no thread is using the queue (the caller's
-    // contract for both calls); read by GetStats().
-    std::size_t m_pushedBase = 0;
-    std::size_t m_poppedBase = 0;
+    // these. Written by DiscardBufferedLocked() (the control thread, with no
+    // worker running), read by GetStats() from any thread -- so they are relaxed
+    // atomics: the two sides are not ordered by m_waitMutex, and a plain word
+    // written under it while GetStats() reads without it is a data race even
+    // though the values are individually monotonic (AGENTS.md §5).
+    std::atomic<std::size_t> m_pushedBase{0};
+    std::atomic<std::size_t> m_poppedBase{0};
     /// Counts one push refused because the queue is (or just became) shut down.
     /// Called only from refusal paths, never from the hot loop.
     void NoteClosedPushRejected() { m_closedPushRejectedTotal.fetch_add(1, std::memory_order_relaxed); }
@@ -1406,9 +1471,14 @@ private:
     // Overwrite-oldest evictions; the published popped total subtracts the live
     // part because an eviction moves head without a delivery. Stays 0 on every
     // non-overwrite edge. clear() folds it into m_evictedBase so the published
-    // *Total stays monotonic.
+    // *Total stays monotonic. The base is atomic for the same reason as
+    // m_pushedBase above.
     std::atomic<std::uint64_t> m_evictedTotal{0};
-    std::uint64_t m_evictedBase = 0;
+    std::atomic<std::uint64_t> m_evictedBase{0};
+    // Cold-path seqlock guarding DiscardBufferedLocked() folding/rewinding so
+    // GetStats() stays strictly monotonic across concurrent clear()/restart()
+    // without touching the hot push/pop cache lines.
+    std::atomic<std::uint64_t> m_foldSeq{0};
 
     friend struct SpscQueueLayoutProbe;
 };

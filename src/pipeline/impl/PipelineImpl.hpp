@@ -31,7 +31,11 @@ public:
 
     // Shared services handed to every module of this pipeline.
     std::shared_ptr<PipelineContext> context;
-    std::vector<MessageQueueUPtr> queues;
+    // shared_ptr, not unique_ptr: the published SnapshotView below holds a copy of
+    // every queue, so a GetSnapshot() that is already running keeps the queues
+    // alive while DeInit() clears this vector. Nothing on a hot path copies these
+    // pointers -- modules keep using their own ViewPtr handles.
+    std::vector<std::shared_ptr<MessageQueue>> queues;
     // Edges and the stable Source -> Sink actor order, computed once at Init()
     // and reused by Start rollback, Stop() and DeInit().
     std::vector<Edge> edges;
@@ -41,16 +45,116 @@ public:
     // PipelineContext::WithThreadPoolSize()); null keeps one thread per module.
     std::shared_ptr<core::ThreadPool> threadPool;
 
+    /**
+     * @brief Release/acquire access to `threadPool`.
+     *
+     * Start() installs the pool and StopInternal()/DeInit() clear it, all under
+     * controlMutex; GetThreadPoolStats() reads it from an arbitrary thread without
+     * that lock (it must not take controlMutex: StopInternal() holds it while it
+     * waits for the workers). A plain read of a shared_ptr racing a reset() is a
+     * data race on the control-block pointer, so every access goes through these
+     * two: the std::atomic_* shared_ptr overloads (C++11, usable in C++14) hand
+     * the reader its own reference, and the pool object stays alive for as long as
+     * the caller holds it -- even if the reset happened in between.
+     */
+    std::shared_ptr<core::ThreadPool> LoadThreadPool() const {
+        return std::atomic_load_explicit(&threadPool, std::memory_order_acquire);
+    }
+    void StoreThreadPool(const std::shared_ptr<core::ThreadPool>& pool) {
+        std::atomic_store_explicit(&threadPool, pool, std::memory_order_release);
+    }
+
     // Edge queue configuration and names, used by Pipeline::GetSnapshot().
     // Required: the builder (Build(capacity)) or the yaml config states it
     // before Init() runs, so 0 here means a caller skipped InitWithGraph().
     int messageQueueCapacity = 0;
     std::vector<std::string> queueNames;
 
+    /**
+     * @brief Immutable read-only view of everything Pipeline::GetSnapshot() reads
+     *        about the built graph.
+     *
+     * DeInit() releases the queues, the module runtimes and the context while a
+     * user thread may be in the middle of a snapshot (GetSnapshot() is documented
+     * safe to call while the pipeline runs). A lock is not an option: controlMutex
+     * is non-recursive and StopInternal() holds it while it waits for the workers,
+     * so a worker calling GetSnapshot() under that lock would deadlock.
+     *
+     * Instead Init() publishes one immutable copy of the read-only data set and
+     * DeInit() only drops the published pointer. GetSnapshot() copies the
+     * shared_ptr once at its entry and then touches nothing else, so a reader that
+     * started before DeInit() keeps its own view (and therefore the queues, the
+     * runtimes and the context) alive until it is done, while a reader that starts
+     * after DeInit() finds no view and reports an empty pipeline.
+     */
+    struct SnapshotView {
+        /// Graph name; captured so GetSnapshot() never dereferences `graph`.
+        std::string name;
+        /// Keeps the run-error holder (PipelineSnapshot::code/msg) alive.
+        std::shared_ptr<PipelineContext> context;
+        /// One entry per edge, in Init() order; shared with Impl::queues.
+        std::vector<std::shared_ptr<MessageQueue>> edgeQueues;
+        /// Edge names, index-aligned with edgeQueues.
+        std::vector<std::string> edgeNames;
+        /// The module runtimes, in graph order (already shared today).
+        std::vector<std::shared_ptr<ActorNode>> actors;
+        /// Injection-path kDropCurrent refusals per edge; see
+        /// Impl::injectDropCounts, of which this is the reader's own copy of the
+        /// owning handles.
+        std::unordered_map<const MessageQueue*, std::shared_ptr<std::atomic<std::uint64_t>>> injectDropCounts;
+    };
+
+    /// Copies the published view; null before Init() and after DeInit().
+    std::shared_ptr<const SnapshotView> AcquireSnapshotView() const;
+    /// Publishes a fresh view built from the members Init() just filled in.
+    void PublishSnapshotView();
+    /// Drops the published view; a reader that already copied it keeps it alive.
+    void RetireSnapshotView();
+
     // Wall time of the most recent Stop() in milliseconds, published by
     // Pipeline::Stop() and cleared by Pipeline::Start() (see
     // PipelineSnapshot::stopPipelineMs).
     std::atomic<std::uint64_t> lastStopPipelineMs{0};
+
+    // Pool counters of the most recent run. StopInternal() copies ThreadPool::
+    // Snapshot() in here just before it releases the pool, and Start() clears it,
+    // so this is the same "most recent run" rule as lastStopPipelineMs and the
+    // numbers survive the pool. GetThreadPoolStats() reports the live pool while
+    // one exists and falls back to this copy once it is gone.
+    //
+    // A struct behind a mutex rather than four atomics: the counters are only
+    // written once per stop and read by a diagnostic call, so a leaf lock costs
+    // nothing on any hot path and makes the four fields a consistent set instead
+    // of four independent instants. Lock order is controlMutex -> this mutex,
+    // never the reverse (the reader takes only this one), so no cycle is possible.
+    ThreadPoolSnapshot lastThreadPoolStats;
+    mutable std::mutex threadPoolStatsMutex;
+
+    /**
+     * @brief One kDropCurrent refusal counter per output edge, owned by the
+     *        external injection path.
+     *
+     * A message handed in by Pipeline::Push()/TryPush() never passes through a
+     * module's Dispatcher, so the dispatcher's per-edge counter cannot see a
+     * refusal it caused. The same edge therefore needs a second home for the
+     * same event, and this is it: keyed by the edge queue pointer, exactly the
+     * key the dispatcher uses, so GetSnapshot() can add both contributions of one
+     * edge together (EdgeSnapshot::droppedTotal).
+     *
+     * Filled once in Impl::Init() while the edges are created, published to the
+     * reader inside SnapshotView, and only ever incremented -- by the single
+     * injection thread the Push() contract allows, and only on a refusal (see
+     * PushToSource()), so the successful path pays no atomic at all.
+     */
+    std::unordered_map<const MessageQueue*, std::shared_ptr<std::atomic<std::uint64_t>>> injectDropCounts;
+
+    /// Charges one kDropCurrent refusal to the edge that refused it.
+    void RecordInjectDrop(const MessageQueue* queue) {
+        const auto it = injectDropCounts.find(queue);
+        if (it != injectDropCounts.end()) {
+            it->second->fetch_add(1, std::memory_order_relaxed);
+        }
+    }
 
     // Actors in graph order (producers before consumers). Pipeline::Init and
     // Pipeline::Start walk this forward, DeInit walks topological reverse.
@@ -68,6 +172,15 @@ public:
     // lifecycle action. It is never recursive: public methods call internal
     // helpers that assume the caller already holds this lock.
     std::mutex controlMutex;
+
+    // The published SnapshotView (see its declaration) and the mutex that guards
+    // the pointer. snapshotMutex is a LEAF lock: it only protects the pointer and
+    // is held for the length of one shared_ptr copy, never across a call into the
+    // pipeline, so a reader can take it while controlMutex is held by Start()/
+    // Stop()/DeInit(). The order is always controlMutex -> snapshotMutex and never
+    // the reverse, which is what keeps the two from deadlocking.
+    std::shared_ptr<const SnapshotView> snapshotView;
+    mutable std::mutex snapshotMutex;
 
     // External-injection gate, serving ONLY Pipeline::Push()/TryPush().
     // Internal module sends go through the Dispatcher and never touch this gate.

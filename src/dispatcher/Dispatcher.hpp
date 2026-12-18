@@ -63,10 +63,11 @@ public:
      * @brief Sends a message to a specific output queue.
      * @param outputName The name of the output queue to send the message to.
      * @param msg The message to send.
-     * @return true when the message was pushed to the named output queue; false
-     * when the output is unknown or its queue has already been shut down.
+     * @return kOk when the message was pushed to the named output queue;
+     * kUnknownPort when no queue has that name; kQueueFull when a dropping
+     * policy refused it; kClosed when its queue has already been shut down.
      */
-    bool SendTo(const std::string& outputName, const Message& msg);
+    SendResult SendTo(const std::string& outputName, const Message& msg);
 
     /**
      * @brief Adds a new output queue to the dispatcher.
@@ -142,15 +143,6 @@ public:
     const std::vector<ViewPtr<MessageQueue>>& GetOutputQueues() const { return m_outputQueues; }
 
     /**
-     * @brief Marks that the pipeline is shutting down, which stops the
-     *        per-message drop warning.
-     * @details Push failures during a drain are expected: the drain empties
-     * stages from the sink backwards, so a producer can still hold a message when
-     * its edge closes. The losses are still counted.
-     */
-    void SetShuttingDown(std::atomic<bool>* flag) { m_shuttingDown = flag; }
-
-    /**
      * @brief Closes every edge this module writes to.
      * @details Called once the producing stage has left its loop: no further
      * message can be handed to these edges, and a closed queue makes the
@@ -163,21 +155,6 @@ public:
     }
 
 private:
-    /**
-     * @brief Hands a message to one output queue.
-     * @details A push is normally blocking, which is what gives a slow stage
-     * backpressure. During a drain that backpressure is a deadlock in waiting: the
-     * stage that would consume the queue has already been stopped, so the producer
-     * would block on a full queue until its whole stop budget ran out and its
-     * worker thread had to be abandoned. While the pipeline shuts down the push
-     * therefore fails fast instead, and the message is counted as dropped.
-     */
-    /// True when this bounded queue is full (an unbounded edge is never full).
-    static bool QueueFull(const ViewPtr<MessageQueue>& queue) {
-        const int capacity = queue->capacity();
-        return capacity > 0 && queue->getSize() >= static_cast<std::size_t>(capacity);
-    }
-
     /// Counts a message this edge refused under kDropCurrent. It never reached
     /// the queue, so the edge is the only owner of the event.
     void RecordDropCurrent(const std::string& outputName, ViewPtr<MessageQueue> queue) {
@@ -198,13 +175,21 @@ private:
         ++m_pendingDrop.count;
     }
 
+    /**
+     * @brief Hands a message to one output queue.
+     * @details A push is normally blocking, which is what gives a slow stage
+     * backpressure. Pipeline::Stop() shuts every queue down before it waits for
+     * the workers (Source -> Sink), so a push that would block on a full queue
+     * fails fast on its own instead: the consumer is gone and the edge is closed.
+     * The message is then counted as dropped; there is no separate shutdown flag
+     * to consult.
+     */
     bool PushTo(const std::string& outputName, ViewPtr<MessageQueue> queue, const Message& msg) {
-        // Stop shuts the queues down before workers are joined, so every push
-        // path below fails fast on its own once the edge is closed.
         if (m_policy == QueueFullPolicy::kDropOldest) {
             // Evict the oldest buffered message instead of blocking; the edge's
-            // discardedTotal records the eviction. During a drain the push above
-            // still fails fast rather than evicting from a closing queue.
+            // droppedTotal records the eviction. Once Stop() has closed the
+            // edge the eviction path fails fast too instead of dropping a
+            // message that no consumer will ever read.
             bool evicted = false;
             const bool pushed = queue->pushEvictOldest(msg, &evicted);
             if (evicted) {
@@ -240,11 +225,10 @@ private:
     /// only keeps the OnDropped notice and the log line.
     void RecordClosedPushNotice(const std::string& outputName) {
         RecordDropEvent(outputName, DropReason::kQueueClosed);
-        bool closedQueue = m_shuttingDown && m_shuttingDown->load(std::memory_order_relaxed);
-        if (!closedQueue) {
-            const auto it = m_subscriberMap.find(outputName);
-            closedQueue = it != m_subscriberMap.end() && it->second && it->second->isShutdown();
-        }
+        // Stop() closes every edge before the workers are joined, so a refused
+        // push means the queue itself is shut down; ask it instead of a flag.
+        const auto it = m_subscriberMap.find(outputName);
+        const bool closedQueue = it != m_subscriberMap.end() && it->second && it->second->isShutdown();
         if (closedQueue) {
             LOG_DEBUG("Broadcast to output queue {} failed: the queue is already closed", outputName);
             return;
@@ -259,28 +243,44 @@ private:
      * receive the message. A refused group can therefore reach some join inputs
      * and not others; the join timeout cleans that up, by design.
      */
-    bool Deliver(const std::string& name, ViewPtr<MessageQueue> queue, const Message& message) {
-        if (m_policy == QueueFullPolicy::kDropCurrent && QueueFull(queue)) {
+    SendResult Deliver(const std::string& name, ViewPtr<MessageQueue> queue, const Message& message) {
+        if (m_policy == QueueFullPolicy::kDropCurrent) {
+            bool rejectedClosed = false;
+            if (queue->tryPush(message, &rejectedClosed)) {
+                return SendResult::kOk;
+            }
+            if (rejectedClosed) {
+                RecordClosedPushNotice(name);
+                return SendResult::kClosed;
+            }
             RecordDropCurrent(name, queue);
-            return false;
+            return SendResult::kQueueFull;
         }
         if (!PushTo(name, queue, message)) {
             RecordClosedPushNotice(name);
-            return false;
+            return SendResult::kClosed;
         }
-        return true;
+        return SendResult::kOk;
     }
 
-    bool Deliver(const std::string& name, ViewPtr<MessageQueue> queue, Message&& message) {
-        if (m_policy == QueueFullPolicy::kDropCurrent && QueueFull(queue)) {
+    SendResult Deliver(const std::string& name, ViewPtr<MessageQueue> queue, Message&& message) {
+        if (m_policy == QueueFullPolicy::kDropCurrent) {
+            bool rejectedClosed = false;
+            if (queue->tryPush(std::move(message), &rejectedClosed)) {
+                return SendResult::kOk;
+            }
+            if (rejectedClosed) {
+                RecordClosedPushNotice(name);
+                return SendResult::kClosed;
+            }
             RecordDropCurrent(name, queue);
-            return false;
+            return SendResult::kQueueFull;
         }
         if (!PushTo(name, queue, std::move(message))) {
             RecordClosedPushNotice(name);
-            return false;
+            return SendResult::kClosed;
         }
-        return true;
+        return SendResult::kOk;
     }
 
     std::unordered_map<std::string, ViewPtr<MessageQueue>> m_subscriberMap;
@@ -295,7 +295,6 @@ private:
     /// Pending notice for Module::OnDropped(); only the owning worker thread touches it.
     DropEvent m_pendingDrop;
     QueueFullPolicy m_policy{QueueFullPolicy::kBlock};
-    std::atomic<bool>* m_shuttingDown = nullptr;
 };
 
 }} // namespace nexusflow::dispatcher

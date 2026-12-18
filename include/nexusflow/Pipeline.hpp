@@ -132,7 +132,10 @@ public:
      */
     PipelineSnapshot GetSnapshot() const;
 
-    /// Pool counters of the current run; all zero without WithThreadPoolSize().
+    /// Pool counters of the most recent run; all zero without WithThreadPoolSize().
+    /// @details Survivors of the last run: captured by Stop() before it releases
+    /// the pool and cleared by Start(), so a stopped pipeline still reports how
+    /// its pool behaved instead of always reading zero.
     ThreadPoolSnapshot GetThreadPoolStats() const;
 
     /**

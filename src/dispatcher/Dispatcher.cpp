@@ -31,14 +31,14 @@ void Dispatcher::Broadcast(Message&& message) {
     Deliver(*first.name, first.queue, std::move(message));
 }
 
-bool Dispatcher::SendTo(const std::string& outputName, const Message& msg) {
+SendResult Dispatcher::SendTo(const std::string& outputName, const Message& msg) {
     auto it = m_subscriberMap.find(outputName);
     if (it == m_subscriberMap.end()) {
         LOG_WARN("SendTo failed: output queue {} does not exist", outputName);
-        return false;
+        return SendResult::kUnknownPort;
     }
-    // No ShuttingDown() guard: a full-but-not-yet-closed queue is a kDropCurrent
-    // refusal, and a closed one is counted by the queue itself.
+    // No extra shutdown check here: a full-but-not-yet-closed queue is a
+    // kDropCurrent refusal, and a closed one is counted by the queue itself.
     return Deliver(it->first, it->second, msg);
 }
 

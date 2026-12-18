@@ -117,10 +117,14 @@ void Module::CommitStagedOutput(StagedOutput& output, bool captureTiming) {
     if (output.named) {
         if (m_dispatcherPtr != nullptr) {
             LOG_TRACE("Module '{}' sending message to '{}'.", m_moduleName, output.outputName);
-            if (!m_dispatcherPtr->SendTo(output.outputName, routed)) {
-                LOG_WARN("Module '{}' could not send message to '{}': the output is missing or shut down.",
+            const SendResult sent = m_dispatcherPtr->SendTo(output.outputName, routed);
+            if (sent == SendResult::kUnknownPort) {
+                LOG_WARN("Module '{}' has no output named '{}': the connection is missing from the graph.",
                          m_moduleName, output.outputName);
             }
+            // kQueueFull and kClosed are high-frequency drop/stop events: the
+            // dispatcher already counted them and recorded the OnDropped notice,
+            // so logging per message here would violate HARNESS.md §2.3.
         }
     } else if (m_dispatcherPtr != nullptr) {
         LOG_TRACE("Module '{}' broadcasting message.", m_moduleName);
@@ -220,20 +224,20 @@ void Module::Broadcast(Message&& message) {
     }
 }
 
-bool Module::SendTo(const std::string& outputName, const Message& msg) {
+SendResult Module::SendTo(const std::string& outputName, const Message& msg) {
     if (m_inHookCallback) {
         throw std::logic_error("Module '" + m_moduleName + "' cannot send from this lifecycle callback.");
     }
     if (m_inProcess) {
         StageSendTo(StagedOutput{true, outputName, msg});
-        return true;
+        return SendResult::kOk;
     }
     if (m_dispatcherPtr != nullptr) {
         LOG_TRACE("Module '{}' sending message to '{}'.", m_moduleName, outputName);
         return m_dispatcherPtr->SendTo(outputName, msg);
     }
     LOG_WARN("Module '{}' has no handle, cannot send message.", m_moduleName);
-    return false;
+    return SendResult::kClosed;
 }
 
 const std::string& Module::GetModuleName() const { return m_moduleName; }

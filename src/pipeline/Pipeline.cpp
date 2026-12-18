@@ -94,9 +94,17 @@ Pipeline::~Pipeline() {
     if (!m_pImpl) {
         return;
     }
-    if (m_pImpl->running.load(std::memory_order_acquire)) {
-        // A running pipeline owns joinable worker threads / a live pool. Letting
-        // them run past this point would terminate the process.
+    bool hasActiveActors = false;
+    for (const auto& actor : m_pImpl->actorOrderedNodes) {
+        if (actor && (actor->IsStarted() || actor->IsWorkerRunning())) {
+            hasActiveActors = true;
+            break;
+        }
+    }
+    if (m_pImpl->running.load(std::memory_order_acquire) || hasActiveActors || m_pImpl->LoadThreadPool()) {
+        // A running pipeline (or one with lingering workers from an incomplete
+        // Stop()) owns joinable worker threads / a live pool. Letting them run
+        // past this point would terminate the process.
         LOG_WARN("Pipeline destroyed while still running; stopping its workers.");
         Stop();
     }
@@ -265,7 +273,7 @@ ErrorCode Pipeline::DeInit() {
             }
         }
     }
-    if (active || m_pImpl->threadPool) {
+    if (active || m_pImpl->LoadThreadPool()) {
         LOG_ERROR("Cannot de-initialize pipeline: it is still running or Stop() did not complete. "
                   "Call Stop(), ensure it returns SUCCESS, and then call DeInit().");
         return ErrorCode::FAILED_PIPELINE_NOT_STOPPED;
@@ -297,12 +305,19 @@ ErrorCode Pipeline::DeInit() {
 
     // All Module DeInit calls completed; release the runtime resources created
     // during build initialization and clear per-initialization state.
-    m_pImpl->threadPool.reset();
+    // Withdraw the published snapshot view FIRST: a GetSnapshot() that starts from
+    // here on reports an empty pipeline instead of the resources released below,
+    // while a reader that already copied the view keeps its own copy (and with it
+    // the queues, runtimes and context) alive until it finishes.
+    m_pImpl->RetireSnapshotView();
+    m_pImpl->StoreThreadPool(nullptr);
     // Drop the Push name cache before the actors it points at: an entry holds a
     // shared_ptr, so leaving it behind would keep the runtimes alive past DeInit.
     m_pImpl->injectTargetCache.store(nullptr, std::memory_order_release);
     m_pImpl->injectTargets.clear();
     m_pImpl->queues.clear();
+    // Same lifetime as `queues`: an edge key would dangle once its queue is gone.
+    m_pImpl->injectDropCounts.clear();
     m_pImpl->queueNames.clear();
     m_pImpl->actorModuleMap.clear();
     m_pImpl->actorOrderedNodes.clear();
@@ -387,13 +402,22 @@ ErrorCode Pipeline::Start() {
     }
 
     // What the previous stop measured describes the previous run, so a snapshot
-    // taken from here on reports this one (all zeros until it stops again).
+    // taken from here on reports this one (all zeros until it stops again). The
+    // pool counters kept from the last run are cleared for the same reason: the
+    // new pool (if any) starts counting from zero.
     m_pImpl->lastStopPipelineMs.store(0, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> statsLock(m_pImpl->threadPoolStatsMutex);
+        m_pImpl->lastThreadPoolStats = ThreadPoolSnapshot();
+    }
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
         actorNode->ResetStopTiming();
     }
 
     // An opt-in shared pool: 0 keeps the one-thread-per-module model.
+    // Held in a local as well: the members below are reached through the atomic
+    // accessors, and the run must use the same pool object it installed.
+    std::shared_ptr<core::ThreadPool> pool;
     if (poolThreads > 0) {
         const unsigned usableCpus = std::thread::hardware_concurrency();
         if (usableCpus > 0 && poolThreads > usableCpus) {
@@ -402,13 +426,13 @@ ErrorCode Pipeline::Start() {
                      "sizing it to the core count.",
                      static_cast<unsigned long long>(poolThreads), static_cast<unsigned long long>(usableCpus));
         }
-        m_pImpl->threadPool =
-            std::make_shared<core::ThreadPool>(poolThreads, m_pImpl->context->GetThreadPoolMapping());
+        pool = std::make_shared<core::ThreadPool>(poolThreads, m_pImpl->context->GetThreadPoolMapping());
+        m_pImpl->StoreThreadPool(pool);
     }
 
     ErrorCode startError = ErrorCode::SUCCESS;
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
-        actorNode->AttachThreadPool(m_pImpl->threadPool.get());
+        actorNode->AttachThreadPool(pool.get());
         const ErrorCode errCode = actorNode->Start();
         if (errCode != ErrorCode::SUCCESS) {
             LOG_ERROR("Start worker failed, actorName={}", actorNode->GetModuleName());
@@ -443,9 +467,9 @@ ErrorCode Pipeline::Start() {
                 LOG_ERROR("Rollback stop failed for module '{}', code={}", name, static_cast<int>(stopCode));
             }
         }
-        if (m_pImpl->threadPool) {
-            m_pImpl->threadPool->StopAndJoin();
-            m_pImpl->threadPool.reset();
+        if (pool) {
+            pool->StopAndJoin();
+            m_pImpl->StoreThreadPool(nullptr);
         }
         for (auto& actorNode : m_pImpl->actorOrderedNodes) {
             if (actorNode) {
@@ -462,8 +486,8 @@ ErrorCode Pipeline::Start() {
 
     // Every worker is registered and prepared; the shared threads can now start
     // stepping them. Only after that do we open external Push as the final step.
-    if (m_pImpl->threadPool) {
-        m_pImpl->threadPool->Start();
+    if (pool) {
+        pool->Start();
     }
     m_pImpl->running.store(true, std::memory_order_release);
     // Freeze the Push name cache here, not at build initialization: a module may
@@ -496,6 +520,16 @@ ErrorCode Pipeline::Impl::StopInternal() {
     // ModuleRuntime::Stop() management call order is deterministic Source -> Sink.
     // Physical loop exit order is not guaranteed because queue shutdown woke
     // them all; an already-exited module makes its Stop wait immediate.
+    //
+    // A module whose Stop() fails does NOT skip stopping the remaining modules:
+    // we still stop every other actor so one bad join does not leave healthy
+    // stages running. However, if any actor failed to stop, we must NOT call
+    // queue->clear() (the unjoined worker may still access queues) and must NOT
+    // mark the pipeline cleanly stopped: a later Stop() retry can then attempt
+    // to join the lingering actor, while DeInit() safely keeps refusing with
+    // FAILED_PIPELINE_NOT_STOPPED until every worker has exited.
+    ErrorCode firstStopFailure = ErrorCode::SUCCESS;
+    std::string failedModule;
     for (const auto& name : topologicalOrder) {
         auto actorIt = actorModuleMap.find(name);
         if (actorIt == actorModuleMap.end() || !actorIt->second) {
@@ -507,33 +541,66 @@ ErrorCode Pipeline::Impl::StopInternal() {
         }
         const ErrorCode code = actor->Stop();
         if (code != ErrorCode::SUCCESS) {
-            LOG_ERROR("Stop failed for module '{}', code={}; pipeline remains running.", name,
-                      static_cast<int>(code));
-            return code;
+            LOG_ERROR("Stop failed for module '{}', code={}; remaining actors will still be stopped, "
+                      "and queue cleanup / stopped transition are deferred until a retry joins every worker.",
+                      name, static_cast<int>(code));
+            if (firstStopFailure == ErrorCode::SUCCESS) {
+                firstStopFailure = code;
+                failedModule = name;
+            }
         }
     }
 
-    // Every worker loop has exited. Only now stop and join the shared pool's
-    // threads, then clear remaining queue backlog (counted as edge discarded).
-    if (threadPool) {
-        threadPool->StopAndJoin();
-        threadPool.reset();
+    // Stop and join the shared pool (if any) once all pooled actors have exited.
+    // Dedicated-thread actors whose join() failed never belong to the pool, so
+    // stopping the pool here is safe when no pooled actor remains active.
+    const std::shared_ptr<core::ThreadPool> pool = LoadThreadPool();
+    if (pool) {
+        pool->StopAndJoin();
+        // Capture the pool's final counters BEFORE releasing it: it is the only
+        // object that knows them, and GetThreadPoolStats() must keep reporting the
+        // run that just ended instead of always reading zeros afterwards.
+        const core::ThreadPoolStats poolStats = pool->Snapshot();
+        {
+            std::lock_guard<std::mutex> statsLock(threadPoolStatsMutex);
+            lastThreadPoolStats.rounds = poolStats.rounds;
+            lastThreadPoolStats.turns = poolStats.turns;
+            lastThreadPoolStats.blockedRounds = poolStats.blockedRounds;
+            lastThreadPoolStats.idleRounds = poolStats.idleRounds;
+        }
+        StoreThreadPool(nullptr);
         for (auto& actorNode : actorOrderedNodes) {
             if (actorNode) {
                 actorNode->AttachThreadPool(nullptr);
             }
         }
     }
+
+    const std::uint64_t stopPipelineMs =
+        static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - stopStart).count());
+    lastStopPipelineMs.store(stopPipelineMs, std::memory_order_relaxed);
+    // Always clear `running`: Push is closed, queues are shut down, healthy
+    // actors have exited and the pool has been released. Leaving `running` true
+    // on a partial failure would let a subsequent Start() hit the idempotent
+    // `if (running) return SUCCESS;` fast path on a half-stopped pipeline instead
+    // of reaching the active-actor guard; Stop(), DeInit() and ~Pipeline() all
+    // check active actors directly so retries and cleanup guards keep working.
+    running.store(false, std::memory_order_release);
+    if (firstStopFailure != ErrorCode::SUCCESS) {
+        // Leave queues un-cleared so SpscQueue::clear() never races an unjoined
+        // worker; a follow-up Stop() can retry joining it.
+        LOG_ERROR("Pipeline Stop() did not complete in {} ms: module '{}' failed to stop (code={}); "
+                  "retry Stop() before DeInit() or Start().",
+                  stopPipelineMs, failedModule, static_cast<int>(firstStopFailure));
+        return firstStopFailure;
+    }
+
     for (auto& queue : queues) {
         if (queue) {
             queue->clear();
         }
     }
 
-    running.store(false, std::memory_order_release);
-    const std::uint64_t stopPipelineMs =
-        static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - stopStart).count());
-    lastStopPipelineMs.store(stopPipelineMs, std::memory_order_relaxed);
     LOG_DEBUG("Pipeline stopped in {} ms.", stopPipelineMs);
     return ErrorCode::SUCCESS;
 }
@@ -543,7 +610,14 @@ ErrorCode Pipeline::Stop() {
         return ErrorCode::SUCCESS; // Nothing to stop.
     }
     std::lock_guard<std::mutex> controlLock(m_pImpl->controlMutex);
-    if (!m_pImpl->running.load(std::memory_order_acquire)) {
+    bool hasActiveActors = false;
+    for (const auto& actor : m_pImpl->actorOrderedNodes) {
+        if (actor && (actor->IsStarted() || actor->IsWorkerRunning())) {
+            hasActiveActors = true;
+            break;
+        }
+    }
+    if (!m_pImpl->running.load(std::memory_order_acquire) && !hasActiveActors && !m_pImpl->LoadThreadPool()) {
         LOG_DEBUG("Pipeline is already stopped.");
         return ErrorCode::FAILED_ALREADY_STOP;
     }
@@ -552,14 +626,27 @@ ErrorCode Pipeline::Stop() {
 
 ThreadPoolSnapshot Pipeline::GetThreadPoolStats() const {
     ThreadPoolSnapshot snapshot;
-    if (m_pImpl && m_pImpl->threadPool) {
-        const core::ThreadPoolStats stats = m_pImpl->threadPool->Snapshot();
+    if (!m_pImpl) {
+        return snapshot;
+    }
+    // Live pool first: while the pipeline runs, this reports the counters of the
+    // current run (the documented meaning of the call). The reference is taken
+    // through the atomic accessor, so a concurrent StopInternal() releasing the
+    // pool can neither free it early nor race with a plain shared_ptr read.
+    const std::shared_ptr<core::ThreadPool> pool = m_pImpl->LoadThreadPool();
+    if (pool) {
+        const core::ThreadPoolStats stats = pool->Snapshot();
         snapshot.rounds = stats.rounds;
         snapshot.turns = stats.turns;
         snapshot.blockedRounds = stats.blockedRounds;
         snapshot.idleRounds = stats.idleRounds;
+        return snapshot;
     }
-    return snapshot;
+    // No pool: the run either never used one (all zeros) or has already been
+    // stopped. In the second case report the copy StopInternal() published before
+    // it released the pool, instead of the permanent zeros this used to return.
+    std::lock_guard<std::mutex> statsLock(m_pImpl->threadPoolStatsMutex);
+    return m_pImpl->lastThreadPoolStats;
 }
 
 PipelineSnapshot Pipeline::GetSnapshot() const {
@@ -567,24 +654,40 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
     if (!m_pImpl) {
         return metrics;
     }
-    if (m_pImpl->graph) {
-        metrics.name = m_pImpl->graph->getName();
-    }
+
+    // Pin the immutable view for the whole read (see Impl::SnapshotView). EVERY
+    // pointer used below comes from `view`, which owns shared_ptrs to the edge
+    // queues, the module runtimes and the context: a DeInit() that clears the Impl
+    // members concurrently can therefore no longer free an object this call is
+    // reading. No lock besides the one copy of the pointer: controlMutex is not
+    // taken here on purpose, because StopInternal() holds it while it waits for
+    // the workers and a worker is allowed to call GetSnapshot().
+    const std::shared_ptr<const Pipeline::Impl::SnapshotView> view = m_pImpl->AcquireSnapshotView();
+
     metrics.stopPipelineMs = m_pImpl->lastStopPipelineMs.load(std::memory_order_relaxed);
-    // Per-run execution result (code/msg) is recorded by the first failing
-    // module invocation and reset by Start(); Stop() itself does not touch it.
-    if (m_pImpl->context) {
-        const PipelineContext::RunErrorState error = m_pImpl->context->GetRunError();
-        metrics.code = error.code;
-        metrics.msg = error.message;
+    if (view) {
+        metrics.name = view->name;
+        // Per-run execution result (code/msg) is recorded by the first failing
+        // module invocation and reset by Start(); Stop() itself does not touch it.
+        if (view->context) {
+            const PipelineContext::RunErrorState error = view->context->GetRunError();
+            metrics.code = error.code;
+            metrics.msg = error.message;
+        }
     }
 
     // Modules before their edges: a module records a message as processed only
     // after InvokeProcess() returned, while the message reached its edge from
     // inside that same call. Reading modules first therefore keeps a reader from
     // seeing an edge that already holds a message the module has not counted yet.
-    metrics.modules.reserve(m_pImpl->actorOrderedNodes.size());
-    for (const auto& actor : m_pImpl->actorOrderedNodes) {
+    // No view means the pipeline was never built or has been de-initialized; both
+    // module and edge lists then stay empty instead of reporting released state.
+    if (!view) {
+        return metrics;
+    }
+
+    metrics.modules.reserve(view->actors.size());
+    for (const auto& actor : view->actors) {
         if (actor) {
             metrics.modules.push_back(TakeModuleSnapshot(*actor));
         }
@@ -592,21 +695,28 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
 
     // One kDropCurrent refusal counter per output edge, owned by the producing
     // module's dispatcher; collected once so each edge can report its own total.
+    // Only the module path is here: the external injection path counts its own
+    // refusals in Impl::injectDropCounts (see Pipeline::Impl::RecordInjectDrop),
+    // because a Pipeline::Push() does not go through any module's dispatcher.
     std::unordered_map<const MessageQueue*, std::uint64_t> edgeDropCurrent;
-    for (const auto& actor : m_pImpl->actorOrderedNodes) {
+    for (const auto& actor : view->actors) {
         if (actor) {
             actor->CollectEdgeDropCounts(edgeDropCurrent);
         }
     }
 
-    metrics.edges.reserve(m_pImpl->queues.size());
-    for (std::size_t i = 0; i < m_pImpl->queues.size(); ++i) {
-        const auto stats = m_pImpl->queues[i]->GetStats();
+    metrics.edges.reserve(view->edgeQueues.size());
+    for (std::size_t i = 0; i < view->edgeQueues.size(); ++i) {
+        const std::shared_ptr<MessageQueue>& queue = view->edgeQueues[i];
+        if (!queue) {
+            continue;
+        }
+        const auto stats = queue->GetStats();
         EdgeSnapshot edge;
         // The edge name is "from -> to"; the snapshot keeps the two ends apart so
         // a reader can look up either side without splitting a string.
-        if (i < m_pImpl->queueNames.size()) {
-            const std::string& edgeName = m_pImpl->queueNames[i];
+        if (i < view->edgeNames.size()) {
+            const std::string& edgeName = view->edgeNames[i];
             const std::string::size_type arrow = edgeName.find(" -> ");
             if (arrow != std::string::npos) {
                 edge.from = edgeName.substr(0, arrow);
@@ -620,13 +730,23 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
         edge.maxSize = stats.highWaterMark;
         edge.pushedTotal = stats.pushed;
         edge.poppedTotal = stats.popped;
-        // Dropped is everything this edge lost while the pipeline was running: the
-        // policy refused it (kDropCurrent, counted by the dispatcher) or the queue
-        // evicted an older message to make room (kDropOldest). Neither ever
-        // reached a consumer.
-        const auto dropIt = edgeDropCurrent.find(m_pImpl->queues[i].get());
-        const std::uint64_t dropCurrent = dropIt == edgeDropCurrent.end() ? 0U : dropIt->second;
-        edge.droppedTotal = dropCurrent + stats.evictedTotal;
+        // Dropped is everything this edge lost while the pipeline was running:
+        // the policy refused it (kDropCurrent) or the queue evicted an older
+        // message to make room (kDropOldest). Neither ever reached a consumer.
+        //
+        // The kDropCurrent part has two producers and both are summed here, so
+        // one edge reports one number no matter who fed it: a module's own send
+        // is counted per edge by its dispatcher, while an externally injected
+        // message (Pipeline::Push()/TryPush()) is counted per edge by
+        // Impl::injectDropCounts. A refusal is charged to the edge that refused
+        // it, never to a module.
+        const auto dispatchDropIt = edgeDropCurrent.find(queue.get());
+        const std::uint64_t dispatchDropCurrent =
+            dispatchDropIt == edgeDropCurrent.end() ? 0U : dispatchDropIt->second;
+        const auto injectDropIt = view->injectDropCounts.find(queue.get());
+        const std::uint64_t injectDropCurrent =
+            injectDropIt == view->injectDropCounts.end() ? 0U : injectDropIt->second->load(std::memory_order_relaxed);
+        edge.droppedTotal = dispatchDropCurrent + injectDropCurrent + stats.evictedTotal;
         // Discarded is what shutdown destroyed: the queue's own backlog, plus a
         // push the queue refused because it had already closed.
         edge.discardedTotal = stats.closedPushRejectedTotal + stats.clearedTotal;
@@ -640,7 +760,16 @@ void Pipeline::ResetMetrics() {
     if (!m_pImpl) {
         return;
     }
-    for (const auto& queue : m_pImpl->queues) {
+    // Walk the published view, not m_pImpl->queues: DeInit() clears that vector,
+    // and a caller resetting the water marks while another thread de-initializes
+    // would then iterate a vector that is being emptied. The view holds its own
+    // shared_ptrs, so the queues it names stay alive for the whole loop -- the
+    // same reason GetSnapshot() reads through it.
+    const std::shared_ptr<const Pipeline::Impl::SnapshotView> view = m_pImpl->AcquireSnapshotView();
+    if (!view) {
+        return;
+    }
+    for (const auto& queue : view->edgeQueues) {
         if (queue) {
             queue->resetHighWaterMark();
         }
@@ -661,7 +790,15 @@ std::shared_ptr<PipelineContext> Pipeline::GetContext() const {
     if (!m_pImpl) {
         return nullptr;
     }
-    return m_pImpl->context;
+    // Read the context through the published snapshot view instead of the bare
+    // m_pImpl->context: DeInit() resets that member, and an unsynchronised read of
+    // a shared_ptr racing its reset is a data race (a plain double load/store, not
+    // the atomic refcount the type promises). The view is the same hand-off
+    // GetSnapshot() uses: one lock to copy the pointer, then the reader owns the
+    // context it points at, and a reader arriving after DeInit() finds no view and
+    // reports null as documented.
+    const std::shared_ptr<const Pipeline::Impl::SnapshotView> view = m_pImpl->AcquireSnapshotView();
+    return view ? view->context : nullptr;
 }
 
 }; // namespace nexusflow
