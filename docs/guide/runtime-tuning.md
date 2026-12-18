@@ -49,8 +49,9 @@ std::cout << snapshot.ToString() << std::endl;   // one line, greppable
 ```
 
 An edge reports `capacity == 0` when it is unbounded, and `maxSize` is the deepest
-backlog observed so far. `ResetWatermarks()` clears only those water marks: the
-`*Total` counters are cumulative for the life of the pipeline and never go back, so
-differencing two snapshots stays a rate. The modules are read before the edges, so a
-reader can take a module and then the edge it writes into without seeing a message
-that left the module but has not reached the edge yet.
+backlog observed since the last reset. `ResetWatermarks()` resets only those water
+marks to the current queue depth: the `*Total` counters are cumulative for the life
+of the pipeline and never go back, so differencing two snapshots stays a rate. The
+modules are read before the edges, so a reader can take a module and then the edge
+it writes into without seeing a message that left the module but has not reached
+the edge yet.

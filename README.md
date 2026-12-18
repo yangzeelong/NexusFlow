@@ -13,11 +13,10 @@ The core idea of the framework is to decompose complex processing workflows into
 
 | Command | Result |
 | --- | --- |
-| `--topology inject --modules 6 --capacity 64`<br>(WSL2, 5 s × 3) | **3.80 M msg/s**, 1.52 µs CPU/msg, p50 61 µs |
+| `--topology inject --modules 3 --capacity 8`<br>(WSL2, 5 s × 3) | **2.98 M msg/s**, 0.99 µs CPU/msg (spread 2.3%) |
 | `--topology linear --modules 4 --capacity 16 --pool-size 0`<br>(Windows, 300 s) | **2.86 M msg/s**, p50 7.03 µs |
 | `--topology linear --modules 4 --capacity 16 --pool-size 4`<br>(Windows, 300 s) | **3.00 M msg/s** — 105% of the `--pool-size 0` row above |
 | `--topology linear --modules 16 --capacity 8 --pool-size 4`<br>(Windows, 5 s × 3) | **1.41 M msg/s**, +44% after the Windows timer fix |
-| `--topology inject --modules 6 --capacity 64`<br>(WSL2, 5 s × 3, cycle cost) | **5,005 cycles/msg**, about 1,000 per hop |
 | `nexusflow_tests` | Windows MSVC + Linux GCC; the binary reports the current count |
 
 The benchmark rows are a snapshot for orientation; the authoritative numbers and
@@ -105,7 +104,7 @@ for the full tables.
 | [`TODO.md`](TODO.md) | Long-term roadmap: finished work, open items, known pitfalls. |
 | [`NEXT-VERSION.md`](NEXT-VERSION.md) | The next release's work order: items, decisions to settle first, acceptance criteria. |
 | [`CHANGELOG.md`](CHANGELOG.md) | What each release changed. v1.0.0 is the first stable release. |
-| [`docs/releases/`](docs/releases/README.md) | Per-release notes for users; `CHANGELOG.md` stays the full record. |
+| [`docs/releases/`](docs/releases/README.md) | Per-release notes for users; latest: [2.0.0-preview.1](docs/releases/2.0.0-preview.1.md); `CHANGELOG.md` stays the full record. |
 | [`docs/guide/`](docs/guide/quick-start.md) | User guide: quick start, runtime tuning, stop/feed semantics, message, custom modules. |
 | [`benchmarks/README.md`](benchmarks/README.md) | Benchmark numbers, measurement protocol, and the machine they were taken on. |
 | [`extensions/README.md`](extensions/README.md) | Extension layout and how to add a new one. |
@@ -168,8 +167,9 @@ cmake --build build --parallel 16
 | `WITH_BENCHMARK` | `ON` | Build the Google Benchmark targets under `benchmarks/`. |
 | `NEXUSFLOW_EXTENSIONS` | empty | Semicolon-separated extensions to build from `extensions/<name>` (see [Extensions](#extensions)). |
 
-Third-party dependencies (GoogleTest, Google Benchmark, the Containers CLI
-parser, spdlog, yaml-cpp and jsoncpp) are all vendored under `vendor/`
+Third-party dependencies (GoogleTest, Google Benchmark, the bb-core CLI/config
+utilities (formerly Containers), spdlog and yaml-cpp; jsoncpp is vendored only for
+opt-in extensions) are all vendored under `vendor/`
 (versions and licenses in [`vendor/README.md`](vendor/README.md)), so
 configuring and building need no network access.
 

@@ -32,11 +32,11 @@ non-blocking producer loop wants.
 | `PushResult` | Meaning |
 | --- | --- |
 | `kOk` | every output edge accepted the message |
-| `kNotRunning` | `Start()` has not been called (or the pipeline is not initialized) |
+| `kNotRunning` | `Start()` has not been called, the pipeline is not initialized, or `Stop()` has completed |
 | `kUnknownModule` | no module with that name |
 | `kNotSource` | the named module has inputs, so it is not a boundary source |
 | `kNotPassiveSource` | the source produces on its own; use a passive source instead |
-| `kQueueFull` | `TryPush()` only: an output edge is full right now |
+| `kQueueFull` | an output edge is full right now: `TryPush()` under any policy, or `Push()` under `kDropCurrent` |
 | `kClosed` | the Push entry is closed or an output edge is shut down, e.g. `Stop()` is in progress |
 
 Rules of the road:

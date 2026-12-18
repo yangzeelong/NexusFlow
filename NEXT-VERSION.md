@@ -1,8 +1,9 @@
 # 下一版开工单
 
 > **状态**：2.0.0 发布准备中（发布候选阶段）。本版契约已全部落在 `CHANGELOG.md` 顶部的
-> 版本节——该节目前仍写作 `[Unreleased]`，发版时整体改名为 `[2.0.0]`。`CMakeLists.txt:3`
-> 的 `project(Nexusflow VERSION 2.0.0)`，最新 tag 是 `v2.0.0-preview.1`。
+> 版本节——该节目前仍写作 `[Unreleased]`，发版时整体改名为 `[2.0.0]`。`CMakeLists.txt` 的
+> `project(Nexusflow VERSION 2.0.0)` 与默认 `NEXUSFLOW_RELEASE_VERSION` 以源码为准，最新 tag
+> 是 `v2.0.0-preview.1`。
 >
 > **定位**：这一版还差什么、按什么顺序做。
 > 长期路线图见 [`TODO.md`](TODO.md)；基准数字、测量协议与机器见
@@ -17,7 +18,7 @@
 
 | 契约 | 内容 | 落点 |
 | --- | --- | --- |
-| 停止语义 | 单一同步、立即停止：删除 `Cancel()`、Graceful Stop/Drain、`Module::OnStop()`/`HasStopWork()`、`PipelineContext::RequestStop()` 与停止 token；快照用 `code`/`msg` 报告本轮结果 | `CHANGELOG.md` `[Unreleased]`、ADR 0006 |
+| 停止语义 | 单一同步、立即停止：删除 `Cancel()`、Graceful Stop/Drain、`Module::OnStop()`/`HasStopWork()`、`PipelineContext::RequestStop()` 与停止 token；快照用 `code`/`msg` 报告本轮结果 | `CHANGELOG.md` `[Unreleased]`、ADR-0012 |
 | 消息 | 不再承担 Copy-on-Write：复制共享 Payload Holder，可变访问直接写共享 Payload，独立副本靠显式 `Clone()` | ADR 0009 |
 | 单消息契约 | 一次 `Process()` 处理一条消息、至多一个逻辑输出；没有攒批与 `ProcessBatch` | ADR 0004 |
 | 指标 | 合并为 `nexusflow::Metrics` 单类（计数器 + 样本），逐消息计时并入 `Module` 私有实现 | `CHANGELOG.md`、[`docs/design/telemetry.md`](docs/design/telemetry.md) |
@@ -29,7 +30,7 @@
 
 | # | 工作项 | 现状 | 为什么排在这里 |
 | --- | --- | --- | --- |
-| 1 | 线程模型：池化 + 模块亲和、P/E 核摆放 | 默认仍是每模块一线程（`src/module/ModuleRuntime.cpp:146`），共享池需显式 `PipelineContext::WithThreadPoolSize()` | 影响面最大，且会碰 `AGENTS.md` §5 的单写者前提与停机 join 顺序 |
+| 1 | 线程模型：默认策略、P/E 核摆放、join 模块入池评估 | 默认仍是每模块一线程；共享池与模块固定槽位亲和已实现，需显式 `PipelineContext::WithThreadPoolSize()` | 影响面最大，且会碰 `AGENTS.md` §5 的单写者前提与停机 join 顺序 |
 | 2 | Join 分组缓存的外层 map 与峰值内存 | 双层哈希已消失（`RunJoin()` 现在是 `unordered_map<uint64_t, JoinGroup>` + 组内 `vector`），外层仍有每帧哈希/分配 | 收益小于 1，但改动局部 |
 | 3 | 空闲等待的定时器地板 | `sleep_for(sourceIdleMs)`（默认 1 ms）、线程池退避 1 ms、`kParkTimeoutMs` 兜底 | 只影响低速率/空闲路径，可独立验收 |
 | 4 | 错误上下文 `Result` | `ErrorCode` 已是 10 值 `enum class` 且有 `ToString()`，三处工厂已支持可选 `ErrorCode* outCode`，仍没有携带字符串上下文的 `Result` | 破坏性变更，走 major，必须排在最后 |
@@ -54,9 +55,9 @@
 
 具体步骤见 [`HARNESS.md`](HARNESS.md) §6.5，这里只列不可省的检查：
 
-- `python tools/check_release.py` 与 `python tools/check_docs.py` 都返回 0。
+- `python3 tools/check_release.py` 与 `python3 tools/check_docs.py` 都返回 0。
 - `CHANGELOG.md` 的 `[Unreleased]` 已清空并移入版本节；`docs/releases/<version>.md`、
-  版本号（`CMakeLists.txt` 与 `cmake/Version.hpp.in`）与 tag 三者一致。
+  版本号（`CMakeLists.txt` 的 `NEXUSFLOW_RELEASE_VERSION` 与构建生成的 `Version.hpp`）与 tag 三者一致。
 - 构建退出码 0 + `nexusflow_tests` 全绿；用例数量以实际运行输出为准，不在文档里写死。
 - 性能结论同机、同 commit、同参数；跨机器/跨 commit 的绝对值不写。
 

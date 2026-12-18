@@ -5,7 +5,7 @@
 
 ## 1. 开关与生命周期
 
-- `PipelineContext::WithThreadPoolSize(n)`（链式）→ `Pipeline::Init()` 前设置。
+- `PipelineContext::WithThreadPoolSize(n)`（链式）→ `Pipeline::Start()` 前设置（`Init()` 之后也生效）。
   `0` = 关闭；`n` = 池线程数。
 - `Pipeline::Start()` 建池 → 把每个 `ModuleRuntime` 挂到池上（`AttachThreadPool`）→
   启动线程；`Stop()` 在按拓扑顺序等待全部模块的 Runtime 退出之后 `StopAndJoin()` 并清空池。
@@ -34,14 +34,16 @@
 ```
 stopFlag  → MarkExited()，返回 PoolStepResult{}
 join 模块 → 返回 PoolStepResult{}（不进池）
-source    → 最多 16 个 turn：InvokeProcess(empty) 一次，成功则 AddProcessCall()
-stage     → room = OutputRoom(); if room == 0 → blocked=true
+source    → 最多 16 个 turn：InvokeOnce(empty)，成功产出则 consumed room
+stage     → room = OutputRoom(); room == 0 时本轮 RunStep 直接返回 blocked
             TryPullMessage()（只 tryPop，不等待）→ 空则停止
-            InvokeProcess(message) 一次，成功则 AddProcessCall()
+            InvokeOnce(message)，成功则 consumed room
 每步返回 PoolStepResult{didWork, blocked}；池线程聚合 blocked
 ```
 
-`RunStep()` 的返回值取代了原来的 `RunStep() + BlockedOnOutputs()` 成对协议。一次 `RunStep()`
+`InvokeOnce()` 统一记录本次 `Process` 调用（`AddProcessCall`/`failedTotal` 等），
+源与 stage 都不再各自记账。`RunStep()` 的返回值取代了原来的
+`RunStep() + BlockedOnOutputs()` 成对协议。一次 `RunStep()`
 最多推进 16 个 turn，每个 turn 至多一次 `Process()` 调用，产出至多一个逻辑输出；
 `didWork` 为真时发布计数器。`ThreadPool` 每个模块每轮最多调用 16 次 `RunStep()`。
 `OutputRoom()` 返回**最紧**的有界输出边剩余槽位（无界边忽略，全无界返回
@@ -51,16 +53,15 @@ stage     → room = OutputRoom(); if room == 0 → blocked=true
 ## 4. 空闲退避阶梯（2026-11-21 修复）
 
 ```cpp
-if (spins < 4096)            { ++spins; Pause(); }    // PAUSE，~50-70 us
-else if (spins < 8192)       { ++spins; yield(); }
-else                         { sleep_for(1ms); }
+if (m_rounds < 4096)                  { ++m_rounds; Pause(); }    // PAUSE，~50-70 us
+else if (m_rounds < 4096 + 64)        { ++m_rounds; yield(); }
+else                                  { sleep_for(1ms); }
 ```
 
 - **为什么不用微秒**：Windows 上 `sleep_for(10µs)` 等于一次 1.9 ms 的 tick 停泊，
   而池线程没有唤醒源（`push` 不唤醒池线程），每次停泊就是这一级流水线停 2 ms。
   修复前后：MSVC L4cap16-p4 2.221 M → 3.019 M（**+36%**），p4/p0 68% → **93.6%**。
-- **为什么 8192 轮**：整链 3 M msg/s、每消息过 3 条边 → 单边到达间隔 ≈ 0.33 µs；burst 间隙在亚微秒到几微秒。64 轮（≈0.5 µs）会掉进 sleep，
-  8192 轮（≈50–70 µs）比稳态间隙大两个数量级。
+- **为什么 4096 轮 PAUSE + 64 轮 yield**：整链 3 M msg/s、每消息过 3 条边 → 单边到达间隔 ≈ 0.33 µs；burst 间隙在亚微秒到几微秒。4096 轮 PAUSE（≈50–70 µs）覆盖稳态间隙，随后仅短暂 yield 64 轮就停泊，避免长时间占用调度带宽（2026-12-18 从 4096 yield 收到 64，见 `CHANGELOG.md` 的 Performance）。
 - **为什么不用条件变量**：池里一次交接间隔几十纳秒到几微秒，挂起/唤醒的内核
   往返比自旋贵；实测 cv 版本吞吐腰斩（2.03 M → 1.087 M）。
 
@@ -69,17 +70,16 @@ else                         { sleep_for(1ms); }
 
 ## 5. 观测
 
-`Pipeline::GetThreadPoolStats()` → `ThreadPoolSnapshot{rounds, turns, blockedRounds, idleRounds}`，
+`Pipeline::GetThreadPoolStats()` → `ThreadPoolSnapshot{roundsTotal, turnsTotal, blockedRoundsTotal, idleRoundsTotal}`，
 基准在 `Stop()` 之前打印 `poolstats,<label>,<rep>,...`。
 
-- `rounds`：一次槽循环；`turns`：一次成功的 `RunStep`；
-- `blocked`：所有 worker 都因输出边满而停下（背压）；
-- `idle`：本槽没活干。
+- `roundsTotal`：一次槽循环；`turnsTotal`：一次成功的 `RunStep`；
+- `blockedRoundsTotal`：本槽本轮没有 worker 推进工作，且至少一个 worker 的 `RunStep` 因输出边无剩余 room（背压）返回 blocked；
+- `idleRoundsTotal`：本槽本轮没有活干且没有 room 背压。
 
-快照只在**池存活时**可读：`Stop()` 会销毁池，之后四个计数全为 0。要在运行中观察，
-就在 `Stop()` 之前取一次。
-
-读法：`blocked` 高说明背压、`idle` 高说明没喂饱；两者都是**次数**，不是时间。
+`Stop()` 在释放池之前把本轮最终 `ThreadPoolSnapshot` 保存到 Pipeline；`GetThreadPoolStats()`
+停机后返回这份副本，下一次 `Start()` 时才清零。读法：`blockedRoundsTotal` 高说明背压、
+`idleRoundsTotal` 高说明没喂饱；两者都是**次数**，不是时间。
 
 ## 6. 现状与边界
 
@@ -90,7 +90,7 @@ else                         { sleep_for(1ms); }
 | L4/L16（WSL2） | — | — | ≈100% / 反超 |
 
 - 残余 6–8% 是轮询设计本身：每秒约 4 M 次空 `RunStep`，且每批只拿约 2.4 条
-  （p0 等满 4 条）。要补上需要唤醒协议，属于重新设计。
+  （pre-2.0 攒批口径的 p0 等满 4 条；2.0 已改为单消息调用）。要补上需要唤醒协议，属于重新设计。
 - **非目标**：提高吞吐上限；替代多进程/无锁队列。
 
 ## 7. 所有权与生命周期（开发计划 Q8 验证记录）

@@ -16,7 +16,7 @@
 
 | 主题 | 结论 | 细节 |
 | --- | --- | --- |
-| 停止语义 | 只有同步 `Stop()`：生产者优先，逐阶段"关输出边 → 等输入空 → join"，无超时预算 | ADR-006、`CHANGELOG.md` |
+| 停止语义 | 只有同步 `Stop()`：关闭入口与边队列、等待已进入 `Process()`、按 Source→Sink 停机并清理 backlog | ADR-0012、`CHANGELOG.md` |
 | 单消息契约 | 一次 `Process()` 处理一条消息、至多一个逻辑输出；没有攒批与 `ProcessBatch` | ADR 0004 |
 | 消息 | 复制共享 Payload Holder，可变访问直接写共享 Payload，独立副本靠显式 `Clone()` | ADR 0009 |
 | 可观测性 | `nexusflow::Metrics` 单类 + `*Snapshot`；命名与并发规则以 `AGENTS.md` §5 为准 | [`docs/design/telemetry.md`](docs/design/telemetry.md) |
@@ -33,7 +33,7 @@ edge.poppedTotal + edge.size <= edge.pushedTotal <= edge.poppedTotal + edge.size
 
 - `droppedTotal` / `discardedTotal` 只记在边上，**不要**计入任何模块的 `droppedTotal`：生产者已经把它算进
   `processTotal` + `pushedTotal`，记给谁都是重复计账。
-- `*Total` 在流水线生命周期内永不回退；`ResetWatermarks()` 只清 water mark（`maxSize`）。
+- `*Total` 在流水线生命周期内永不回退；`ResetWatermarks()` 只重置 water mark（`maxSize`）为当前队列深度基线。
 
 ---
 
@@ -41,24 +41,26 @@ edge.poppedTotal + edge.size <= edge.pushedTotal <= edge.poppedTotal + edge.size
 
 ### 2.1 线程模型：默认仍是 1 线程/模块
 
-- 现状：`src/module/ModuleRuntime.cpp:146` 的 `m_workThread = std::thread([this]() { RunLoop(); })`；
-  共享池只在显式调用 `PipelineContext::WithThreadPoolSize()` 时启用。
-- 待做：池化 + 模块亲和（同一模块固定同一宿主线程）、按 P 核/E 核摆放。
-- 约束：必须保住 `AGENTS.md` §5 的"每计数器单写者"前提，以及停机时"生产者先关边、再 join"的顺序；
-  共享线程后 per-module 的排水完成信号要重做。
-- 验收：同机、同 commit 的线程数/吞吐曲线；`WorkerBehaviorTest` / `PipelineLifecycleTest` 全绿。
+- 现状：`ModuleRuntime::Start()` 默认创建专属线程；共享池只在显式调用
+  `PipelineContext::WithThreadPoolSize()` 时启用。池化与模块固定槽位亲和已经实现（见
+  [`docs/design/thread-pool.md`](docs/design/thread-pool.md)），尚未改变默认策略。
+- 剩余待做：按 P 核/E 核摆放、是否默认开启、join 模块是否入池的评估。
+- 约束：必须保住 `AGENTS.md` §5 的"每计数器单写者"前提，以及停机时关闭入口/队列、等待在飞
+  Push 与已进入 `Process()` 的顺序。
+- 验收：同机、同 commit 的线程数/吞吐曲线；`ThreadPoolTest` / `WorkerBehaviorTest` /
+  `PipelineStopTest` 全绿。
 
 ### 2.2 Join 分组缓存
 
-- 已变化：双层哈希已经不在了。`src/module/ModuleExecutor.cpp:167` 的 `RunJoin()` 用
+- 已变化：双层哈希已经不在了。`ModuleExecutor::RunJoin()` 用
   `std::unordered_map<uint64_t, JoinGroup>`，组内是 `std::vector<JoinPart>`。
 - 剩余：外层 map 每帧的哈希与分配、半凑齐状态的峰值内存（`GetSnapshot()` 看不到，
   用进程 RSS 或临时统计，统计代码不要入库）。
 
 ### 2.3 空闲/超时等待的定时器地板
 
-- 现状：`ModuleExecutor.cpp:503/522` 用 `sleep_for(sourceIdleMs)`（默认 1 ms）；
-  `src/core/ThreadPool.cpp:75` 退避仍是 `sleep_for(1ms)`；`SpscQueue::kParkTimeoutMs` 做兜底。
+- 现状：`ModuleExecutor` 的 `IdleAfterEmptyOutput()` 用 `sleep_for(sourceIdleMs)`（默认 1 ms）；
+  `ThreadPool` 的 `IdleBackoff` 退避停在 `sleep_for(1ms)`；`SpscQueue::kParkTimeoutMs` 做兜底。
 - 待做：空闲等待换成高精度可等待定时器（Windows）/ `eventfd`（Linux），正常唤醒走事件，超时只兜底。
 - 验收：100 msg/s 持续 30 s，p99 < 2 ms。
 
@@ -72,7 +74,7 @@ edge.poppedTotal + edge.size <= edge.pushedTotal <= edge.poppedTotal + edge.size
 
 ### 2.5 明确不做
 
-- **仓库层清理**（73 个本地分支 / 6 个 worktree / 2 个 stash）：2026-12-18 决定整体跳过。
+- **仓库层清理**（大量本地分支、worktree 与 stash）：2026-12-18 决定整体跳过。
   全量 ref 已备份为 `tmp/backup/all-refs-20261218.bundle`（`tmp/` 不入库）。
 - **examples 2/3 号公共模块抽取**：11 个同名文件里只有 3 个真正相同，实现文件各不相同；
   抽公共头会造成"头文件共享、实现各写一份"的隐性耦合，比重复更糟。
@@ -101,4 +103,4 @@ edge.poppedTotal + edge.size <= edge.pushedTotal <= edge.poppedTotal + edge.size
 
 - 不要在 `TODO.md` / `NEXT-VERSION.md` 里贴具体行号：重构后必定失效，写"文件 + 符号名"。
 - `docs/` 已入库并受 `python tools/check_docs.py` 校验（相对链接必须指向存在的路径）。
-- 不要为了让测试通过而改测试语义（`AGENTS.md` §6.4）。
+- 不要为了让测试通过而改测试语义（见 `AGENTS.md` §3 与 §6 第 4 条）。

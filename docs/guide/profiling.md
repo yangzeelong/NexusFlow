@@ -3,19 +3,21 @@
 > Part of the [NexusFlow README](../../README.md).
 
 
-`nexusflow::Metrics` is the single public metrics class. Inside a module, the
-`TIMER_START_*` macros time a scope and report on the policy they name:
+`nexusflow::Metrics` is the single public metrics class. Inside a module, use the
+pipeline's `Metrics` instance to time a scope and report on the policy you name:
 
 ```cpp
 #include "nexusflow/Metrics.hpp"
 
+auto& metrics = GetContext()->GetMetrics();        // per pipeline, not global
+
 {
-    TIMER_START_AVERAGE_MS("detect.infer", 1000);   // report every second
+    metrics.StartTimer("detect.infer",
+                       nexusflow::TimerPrintPolicy::EveryMs(1000));  // report every second
     RunInference(frame);
-    TIMER_STOP_AVERAGE("detect.infer");
+    metrics.EndTimer("detect.infer");
 }
 
-auto& metrics = GetContext()->GetMetrics();        // per pipeline, not global
 nexusflow::Summary summary;
 if (metrics.GetSummary("detect.infer", summary)) {
     // summary.itemsTotal, summary.sum, summary.average, summary.min, summary.max,
@@ -46,5 +48,6 @@ const double wallS = std::chrono::duration<double>(
 const double itemsPerSecond = (itemsNow - itemsThen) / wallS;
 ```
 
-`Metrics::Instance()` is the process-wide store used by the instrumentation
-macros; framework per-module timers use the pipeline's `GetMetrics()` store.
+`Metrics::Instance()` is the process-wide store used for code without a pipeline
+context (for example a standalone `ModuleRuntime`); framework per-module timers use
+the pipeline's `GetMetrics()` store.

@@ -53,3 +53,6 @@ PR 描述会过期，ADR 不会——它跟着代码走。
 | [0009](0009-message-shared-payload-explicit-clone.md) | Message 共享 Payload Holder，独立副本只走显式 Clone() | 已接受 |
 | [0010](0010-edge-queue-slot-split-by-cache-line.md) | 边队列槽位按 cache line 拆成 payload 环 + 元数据数组 | 已接受 |
 | [0011](0011-push-admission-single-atomic-and-name-cache.md) | Push 准入用单原子字，名字解析用 Start() 建好的单槽缓存 | 已接受 |
+| [0012](0012-single-synchronous-stop-contract.md) | 单一同步立即停止契约：删除 Cancel、Drain 与停止 token | 已接受 |
+| [0013](0013-start-boundary-freeze-for-source-and-queue-policy.md) | Start() 冻结每轮运行策略与源判定 | 已接受 |
+| [0014](0014-sendto-sync-port-check-deferred-queue-result.md) | Process() 内 SendTo 同步校验端口，队列结果提交期报告 | 已接受 |

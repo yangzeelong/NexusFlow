@@ -7,7 +7,7 @@
 
 ## [Unreleased]
 
-Pipeline 生命周期收敛为单一同步、立即停止语义（ADR-006）：删除 `Cancel()`、Graceful
+Pipeline 生命周期收敛为单一同步、立即停止语义（ADR-0012）：删除 `Cancel()`、Graceful
 Drain、`OnStop` 模块回调与 `PipelineContext` 停止 token，统计快照改用 `code`/`msg` 表达
 本轮执行结果。
 
@@ -21,16 +21,22 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `CounterHandle` 及 `PipelineContext` 的 `Profiler()`、`Intern()`、`Record()`、
   `GetReportedMetrics()`、`GetReportedMetricCount()`、`FindMetric()`、`ForEachMetric()`
   接口，统一迁移到 `nexusflow::Metrics` 与 `PipelineContext::GetMetrics()`。
-- **breaking**（ADR-006）：删除 `Pipeline::Cancel()` 与 Graceful Stop/Drain 语义；唯一公开
+- **breaking**：删除 `include/nexusflow/Metrics.hpp` 中的 `TIMER_*` 宏
+  （`TIMER_START`、`TIMER_STOP`、`TIMER_START_AVERAGE_MS`、`TIMER_START_AVERAGE_N`、
+  `TIMER_STOP_AVERAGE`、`TIMER_INCREMENT_AVERAGE`、`TIMER_START_INTERVAL`、
+  `TIMER_STOP_INTERVAL`、`TIMER_SCOPE`、`TIMER_SCOPE_AVERAGE_MS`、`TIMER_ADD_ITEMS`）；
+  宏原先写入进程级 `Metrics::Instance()`，现改为显式调用
+  `PipelineContext::GetMetrics()` 或 `Metrics::Instance()` 的计时/样本方法。
+- **breaking**（ADR-0012）：删除 `Pipeline::Cancel()` 与 Graceful Stop/Drain 语义；唯一公开
   停止入口 `Pipeline::Stop()` 采用立即停止语义：关闭 Push 入口、全局 shutdown 队列并等待
   已进入的 Push 退出，按 Source → Sink 拓扑顺序同步停止 Actor/Worker，最后停止并 join
   ThreadPool、清理队列 backlog（计入 `EdgeSnapshot::discardedTotal`）。
-- **breaking**（ADR-006）：删除 `Module::OnStop()`、`Module::HasStopWork()`、`ModuleStopKind`
+- **breaking**（ADR-0012）：删除 `Module::OnStop()`、`Module::HasStopWork()`、`ModuleStopKind`
   与 `Worker` 的停止回调路径；停止过程不调用任何模块停止回调。
-- **breaking**（ADR-006）：删除 `PipelineContext::RequestStop()` / `StopRequested()` /
+- **breaking**（ADR-0012）：删除 `PipelineContext::RequestStop()` / `StopRequested()` /
   `RequestInputStop()` / `InputStopRequested()` / `RequestCancel()` / `CancelRequested()`；
   不提供 `IsStopping()` / `StopToken()` 替代接口。
-- **breaking**（ADR-006）：删除 `PipelineSnapshot::drainComplete` / `reason` /
+- **breaking**（ADR-0012）：删除 `PipelineSnapshot::drainComplete` / `reason` /
   `executionSucceeded` / `errorModule` / `errorCode` 与 `ModuleSnapshot::drainInputsMs`、
   `StopReason`、内部 `StopReport` 与 per-run baseline 差分。
 - **breaking**：移除 `Message` 的隐式 Copy-on-Write。`Mut<T>()` / `MutPtr<T>()` 不再在 Holder
@@ -60,6 +66,8 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   不释放初始化资源；成功时按反拓扑顺序 Sink → Source 执行 `Module::DeInit()` 并释放运行时资源。
 - 新增公开 `nexusflow::ToString(ErrorCode)`（`include/nexusflow/ErrorCode.hpp`）：返回错误码的
   可读名称；越界值返回 `"UNKNOWN_ERROR_CODE"`，不返回 `nullptr`。
+- 新增 `Nexusflow.hpp` 伞头文件对 `Version.hpp` 与 `common/SpscQueue.hpp` 的包含，下游包含
+  `nexusflow/Nexusflow.hpp` 后可直接使用 `ReleaseVersion()` 与 `SpscQueue`。
 - 新增 `PipelineSnapshot::code` / `msg` 表达本轮执行结果（`Start()` 重置，首个失败的
   Module 调用记录模块名与原因）；`Stop()` 返回值只表示停止操作本身是否完成，Stop 丢弃
   backlog 不判定执行失败。
@@ -105,8 +113,8 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   样本 `AddSample()` / `GetSamples()` / `GetSummary()` / `GetAllSummaries()`（`Summary`）；
   计时 `StartTimer()` / `EndTimer()` / `ScopeTimer()` / `IncrementTimerItems()` 与
   `TimerPrintPolicy` / `TimerScope`，保留 p95/p99 滑窗、打印策略与 `Reset()`。
-  `PipelineContext::GetMetrics()` 返回当前 pipeline 的 `Metrics` 实例；`TIMER_*` 宏使用
-  进程级 `Metrics::Instance()`。启用 `moduleMetrics` 的模块自动记录 `<MODULE>_PROCESS` /
+  `PipelineContext::GetMetrics()` 返回当前 pipeline 的 `Metrics` 实例；无 pipeline 上下文时
+  回退到进程级 `Metrics::Instance()`。启用 `moduleMetrics` 的模块自动记录 `<MODULE>_PROCESS` /
   `<MODULE>_WAIT` 计时及 `<MODULE>_DROPPED` / `<MODULE>_FAILED` / `<MODULE>_JOIN_EXPIRED`
   累计计数，不进入样本序列。
 - 新增 `Metrics(std::size_t recentCapacity = kDefaultRecentCapacity)` 构造参数与常量
@@ -122,13 +130,13 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 
 ### Changed
 
-- （ADR-006）`ConcurrentQueue` 与 `SpscQueue` 的 `shutdown()` 现在拒绝新的消费：shutdown 后
+- （ADR-0012）`ConcurrentQueue` 与 `SpscQueue` 的 `shutdown()` 现在拒绝新的消费：shutdown 后
   `waitAndPop` / `waitAndPopFor` / `tryPop` 不再弹出 backlog，未消费消息保留至 `clear()`
   计入 `discardedTotal`；阻塞中的 Push/Pull 仍会被唤醒。
-- （ADR-006）`Stop()`/`Start()`/`DeInit()` 由同一把非递归 `controlMutex` 完整串行化；
+- （ADR-0012）`Stop()`/`Start()`/`DeInit()` 由同一把非递归 `controlMutex` 完整串行化；
   `ModuleActor::Stop()` 在 ThreadPool 模式下等待 Worker 退出状态而不 join 池线程；
   Worker 观察到停止标记或负责队列关闭后统一退出。
-- （ADR-006）示例 `13-stop-token` 重命名为 `13-stop-waits-for-process` 并重写；
+- （ADR-0012）示例 `13-stop-token` 重命名为 `13-stop-waits-for-process` 并重写；
   `4-lifecycle-hooks`、`10-payload-lifetime`、`11-restart-semantics`、`12-strict-lifecycle`、
   `14-try-push` 与 README/示例文档同步迁移。
 - `README`、`AGENTS.md`、`benchmarks/README.md` 与性能博客不再把 `Message` 描述为 COW 容器。
@@ -149,7 +157,7 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - 执行入口改名并明确返回值语义：`WorkLoop()` → `RunLoop()`（`void`），`StepOnce()` →
   `RunStep()`（`bool`，`true` 表示本轮至少推进一个工作单元）。`ThreadPool` 直接使用返回值
   决定是否跳出当前槽的 turn 预算，不新增状态查询接口；`kStepTurns` / `kTurnBudget` 数值不变。
-- 模块级 profiling 标签改为模块名在前的大写形式：`Worker.Process.<module>` →
+- **breaking**：模块级 profiling 标签改为模块名在前的大写形式：`Worker.Process.<module>` →
   `<MODULE>_PROCESS`、`Worker.Wait.<module>` → `<MODULE>_WAIT`。模块名按 ASCII 标识符规则
   规范化，`Pipeline::Init()` 预检启用 `moduleMetrics` 的模块标签冲突。
 - `ModuleRuntime` 保留为门面与宿主（接线、生命周期、线程归属、退出处理、查询转发），
@@ -173,26 +181,26 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `Module::DiscardPendingOutputs()` → `ResetInterruptedInvocation()`。
   配置键 `profileTimers` 改为 `moduleMetrics`；仍使用旧键 `profileTimers` 或
   `moduleProfiler` 的模块在启动配置检查时直接报错并提示改用新键，不会静默关闭。
-- Process 统计改为按调用次数：`ModuleSnapshot::processTotal`（原 `processedTotal`）统计全部
+- **breaking**：Process 统计改为按调用次数：`ModuleSnapshot::processTotal`（原 `processedTotal`）统计全部
   `Process` 调用，成功与失败都计入，Source 空输出与 Join 调用同样算一次；`failedTotal` 是
   它的子集，成功数由两者相减得出。删除内部手工记账入口 `RecordFailed()`：失败只由真实
   `Process` 执行路径计数，不再提供脱离调用的失败上报。`benchmarks` 的 `cov,` 行不再用模块
   调用数推断消息覆盖率，改用边计数。
-- 边统计按「谁观察到事件」拆开记账：队列计数器改名为 `QueueStats`，字段固定为
+- **breaking**：边统计按「谁观察到事件」拆开记账：队列计数器改名为 `QueueStats`，字段固定为
   `size` / `capacity` / `maxSize` / `pushedTotal` / `poppedTotal` / `evictedTotal` /
   `closedPushRejectedTotal` / `clearedTotal`（删除含义模糊的 `discardedTotal`，并对
   `highWaterMark`/`pushed`/`popped` 按 `AGENTS.md §5` 统一命名）。队列只记
   客观事实：`push`/`tryPush`/`pushEvictOldest` 保留 `bool`，`clear()` 保留 `void`。
-- `EdgeSnapshot` 新增 `droppedTotal`，并重新定义 `discardedTotal`：
+- **breaking**：`EdgeSnapshot` 新增 `droppedTotal`，并重新定义 `discardedTotal`：
   `droppedTotal = kDropCurrent 拒收 + kDropOldest 淘汰`，
   `discardedTotal = 队列关闭后拒收的推送 + Stop 清理的 backlog`。两者都由队列/分发器的
   原始事实派生，Edge 不维护第二份递增计数器。
-- 模块 `droppedTotal` 只保留无法归属到某条输出边的内部丢弃（Join 超时/Stop 缓存清理、
+- **breaking**：模块 `droppedTotal` 只保留无法归属到某条输出边的内部丢弃（Join 超时/Stop 缓存清理、
   Pull 后观察到 Stop），不再汇总任何输出边上的丢弃。
-- `kDropCurrent` 改为逐边独立发送：满边只拒收该边这一份并记该边 `droppedTotal`，其余边
+- **breaking**：`kDropCurrent` 改为逐边独立发送：满边只拒收该边这一份并记该边 `droppedTotal`，其余边
   正常收到消息；不再「任一满边即整条丢弃」。扇出到 Join 时允许出现不完整输入组，由现有
   Join timeout 清理，不增加 Join 专用例外。
-- （ADR-011）`Module::IsPassiveSource()` 的判定从「每次 `Pipeline::Push()` 求值」改为
+- **breaking**（ADR-0013）：`Module::IsPassiveSource()` 的判定从「每次 `Pipeline::Push()` 求值」改为
   「`Pipeline::Start()` 求值一次并缓存」。`Start()` 在全部 `Module::Init()` 之后运行，因此
   依赖 `Init()` 中写入状态的重写仍然正确；运行期再翻转该判定不再生效。若某个模块需要动态
   切换，必须改为在 `Init()` 之前确定。
@@ -206,16 +214,20 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `namespace nexusflow`，不再污染全局命名空间。
 - **breaking**：`Pipeline::Stop()` 在已停止状态下由返回 `ErrorCode::FAILED_ALREADY_STOP`
   改为幂等返回 `ErrorCode::SUCCESS`（与 `Start()` 在运行中返回 `SUCCESS` 的对称口径一致）。
-- **breaking**：`Pipeline::ResetMetrics()` 改名为 `Pipeline::ResetWatermarks()`，明确只清
-  水位线 `maxSize`，避免与清空全部计数器/样本的 `Metrics::Reset()` 同名混淆。
+- **breaking**：`Pipeline::ResetMetrics()` 改名为 `Pipeline::ResetWatermarks()`，只重置水位线
+  `maxSize`（重置基线为当前队列深度），避免与清空全部计数器/样本的 `Metrics::Reset()` 同名混淆。
 - **breaking**：`Message::Borrow<T>()` 与 `Message::Mut<T>()` 在空消息或类型不匹配时改抛
   `std::logic_error`（原 `std::runtime_error`），与 `Clone()` / 单输出契约异常统一。
-- **breaking**：`Module::SendTo()` 返回值由 `bool` 改为 `SendResult`（区分 `kUnknownPort`、
-  `kQueueFull` 与 `kClosed`）。
+- **breaking**（ADR-0014）：`Module::SendTo()` 返回值由 `bool` 改为 `SendResult`（区分 `kUnknownPort`、
+  `kQueueFull` 与 `kClosed`）。在 `Process()` 内发送是暂存后提交：未知输出端口同步返回
+  `kUnknownPort`，满队列/关闭的最终结果在暂存提交阶段通过 `OnDropped()` 与边计数观察。
 - **breaking**：`Summary::count` 改名为 `Summary::itemsTotal`（`include/nexusflow/Metrics.hpp`），
   按 `AGENTS.md §5` 区分累计 item 数与窗口样本数 `windowSamples`。
 - `Pipeline::GetThreadPoolStats()` 在 `Stop()` 之后保留本轮最终线程池计数（此前 `Stop()`
   销毁线程池后恒返回全零），下一次 `Start()` 时清零。
+- **breaking**：`ThreadPoolSnapshot` 的四个累计计数按 `AGENTS.md §5` 改为带 `*Total` 后缀：
+  `rounds` / `turns` / `blockedRounds` / `idleRounds` → `roundsTotal` / `turnsTotal` /
+  `blockedRoundsTotal` / `idleRoundsTotal`。
 - `StopInternal()` 在某个模块 `Stop()` 失败后不再提前返回丢下其余健康模块，改为继续停完
   所有其余模块与共享线程池、清 `running = false`（防止后续 `Start()` 误走幂等快路径放行半停机
   状态）并返回首个失败错误码，同时推迟 `queue->clear()` 至重试 join 全部 worker 后执行；
@@ -259,6 +271,10 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `PutEvictOldest()` 的 `(m_evictedTotal, m_head)` 更新，确保并发采样下所有 `*Total` 严格单调。
 - 修复 `Module::CommitStagedOutput()` 在 `SendTo()` 遇 `kQueueFull` 丢弃时逐条打印 `LOG_WARN`
   的问题（遵守 `HARNESS.md §2.3`，高频丢弃只计数与通知 `OnDropped()`，不逐条打日志）。
+- 修复 `Dispatcher::Deliver()` 在 `kDropCurrent` 下对已关闭满队列误判为 `kQueueFull` 的问题，
+  现正确归类为 `kClosed` 并计入 `EdgeSnapshot::discardedTotal`。
+- 修复 `Pipeline::CreateFromYaml()` 未透传模块 `Configure()` 返回错误码的问题，失败时通过
+  `ErrorCode* outCode` 返回具体错误码。
 
 ### Migration
 
@@ -325,6 +341,14 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   删除 `TimerHandle`/`CounterHandle` 以及 `PipelineContext` 的 `Profiler()`、`Intern()`、
   `Record()`、`GetReportedMetrics()`、`GetReportedMetricCount()`、`FindMetric()`、
   `ForEachMetric()`，改用 `PipelineContext::GetMetrics()`。
+- `TIMER_*` 宏 → 显式 `Metrics` 调用：`TIMER_START`/`TIMER_STOP` →
+  `metrics.StartTimer(name, TimerPrintPolicy::EachCall())` / `metrics.EndTimer(name)`；
+  `TIMER_SCOPE` → `auto t = metrics.ScopeTimer(name, TimerPrintPolicy::EachCall())`；
+  `TIMER_START_AVERAGE_MS`/`TIMER_STOP_AVERAGE`、`TIMER_START_AVERAGE_N`、
+  `TIMER_START_INTERVAL`/`TIMER_STOP_INTERVAL` → 对应的
+  `StartTimer(name, TimerPrintPolicy::...)` / `EndTimer(name)`；`TIMER_INCREMENT_AVERAGE` →
+  `IncrementTimerItems(name, items)`；`TIMER_ADD_ITEMS` → `AddSample(name, ms, items)`。
+  `metrics` 取自 `GetContext()->GetMetrics()`（per-pipeline）或 `Metrics::Instance()`（进程级）。
 - 隐式 COW → 显式副本：`msg.Mut<T>()` / `msg.MutPtr<T>()` 不再在 Holder 被共享时 detach 出
   独立载荷，而是直接写当前共享 Payload，所有共享同一 Holder 的 Message 别名都能观察到修改。
   需要独立数据时先 `msg.Clone()`；先用 `msg.IsCloneable()` 判断该 Payload 类型是否可克隆，
@@ -341,12 +365,17 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   「是否已停止」的调用方请改为跟踪自身状态或检查 `GetSnapshot()`。
 - `PipelineBuilder::Build()`（无参）→ `Build(edgeQueueCapacity)`（必填正数边容量；无参重载已
   `= delete`）。
-- `Pipeline::ResetMetrics()` → `Pipeline::ResetWatermarks()`（行为不变，仍只清 `maxSize`）。
+- `Pipeline::ResetMetrics()` → `Pipeline::ResetWatermarks()`（仍只重置水位线 `maxSize`；重置基线为
+  当前队列深度，`*Total` 不回退）。
+- `ThreadPoolSnapshot` 字段改名：`rounds` / `turns` / `blockedRounds` / `idleRounds` →
+  `roundsTotal` / `turnsTotal` / `blockedRoundsTotal` / `idleRoundsTotal`。
 - 全局 `Optional<T>` / `nullOpt` → `nexusflow::Optional<T>` / `nexusflow::nullOpt`。
 - `Message::Borrow<T>()` / `Mut<T>()` 异常类型：`catch (const std::runtime_error&)` →
   `catch (const std::logic_error&)`（或共同基类 `std::exception`）。
 - `Module::SendTo()` 返回值：`if (SendTo(...))` → `if (SendTo(...) == SendResult::kOk)`，
-  并可区分 `SendResult::kUnknownPort` / `kQueueFull` / `kClosed`。
+  并可区分 `SendResult::kUnknownPort` / `kQueueFull` / `kClosed`。在 `Process()` 内暂存发送时，
+  未知端口同步返回 `kUnknownPort`，满/关闭在暂存提交时通过 `OnDropped()` 与边计数观察，不会作为
+  `SendTo()` 返回值出现。
 - 指标与队列统计字段改名：`Summary::count` → `Summary::itemsTotal`；`QueueStats::highWaterMark` /
   `pushed` / `popped` → `maxSize` / `pushedTotal` / `poppedTotal`。
 
