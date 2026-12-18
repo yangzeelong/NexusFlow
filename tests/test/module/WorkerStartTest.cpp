@@ -35,7 +35,8 @@ protected:
 
 } // namespace
 
-TEST(WorkerStartTest, StartAndStopCanBeRepeated) {    auto module = std::make_shared<CountingStartStopModule>("start_stop");
+TEST(WorkerStartTest, StartAndStopCanBeRepeated) {
+    auto module = std::make_shared<CountingStartStopModule>("start_stop");
     Config config;
     ModuleRuntime runtime(module, config);
 

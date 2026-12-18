@@ -423,12 +423,13 @@ ErrorCode Pipeline::Start() {
         queue->SetOverwriteOldest(queuePolicy == QueueFullPolicy::kDropOldest);
     }
 
-    // Freeze every source's passive-source answer once, after all Module::Init()
-    // calls have run and before any worker starts. BuildInjectTargets() and the
-    // slow Push resolution both read this frozen value, so a module that flips
-    // IsPassiveSource() at runtime cannot turn its edge into two producers.
+    // Freeze every actor's queue-full policy and passive-source answer once,
+    // after all Module::Init() calls have run and before any worker starts.
+    // FreezeQueueFullPolicy runs before FreezePassiveSource so a mid-Start()
+    // mutation cannot split the edge queue policy from any actor's Dispatcher.
     for (auto& actorNode : m_pImpl->actorOrderedNodes) {
         if (actorNode) {
+            actorNode->FreezeQueueFullPolicy(queuePolicy);
             actorNode->FreezePassiveSource();
         }
     }

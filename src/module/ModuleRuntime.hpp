@@ -162,6 +162,15 @@ public:
     void SetExternalProducer(bool external) { m_externalProducer = external; }
     bool ExternalProducer() const { return m_externalProducer; }
 
+    /// Freezes the run's queue-full policy so Start() does not re-read the context.
+    void FreezeQueueFullPolicy(QueueFullPolicy policy) {
+        m_queueFullPolicy = policy;
+        m_queueFullPolicyFrozen = true;
+    }
+
+    /// Clears the frozen policy flag so a standalone next Start() re-reads the context.
+    void UnfreezeQueueFullPolicy() { m_queueFullPolicyFrozen = false; }
+
     /// Queue-full policy frozen for the current run (Start()).
     QueueFullPolicy QueueFullPolicyForRun() const { return m_queueFullPolicy; }
 
@@ -274,6 +283,7 @@ private:
     bool m_externalProducer = false;
     bool m_passiveSourceFrozen = false;
     bool m_passiveSourceValue = false;
+    bool m_queueFullPolicyFrozen = false;
     QueueFullPolicy m_queueFullPolicy = QueueFullPolicy::kBlock;
     std::unordered_map<std::string, ViewPtr<MessageQueue>> m_inputQueueMap;
 

@@ -150,13 +150,13 @@ ErrorCode ModuleRuntime::Start() {
     PrepareForStart();
 
     // The drop policy lives on the pipeline context so one switch covers every
-    // module; freeze it once per run so the Dispatcher, OutputRoom and the
-    // external Push path all read the same value.
-    const QueueFullPolicy runPolicy =
-        m_context ? m_context->GetQueueFullPolicy() : QueueFullPolicy::kBlock;
-    m_queueFullPolicy = runPolicy;
+    // module; Pipeline::Start() freezes it once for the whole pipeline, and a
+    // standalone runtime evaluates it here once if no freeze happened.
+    if (!m_queueFullPolicyFrozen) {
+        FreezeQueueFullPolicy(m_context ? m_context->GetQueueFullPolicy() : QueueFullPolicy::kBlock);
+    }
     if (m_dispatcher) {
-        m_dispatcher->SetQueueFullPolicy(runPolicy);
+        m_dispatcher->SetQueueFullPolicy(m_queueFullPolicy);
     }
     // Sharing a thread only works for a runtime that returns after one unit of
     // work. A join runtime waits for a whole group, so it keeps its own thread.
@@ -171,8 +171,9 @@ ErrorCode ModuleRuntime::Start() {
 }
 
 ErrorCode ModuleRuntime::Stop() {
-    UnfreezePassiveSource();
     if (!m_workThread.joinable() && !m_poolStarted) {
+        UnfreezePassiveSource();
+        UnfreezeQueueFullPolicy();
         LOG_TRACE("ModuleRuntime '{}' is already stopped.", GetModuleName());
         return ErrorCode::SUCCESS;
     }
@@ -199,6 +200,10 @@ ErrorCode ModuleRuntime::Stop() {
             LOG_ERROR("ModuleRuntime '{}' failed to join its worker thread: {}", GetModuleName(), e.what());
             result = ErrorCode::FAILED_TO_STOP_WORKER;
         }
+    }
+    if (result == ErrorCode::SUCCESS) {
+        UnfreezePassiveSource();
+        UnfreezeQueueFullPolicy();
     }
     const std::uint64_t exitLoopMs =
         static_cast<std::uint64_t>(std::chrono::duration_cast<time::Ms>(time::Now() - stopStart).count());

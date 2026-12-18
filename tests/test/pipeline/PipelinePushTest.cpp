@@ -561,3 +561,78 @@ TEST(PipelinePushTest, DropCurrentInjectionCountsRefusalsInEdgeDroppedTotal) {
         EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
     }
 }
+
+namespace {
+
+// Mutates the context's queue-full policy inside IsPassiveSource(), which
+// Pipeline::Start() evaluates right after reading the run's queuePolicy and
+// configuring edge queues, and right before starting each ModuleRuntime.
+// If ModuleRuntime::Start() re-reads the context instead of using the policy
+// frozen by Pipeline::Start(), its Dispatcher will disagree with the edge queue.
+class PolicyMutatingSourceModule : public Module {
+public:
+    explicit PolicyMutatingSourceModule(const std::string& name) : Module(name) {}
+
+    bool IsPassiveSource() const override {
+        if (auto ctx = GetContext()) {
+            ctx->WithQueueFullPolicy(QueueFullPolicy::kDropCurrent);
+        }
+        return false;
+    }
+
+protected:
+    void Process(Message& inputMessage) override {
+        (void)inputMessage;
+        ++m_emitted;
+        Broadcast(MakeMessage(m_emitted));
+    }
+
+private:
+    int m_emitted = 0;
+};
+
+} // namespace
+
+TEST(PipelinePushTest, QueueFullPolicyFrozenOnceAcrossPipelineAndActorsInStart) {
+    auto source = std::make_shared<PolicyMutatingSourceModule>("mutating-src");
+    auto sink = std::make_shared<GateSinkModule>("mutating-sink");
+    auto pipeline = BuildTwoStagePipeline(source, sink, 1);
+    ASSERT_NE(pipeline, nullptr);
+    struct SinkGuard {
+        std::shared_ptr<GateSinkModule> target;
+        ~SinkGuard() {
+            if (target) {
+                target->Release();
+            }
+        }
+    } releaseGuard{sink};
+
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropOldest);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    ASSERT_TRUE(WaitForFirstPopped(*pipeline, 2000));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const PipelineSnapshot snap = pipeline->GetSnapshot();
+        if (!snap.edges.empty() && snap.edges[0].droppedTotal >= 1) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    sink->Release();
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+    const PipelineSnapshot final = pipeline->GetSnapshot();
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+
+    ASSERT_EQ(final.edges.size(), std::size_t(1));
+    ASSERT_GE(final.edges[0].droppedTotal, static_cast<std::uint64_t>(1)) << final.ToString();
+    // Under kDropOldest every drop is an eviction whose replacement entered
+    // pushedTotal, so pushed == popped + discarded + dropped. Under kDropCurrent
+    // refusals never enter pushedTotal, so pushed < popped + discarded + dropped.
+    EXPECT_EQ(final.edges[0].pushedTotal,
+              final.edges[0].poppedTotal + final.edges[0].discardedTotal + final.edges[0].droppedTotal)
+        << "ModuleRuntime::Start() must use the QueueFullPolicy frozen by Pipeline::Start(), "
+           "not re-read a mid-Start() context mutation; snap="
+        << final.ToString();
+}
