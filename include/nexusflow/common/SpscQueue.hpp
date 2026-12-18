@@ -293,10 +293,11 @@ public:
     /**
      * @brief Pushes an item, evicting the oldest buffered one when the queue is full.
      *
-     * @details The evicted item is charged to discardedTotal (an edge-level count;
-     * it was pushed but no consumer ever popped it), and the new item takes its
-     * place, so a slow consumer always ends up with the newest frames. Only the
-     * producer thread may call this, and only after SetOverwriteOldest(true).
+     * @details The evicted item is charged to evictedTotal (an edge-level count;
+     * Pipeline charges that to EdgeSnapshot::droppedTotal, not to a module's
+     * droppedTotal), and the new item takes its place, so a slow consumer always
+     * ends up with the newest frames. Only the producer thread may call this,
+     * and only after SetOverwriteOldest(true).
      * @return false only when the queue has been shut down.
      */
     bool pushEvictOldest(T&& item, bool* evicted = nullptr) {
@@ -641,15 +642,15 @@ public:
     }
 
     /**
-     * @brief Destroys whatever is still buffered, counting it as discarded.
+     * @brief Destroys whatever is still buffered, counting it as cleared.
      * @details Only safe while no thread is using the queue: Pipeline::Stop()
      * calls it once every worker has been joined. Shutdown keeps buffered
      * messages until this clear; the shut-down state is left alone, so this
      * throws the backlog away without reopening the queue.
      *
-     * The destroyed messages are charged to discardedTotal and to neither
+     * The destroyed messages are charged to clearedTotal and to neither
      * pushedTotal nor poppedTotal, which is what keeps
-     * pushed == popped + size + discarded true across any number of clears.
+     * pushed == popped + size + evicted + cleared true across any number of clears.
      */
     void clear() {
         if (m_fallback) {
@@ -737,6 +738,10 @@ public:
     template <class Rep, class Per>
     bool waitForRoom(const std::chrono::duration<Rep, Per>& timeout) {
         if (m_fallback) {
+            if (m_capacity <= 0) {
+                // Non-positive capacity means the fallback queue is unbounded.
+                return !m_fallback->isShutdown();
+            }
             const auto fallbackDeadline = std::chrono::steady_clock::now() + timeout;
             while (getSize() >= static_cast<std::size_t>(m_capacity)) {
                 if (m_fallback->isShutdown() || std::chrono::steady_clock::now() >= fallbackDeadline) {
@@ -1077,9 +1082,9 @@ private:
         for (std::size_t index = head; index != tail; ++index) {
             ElementAt(SlotIndex(index))->~T();
         }
-        // Evicted items (overwrite-oldest mode) were published as discarded and
-        // never as pops, so fold them out of the popped baseline before the
-        // indices are rewound. head - evicted is the delivered count.
+        // Evicted items (overwrite-oldest mode) were published through
+        // evictedTotal and never as pops, so fold them out of the popped baseline
+        // before the indices are rewound. head - evicted is the delivered count.
         const std::uint64_t evicted = m_evictedTotal.load(std::memory_order_relaxed);
         const std::size_t delivered = head >= static_cast<std::size_t>(evicted)
                                           ? head - static_cast<std::size_t>(evicted)
@@ -1122,9 +1127,12 @@ private:
     /// Producer-side "is there no room" check, used by waitForRoom().
     bool Full() const {
         if (m_fallback) {
-            // The fallback has no lock-free size: a negative capacity means
+            // The fallback has no lock-free size: a non-positive capacity means
             // unbounded there, so a full check only means anything when the
-            // fallback queue carries a capacity of its own.
+            // fallback queue carries a positive capacity of its own.
+            if (m_capacity <= 0) {
+                return false;
+            }
             return getSize() >= static_cast<std::size_t>(m_capacity);
         }
         return m_tail.load(std::memory_order_relaxed) - m_head.load(std::memory_order_acquire) >= m_slotCount;

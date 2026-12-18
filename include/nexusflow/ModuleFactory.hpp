@@ -46,7 +46,7 @@ public:
      *
      * @example
      *   // In your application's setup code:
-     *   nexusflow::ModuleFactory::getInstance().Register<MySimpleModule>("MySimpleModule");
+     *   nexusflow::ModuleFactory::GetInstance().Register<MySimpleModule>("MySimpleModule");
      */
     template <typename T>
     void Register(const std::string& className) {

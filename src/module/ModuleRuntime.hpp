@@ -10,6 +10,7 @@
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Module.hpp>
+#include <nexusflow/QueueFullPolicy.hpp>
 #include <nexusflow/common/ViewPtr.hpp>
 
 #include <atomic>
@@ -135,10 +136,34 @@ public:
     /// Marks the loop of the current run as finished without running it.
     void MarkExited();
 
+    /**
+     * @brief Evaluates IsPassiveSource() once for the upcoming run and freezes it.
+     * @details Pipeline::Start() calls this for every actor after all Module::Init()
+     * calls and before any worker starts. The slow Push path and the
+     * injection-target cache read this frozen value instead of calling the
+     * virtual again while workers may be running Process().
+     */
+    void FreezePassiveSource() {
+        m_passiveSourceValue = m_module && m_module->IsPassiveSource();
+        m_passiveSourceFrozen = true;
+    }
+
+    /// Whether the frozen passive-source decision is true (false before freeze).
+    bool FrozenPassiveSource() const { return m_passiveSourceValue; }
+
+    /// Clears the frozen decision so a standalone next Start() re-evaluates it.
+    void UnfreezePassiveSource() {
+        m_passiveSourceFrozen = false;
+        m_passiveSourceValue = false;
+    }
+
     /// A passive source has no pool-side producer: Pipeline::Push() writes its
     /// output edges from the caller's thread, so those edges must keep blocking.
     void SetExternalProducer(bool external) { m_externalProducer = external; }
     bool ExternalProducer() const { return m_externalProducer; }
+
+    /// Queue-full policy frozen for the current run (Start()).
+    QueueFullPolicy QueueFullPolicyForRun() const { return m_queueFullPolicy; }
 
     // --- Execution (forwarded to ModuleExecutor) ---
 
@@ -247,6 +272,9 @@ private:
     std::atomic<std::uint64_t> m_lastExitLoopMs{0};
 
     bool m_externalProducer = false;
+    bool m_passiveSourceFrozen = false;
+    bool m_passiveSourceValue = false;
+    QueueFullPolicy m_queueFullPolicy = QueueFullPolicy::kBlock;
     std::unordered_map<std::string, ViewPtr<MessageQueue>> m_inputQueueMap;
 
     /// The same queues as m_inputQueueMap, in insertion order.

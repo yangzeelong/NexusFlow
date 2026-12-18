@@ -417,10 +417,22 @@ ErrorCode Pipeline::Start() {
     // before the workers look at them again.
     const QueueFullPolicy queuePolicy =
         m_pImpl->context ? m_pImpl->context->GetQueueFullPolicy() : QueueFullPolicy::kBlock;
+    m_pImpl->frozenQueuePolicy = queuePolicy;
     for (auto& queue : m_pImpl->queues) {
         queue->restart();
         queue->SetOverwriteOldest(queuePolicy == QueueFullPolicy::kDropOldest);
     }
+
+    // Freeze every source's passive-source answer once, after all Module::Init()
+    // calls have run and before any worker starts. BuildInjectTargets() and the
+    // slow Push resolution both read this frozen value, so a module that flips
+    // IsPassiveSource() at runtime cannot turn its edge into two producers.
+    for (auto& actorNode : m_pImpl->actorOrderedNodes) {
+        if (actorNode) {
+            actorNode->FreezePassiveSource();
+        }
+    }
+    m_pImpl->BuildInjectTargets();
 
     // What the previous stop measured describes the previous run, so a snapshot
     // taken from here on reports this one (all zeros until it stops again). The
@@ -511,12 +523,6 @@ ErrorCode Pipeline::Start() {
         pool->Start();
     }
     m_pImpl->running.store(true, std::memory_order_release);
-    // Freeze the Push name cache here, not at build initialization: a module may
-    // answer IsPassiveSource() from state its own Init() writes, and every
-    // Module::Init() has run by this point. The gate is still closed, so no Push
-    // can be in flight while the records are rebuilt, and a Stop() -> Start()
-    // restart rebuilds them instead of reusing the previous run's entries.
-    m_pImpl->BuildInjectTargets();
     m_pImpl->EnablePush();
     LOG_DEBUG("Pipeline started successfully.");
     return ErrorCode::SUCCESS;
@@ -584,10 +590,10 @@ ErrorCode Pipeline::Impl::StopInternal() {
         const core::ThreadPoolStats poolStats = pool->Snapshot();
         {
             std::lock_guard<std::mutex> statsLock(threadPoolStatsMutex);
-            lastThreadPoolStats.rounds = poolStats.rounds;
-            lastThreadPoolStats.turns = poolStats.turns;
-            lastThreadPoolStats.blockedRounds = poolStats.blockedRounds;
-            lastThreadPoolStats.idleRounds = poolStats.idleRounds;
+            lastThreadPoolStats.roundsTotal = poolStats.roundsTotal;
+            lastThreadPoolStats.turnsTotal = poolStats.turnsTotal;
+            lastThreadPoolStats.blockedRoundsTotal = poolStats.blockedRoundsTotal;
+            lastThreadPoolStats.idleRoundsTotal = poolStats.idleRoundsTotal;
         }
         StoreThreadPool(nullptr);
         for (auto& actorNode : actorOrderedNodes) {
@@ -660,10 +666,10 @@ ThreadPoolSnapshot Pipeline::GetThreadPoolStats() const {
     const std::shared_ptr<core::ThreadPool> pool = m_pImpl->LoadThreadPool();
     if (pool) {
         const core::ThreadPoolStats stats = pool->Snapshot();
-        snapshot.rounds = stats.rounds;
-        snapshot.turns = stats.turns;
-        snapshot.blockedRounds = stats.blockedRounds;
-        snapshot.idleRounds = stats.idleRounds;
+        snapshot.roundsTotal = stats.roundsTotal;
+        snapshot.turnsTotal = stats.turnsTotal;
+        snapshot.blockedRoundsTotal = stats.blockedRoundsTotal;
+        snapshot.idleRoundsTotal = stats.idleRoundsTotal;
         return snapshot;
     }
     // No pool: the run either never used one (all zeros) or has already been

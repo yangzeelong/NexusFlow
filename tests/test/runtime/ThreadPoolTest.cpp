@@ -191,21 +191,26 @@ TEST(ThreadPoolTest, SnapshotReportsRoundsTurnsAndTheBlockedIdleSplit) {
     // Pool stats are readable while the pool runs and survive Stop() as the
     // final counters of the most recent run until the next Start() clears them.
     const ThreadPoolSnapshot stats = pipeline->GetThreadPoolStats();
-    EXPECT_GT(stats.rounds, 0u) << "a pooled run must have executed rounds";
-    EXPECT_GT(stats.turns, 0u) << "a pooled run must have completed work turns";
-    EXPECT_LE(stats.blockedRounds, stats.rounds)
+    EXPECT_GT(stats.roundsTotal, 0u) << "a pooled run must have executed rounds";
+    EXPECT_GT(stats.turnsTotal, 0u) << "a pooled run must have completed work turns";
+    EXPECT_LE(stats.blockedRoundsTotal, stats.roundsTotal)
         << "a blocked round is still a round";
-    EXPECT_LE(stats.idleRounds, stats.rounds)
+    EXPECT_LE(stats.idleRoundsTotal, stats.roundsTotal)
         << "an idle round is still a round";
 
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     const ThreadPoolSnapshot afterStop = pipeline->GetThreadPoolStats();
-    EXPECT_GE(afterStop.rounds, stats.rounds)
+    EXPECT_GE(afterStop.roundsTotal, stats.roundsTotal)
         << "Stop() captures the pool's final counters before releasing it";
-    EXPECT_GE(afterStop.turns, stats.turns)
+    EXPECT_GE(afterStop.turnsTotal, stats.turnsTotal)
         << "Stop() preserves the run's turn count for post-stop inspection";
-    EXPECT_LE(afterStop.blockedRounds, afterStop.rounds);
-    EXPECT_LE(afterStop.idleRounds, afterStop.rounds);
+    EXPECT_LE(afterStop.blockedRoundsTotal, afterStop.roundsTotal);
+    EXPECT_LE(afterStop.idleRoundsTotal, afterStop.roundsTotal);
+    const ThreadPoolSnapshot afterStopAgain = pipeline->GetThreadPoolStats();
+    EXPECT_EQ(afterStopAgain.roundsTotal, afterStop.roundsTotal) << "post-stop snapshot must be stable";
+    EXPECT_EQ(afterStopAgain.turnsTotal, afterStop.turnsTotal);
+    EXPECT_EQ(afterStopAgain.blockedRoundsTotal, afterStop.blockedRoundsTotal);
+    EXPECT_EQ(afterStopAgain.idleRoundsTotal, afterStop.idleRoundsTotal);
 
     // Starting a new run clears the previous run's captured pool counters: when
     // the new run uses dedicated threads (pool size 0), GetThreadPoolStats()
@@ -213,10 +218,10 @@ TEST(ThreadPoolTest, SnapshotReportsRoundsTurnsAndTheBlockedIdleSplit) {
     pipeline->GetContext()->WithThreadPoolSize(0);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
     const ThreadPoolSnapshot nextRun = pipeline->GetThreadPoolStats();
-    EXPECT_EQ(nextRun.rounds, 0u);
-    EXPECT_EQ(nextRun.turns, 0u);
-    EXPECT_EQ(nextRun.blockedRounds, 0u);
-    EXPECT_EQ(nextRun.idleRounds, 0u);
+    EXPECT_EQ(nextRun.roundsTotal, 0u);
+    EXPECT_EQ(nextRun.turnsTotal, 0u);
+    EXPECT_EQ(nextRun.blockedRoundsTotal, 0u);
+    EXPECT_EQ(nextRun.idleRoundsTotal, 0u);
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 }
 
@@ -234,7 +239,7 @@ TEST(ThreadPoolTest, RoundRobinMappingDeliversAndIsReported) {
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
     std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
-    const std::uint64_t turnsWhileRunning = pipeline->GetThreadPoolStats().turns;
+    const std::uint64_t turnsWhileRunning = pipeline->GetThreadPoolStats().turnsTotal;
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 
     EXPECT_GT(source->emitted.load(std::memory_order_relaxed), 0u);

@@ -4,7 +4,7 @@
 //                               process-wide sink);
 //   PipelineContext::GetMetrics() is an isolated Metrics store whose summaries
 //                               report avg/min/max and p95/p99 over a bounded
-//                               window of the most recent items.
+//                               window of the most recent sample records.
 //
 // Run:   nexusflow_observability
 

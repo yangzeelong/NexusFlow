@@ -2,6 +2,7 @@
 #define NEXUSFLOW_MESSAGE_HPP
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <map>
@@ -434,7 +435,7 @@ private:
         // ordering was never guaranteed (the counter is relaxed).
         // Cost: ids are no longer monotonic across threads (still increasing
         // within one thread). Today a messageId is only the join grouping key
-        // (Worker's messageCache[messageId][inputEdge]) and uniqueness is all
+        // (ModuleExecutor::RunJoin()'s groups[messageId][inputEdge]) and uniqueness is all
         // that is required; revisit if it is ever treated as "newer is larger".
         static constexpr std::uint64_t kIdBlock = 64;
         static std::atomic<std::uint64_t> counter{0};

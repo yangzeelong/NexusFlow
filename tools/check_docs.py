@@ -28,6 +28,9 @@ REQUIRED_DOCUMENTS = [
     "README.md",
     "AGENTS.md",
     "HARNESS.md",
+    "CHANGELOG.md",
+    "TODO.md",
+    "NEXT-VERSION.md",
     "examples/README.md",
     "benchmarks/README.md",
     "vendor/README.md",
@@ -73,18 +76,24 @@ def check_examples():
 
 
 def all_documents():
-    """Every markdown file whose relative links must resolve.
+    """Every project markdown file whose relative links must resolve.
 
-    Starts from the required documents and adds every file under docs/ so a
-    link added to a design note, ADR, guide page or benchmark report is checked
-    too. Historical reports are not exempt: a dead link is a dead link.
+    Starts from the required documents and walks the whole repository except
+    vendored upstream trees and local build/temporary directories, so root
+    documents, example READMEs, benchmark reports and docs/ are all checked.
     """
     documents = set(REQUIRED_DOCUMENTS)
-    docs_dir = os.path.join(ROOT, "docs")
-    for current, _dirs, files in os.walk(docs_dir):
+    skipped = {
+        "vendor", "build", "install", "tmp", "extensions",
+        ".git", ".codebuddy", ".tmp_sessions", ".bak-snapshot", ".screenshots",
+        ".vscode", ".claude",
+    }
+    for current, dirs, files in os.walk(ROOT):
+        dirs[:] = sorted(d for d in dirs if d not in skipped and not d.startswith("."))
         for name in sorted(files):
             if name.endswith(".md"):
-                documents.add(os.path.relpath(os.path.join(current, name), ROOT).replace(os.sep, "/"))
+                rel = os.path.relpath(os.path.join(current, name), ROOT).replace(os.sep, "/")
+                documents.add(rel)
     return sorted(documents)
 
 

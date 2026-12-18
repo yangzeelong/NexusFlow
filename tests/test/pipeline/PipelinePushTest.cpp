@@ -43,6 +43,26 @@ protected:
     }
 };
 
+// Starts active; the test flips it to passive at runtime. Start() must have
+// frozen the decision as false, so Push() still rejects it.
+class MutablePassiveSourceModule : public Module {
+public:
+    explicit MutablePassiveSourceModule(const std::string& name) : Module(name) {}
+
+    bool IsPassiveSource() const override { return m_passive.load(std::memory_order_acquire); }
+    void SetPassive(bool passive) { m_passive.store(passive, std::memory_order_release); }
+
+protected:
+    void Process(Message& inputMessage) override {
+        (void)inputMessage;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Broadcast(MakeMessage(1));
+    }
+
+private:
+    std::atomic<bool> m_passive{false};
+};
+
 // Answers IsPassiveSource() from a member that only Init() writes, so the two
 // possible freeze points are distinguishable: the constructor value is false and
 // the post-Init() value is true. A decision cached at build time would leave the
@@ -268,6 +288,22 @@ TEST(PipelinePushTest, PassiveSourceDecisionIsFrozenAfterInitAndNotReevaluated) 
     EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 }
 
+TEST(PipelinePushTest, ActiveSourceFlippedToPassiveAtRuntimeIsStillRejected) {
+    auto source = std::make_shared<MutablePassiveSourceModule>("source");
+    auto sink = std::make_shared<CountingSinkModule>("sink");
+    auto pipeline = BuildTwoStagePipeline(source, sink, 8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    ASSERT_FALSE(source->IsPassiveSource());
+
+    source->SetPassive(true);
+    EXPECT_EQ(pipeline->Push("source", MakeMessage(1)), PushResult::kNotPassiveSource)
+        << "Start() froze the source as active; a runtime flip must not admit Push()";
+    EXPECT_EQ(pipeline->TryPush("source", MakeMessage(2)), PushResult::kNotPassiveSource);
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+}
+
 TEST(PipelinePushTest, TryPushReportsFullQueue) {
     auto source = std::make_shared<PassiveSourceModule>("source");
     auto sink = std::make_shared<GateSinkModule>("sink");
@@ -416,10 +452,12 @@ TEST(PipelinePushTest, StopWakesBlockedPushAndWaitsForItToExit) {
 
     // msg3 blocks on the full capacity-1 edge while registered in the Push gate.
     std::atomic<bool> pusherStarted{false};
+    std::atomic<bool> pusherDone{false};
     std::atomic<int> result3{static_cast<int>(PushResult::kNotRunning)};
     std::thread pusher([&]() {
         pusherStarted.store(true, std::memory_order_release);
         result3.store(static_cast<int>(pipeline->Push("source", MakeMessage(3))), std::memory_order_release);
+        pusherDone.store(true, std::memory_order_release);
     });
     while (!pusherStarted.load(std::memory_order_acquire)) {
         std::this_thread::yield();
@@ -440,6 +478,12 @@ TEST(PipelinePushTest, StopWakesBlockedPushAndWaitsForItToExit) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     ASSERT_TRUE(gateClosed);
+    const auto pusherDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!pusherDone.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < pusherDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(pusherDone.load(std::memory_order_acquire))
+        << "Stop() must wake the blocked Push through queue shutdown before the sink is released";
 
     sink->Release();
     pusher.join();
@@ -447,8 +491,8 @@ TEST(PipelinePushTest, StopWakesBlockedPushAndWaitsForItToExit) {
 
     EXPECT_EQ(stopCode.load(std::memory_order_acquire), static_cast<int>(ErrorCode::SUCCESS));
     const int r3 = result3.load(std::memory_order_acquire);
-    EXPECT_TRUE(r3 == static_cast<int>(PushResult::kClosed) || r3 == static_cast<int>(PushResult::kOk))
-        << "a blocked Push must reach a terminal result, got " << r3;
+    EXPECT_EQ(r3, static_cast<int>(PushResult::kClosed))
+        << "a blocked Push woken by Stop() must report kClosed, got " << r3;
     EXPECT_EQ(pipeline->Push("source", MakeMessage(5)), PushResult::kNotRunning);
     const PipelineSnapshot after = pipeline->GetSnapshot();
     ASSERT_EQ(after.edges.size(), std::size_t(1));

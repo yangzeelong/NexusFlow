@@ -315,7 +315,7 @@ std::size_t ModuleExecutor::OutputRoom() const {
     // room to wait for, so the pooled runtime must not throttle itself to the
     // edge depth.
     if (runtime.m_context) {
-        const QueueFullPolicy policy = runtime.m_context->GetQueueFullPolicy();
+        const QueueFullPolicy policy = runtime.QueueFullPolicyForRun();
         if (policy == QueueFullPolicy::kDropOldest || policy == QueueFullPolicy::kDropCurrent) {
             return std::numeric_limits<std::size_t>::max();
         }

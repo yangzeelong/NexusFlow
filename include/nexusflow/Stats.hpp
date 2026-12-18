@@ -33,7 +33,8 @@ struct EdgeSnapshot {
     std::size_t capacity = 0;
     /// Messages queued right now.
     std::size_t size = 0;
-    /// Deepest backlog seen since the last reset.
+    /// Deepest backlog seen since the last reset (the reset baseline is the
+    /// queue depth at the time of the reset).
     std::size_t maxSize = 0;
     /// Messages pushed into this edge.
     std::uint64_t pushedTotal = 0;
@@ -66,9 +67,13 @@ struct EdgeSnapshot {
  * processTotal counts Process() calls: every invocation, successful or not, and
  * a source turn that produced nothing is still one call. failedTotal is the part
  * of that which threw, so successful calls are derived from the two. droppedTotal
- * counts messages the module could not hand downstream (a full or closed queue)
- * plus joined groups that expired; joinExpiredTotal is the part of that which
- * expired.
+ * counts messages dropped inside the module itself, i.e. losses that cannot be
+ * attributed to an output edge: joined messages whose group expired, private
+ * join cache discarded on Stop, and a message pulled right before Stop observed;
+ * joinExpiredTotal is the part of that which expired. Losses on an output edge
+ * (kDropCurrent refusal, kDropOldest eviction, closed push rejection, Stop
+ * backlog clearing) are charged to EdgeSnapshot::droppedTotal/discardedTotal and
+ * never to the module.
  *
  * The two Process counters are read independently, so a snapshot taken while the
  * pipeline runs is not a consistent pair: the loop increments processTotal and
@@ -94,18 +99,19 @@ struct ModuleSnapshot {
     /// Process() calls: successful and failed invocations alike, including a
     /// source turn that produced no output.
     std::uint64_t processTotal = 0;
-    /// Messages lost downstream: push refused, or a joined group expired, or
-    /// private join cache discarded on Stop.
+    /// Messages lost inside the module itself (never charged for output-edge
+    /// losses): a joined message whose group expired, private join cache
+    /// discarded on Stop, or a message pulled right before Stop observed.
     std::uint64_t droppedTotal = 0;
-    /// Subset of droppedTotal: joined groups dropped because an input arrived
-    /// after the join timeout. Stop cleanup of cached partial groups is not
-    /// counted here.
+    /// Subset of droppedTotal: joined messages dropped because their group
+    /// expired. Counts messages (partial group members), not groups. Stop
+    /// cleanup of cached partial messages is not counted here.
     std::uint64_t joinExpiredTotal = 0;
     /// Subset of processTotal: calls that threw.
     std::uint64_t failedTotal = 0;
 
     /// Successful Process() calls.
-    /// @details Exact on a quiesced snapshot — Stop() returned Success and every
+    /// @details Exact on a quiesced snapshot — Stop() returned ErrorCode::SUCCESS and every
     /// worker has exited (see the struct comment). A live snapshot reads the two
     /// counters at different instants, so this clamps at zero rather than
     /// underflowing an unsigned subtraction.
@@ -119,6 +125,24 @@ struct ModuleSnapshot {
 };
 
 /**
+ * @brief Counters of the opt-in thread pool; all zero when no pool is used.
+ *
+ * One round is one pass of a pool thread over its whole worker list. A turn is
+ * a ModuleRuntime::RunStep() call that did work. A blocked round ended with an
+ * output edge full (the slot is waiting on back-pressure, not idle); an idle
+ * round found nothing to do at all. The split is what separates "too many
+ * threads" from "producer/consumer out of phase". Every field is a cumulative
+ * counter (`*Total`, AGENTS.md section 5), cleared when the next pool is created
+ * by Start() or when no pool is used.
+ */
+struct ThreadPoolSnapshot {
+    std::uint64_t roundsTotal = 0;
+    std::uint64_t turnsTotal = 0;
+    std::uint64_t blockedRoundsTotal = 0;
+    std::uint64_t idleRoundsTotal = 0;
+};
+
+/**
  * @brief One pipeline at one instant.
  *
  * The snapshot is a plain value: taking it reads a few counters per edge and
@@ -126,29 +150,13 @@ struct ModuleSnapshot {
  * the pipeline runs. It deliberately holds no percentiles and no derived value
  * (throughput, fill ratio): those are computed from two snapshots.
  *
- * ResetWatermarks() clears only the water marks (`maxSize`). The `*Total` fields
- * are cumulative for the life of the pipeline and never go back; that is what
- * makes differencing two snapshots a rate. A restart does not reset them either,
- * so a second Start() continues the same totals. What a restart does clear is the
- * stop timing (`stopPipelineMs` and each module's `exitLoopMs`) together with the
- * per-run execution result (`code` / `msg`).
+ * ResetWatermarks() resets only the water marks (`maxSize`) to the current queue
+ * depth. The `*Total` fields are cumulative for the life of the pipeline and
+ * never go back; that is what makes differencing two snapshots a rate. A restart
+ * does not reset them either, so a second Start() continues the same totals. What
+ * a restart does clear is the stop timing (`stopPipelineMs` and each module's
+ * `exitLoopMs`) together with the per-run execution result (`code` / `msg`).
  */
-/**
- * @brief Counters of the opt-in thread pool; all zero when no pool is used.
- *
- * One round is one pass of a pool thread over its whole worker list. A turn is
- * a ModuleRuntime::RunStep() call that did work. A blocked round ended with an output
- * edge full (the slot is waiting on back-pressure, not idle); an idle round
- * found nothing to do at all. The split is what separates "too many threads"
- * from "producer/consumer out of phase".
- */
-struct ThreadPoolSnapshot {
-    std::uint64_t rounds = 0;
-    std::uint64_t turns = 0;
-    std::uint64_t blockedRounds = 0;
-    std::uint64_t idleRounds = 0;
-};
-
 struct PipelineSnapshot {
     /// Graph name of the pipeline.
     std::string name;

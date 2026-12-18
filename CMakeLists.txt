@@ -2,6 +2,13 @@ cmake_minimum_required(VERSION 3.15 FATAL_ERROR)
 
 project(Nexusflow VERSION 2.0.0 LANGUAGES CXX)
 
+# yaml-cpp 0.8.0 still declares cmake_minimum_required(VERSION 3.4), which
+# CMake 4.x rejects unless a compatibility floor is supplied. Set a default here
+# so the documented offline configure command works without an extra -D flag.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.0" AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Compatibility minimum for vendored projects declaring older CMake versions")
+endif()
+
 # Full release identity of this source tree. CMake's project VERSION accepts only
 # numeric components, so a pre-release suffix lives here (and in the git tag):
 # project VERSION is the numeric base, this variable is the version users see.
@@ -44,7 +51,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)
 
 set(PROJECT_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
-set(INSTALL_ROOT ${PROJECT_ROOT}/install)
 # Repository root, inherited by every subdirectory and by the cmake/3rdparty
 # helpers. Subdirectories use this instead of PROJECT_SOURCE_DIR, which points
 # at whichever project() they declared.
@@ -58,10 +64,6 @@ option(WITH_EXAMPLES "Enable examples" ON)
 if(NOT DEFINED CMAKE_BUILD_TYPE)
   message(STATUS "No build type specified, defaulting to Release")
   set(CMAKE_BUILD_TYPE "Release")
-endif()
-
-if(CMAKE_INSTALL_PREFIX STREQUAL "" OR CMAKE_INSTALL_PREFIX STREQUAL "/usr/local")
-  set(CMAKE_INSTALL_PREFIX ${INSTALL_ROOT})
 endif()
 
 ### include custom cmake

@@ -28,8 +28,8 @@ class ModuleRuntime;
  * Pipeline::Impl.
  *
  * The context is optional from a module's point of view: modules that do not
- * care about per-pipeline logging, profiling, stop signals or custom metrics
- * keep using the process-wide defaults and do not need to touch it.
+ * care about per-pipeline logging, metrics or other services keep using the
+ * process-wide defaults and do not need to touch it.
  *
  * Thread safety: all query and mutate methods are safe to call from module
  * worker threads while the pipeline runs.

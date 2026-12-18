@@ -49,6 +49,37 @@ protected:
     }
 };
 
+// A stage that emits before clearing the input Message. The timing state must
+// keep the upstream map alive through the commit after Process() returns.
+class ClearingTimingStage : public Module {
+public:
+    explicit ClearingTimingStage(const std::string& name) : Module(name) {}
+
+    std::atomic<int> processed{0};
+
+protected:
+    void Process(Message& inputMessage) override {
+        Broadcast(std::move(MakeMessage(1)));
+        inputMessage = Message();
+        processed.fetch_add(1, std::memory_order_relaxed);
+    }
+};
+
+class TimingCollectorModule : public Module {
+public:
+    explicit TimingCollectorModule(const std::string& name) : Module(name) {}
+
+    std::atomic<int> receivedWithBothTimings{0};
+
+protected:
+    void Process(Message& inputMessage) override {
+        const auto& timings = inputMessage.GetMetaData().GetMessageTimings();
+        if (timings.count("source") > 0 && timings.count("clearing") > 0) {
+            receivedWithBothTimings.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+};
+
 } // namespace
 
 TEST(PipelineTimingTest, OutputMessagesCarryUpstreamModuleTimings) {
@@ -93,4 +124,28 @@ TEST(PipelineTimingTest, MessageProfilingIsOffByDefault) {
 
     EXPECT_GT(sink->messagesReceived.load(std::memory_order_relaxed), 0);
     EXPECT_EQ(sink->messagesWithSourceTiming.load(std::memory_order_relaxed), 0);
+}
+
+TEST(PipelineTimingTest, ClearingInputInProcessKeepsUpstreamTimingsAlive) {
+    auto source = std::make_shared<TimingSourceModule>("source");
+    auto clearing = std::make_shared<ClearingTimingStage>("clearing");
+    auto collector = std::make_shared<TimingCollectorModule>("collector");
+
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(clearing)
+                        .AddModule(collector)
+                        .Connect("source", "clearing")
+                        .Connect("clearing", "collector")
+                        .Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->GetContext()->EnableMessageMetrics();
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+    std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+
+    EXPECT_GT(clearing->processed.load(std::memory_order_relaxed), 0);
+    EXPECT_GT(collector->receivedWithBothTimings.load(std::memory_order_relaxed), 0)
+        << "clearing the input Message in Process() must not invalidate upstream timing for the output";
 }

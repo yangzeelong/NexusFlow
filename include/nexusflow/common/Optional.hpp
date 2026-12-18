@@ -1,7 +1,9 @@
 #ifndef NEXUSFLOW_COMMON_OPTIONAL_HPP_
 #define NEXUSFLOW_COMMON_OPTIONAL_HPP_
 
+#include <functional>
 #include <memory>
+#include <new>
 #include <type_traits>
 #include <stdexcept>
 #include <utility>
