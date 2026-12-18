@@ -77,7 +77,9 @@ public:
 
 private:
     static const unsigned kSpinRounds = 4096;
-    static const unsigned kYieldRounds = 4096;
+    /// Yielding is a scheduler round trip, so a slot that keeps finding nothing
+    /// parks after a short yield phase instead of burning thousands of them.
+    static const unsigned kYieldRounds = 64;
     unsigned m_rounds = 0;
 };
 

@@ -24,7 +24,9 @@ endfunction()
 # Enable a stricter warning set on one of our own targets (never on third-party targets).
 function(nexusflow_enable_warnings TARGET)
     if(MSVC)
-        target_compile_options(${TARGET} PRIVATE /W4)
+        # /utf-8: the sources are UTF-8, so this removes the C4819 noise and pins
+        # the execution charset. /MP: compile the target's TUs in parallel.
+        target_compile_options(${TARGET} PRIVATE /W4 /utf-8 /MP)
     else()
         target_compile_options(${TARGET} PRIVATE -Wall -Wextra)
     endif()

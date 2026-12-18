@@ -74,7 +74,7 @@ All implementations process the same six-module chain:
     source → 4 processing stages → sink
 
 Each stage does the same 500-iteration `sin(x) * cos(x)` loop per frame
-(`benchmarks/BenchmarkNodes.hpp` `RunCompute` and
+(`benchmarks/harness/BenchmarkNodes.hpp` `RunCompute` and
 `benchmarks/comparison/common.hpp` `Work` are the same code). Every run passes
 `--workers 4 --capacity 64` (NexusFlow also supports unbounded edges, but 64
 matches TBB's token pool, FastFlow's explicit bound and raw's ring); the thread
@@ -542,7 +542,7 @@ On the 500-iteration compute shape it costs **12.1 µs of CPU per frame** at
 |---|---|---|
 | `Message` refcount per hop | `std::shared_ptr` payload across each edge | one payload, many consumers (fan-out, join, sink) |
 | A queue crossing per hop | SPSC edge queue, atomic publish even same-thread | decoupling, backpressure, pool scheduling |
-| Pool dispatch per turn | `StepOnce`/`OutputRoom`/counters in `ThreadPool::Loop` | `--pool-size n`, metrics, observable state |
+| Pool dispatch per turn | `RunStep`/`OutputRoom`/counters in `ThreadPool::Loop` | `--pool-size n`, metrics, observable state |
 
 Those three are what a general DAG engine buys: dynamic shapes, fan-in/fan-out,
 external injection with blocking backpressure, per-module counters, and a

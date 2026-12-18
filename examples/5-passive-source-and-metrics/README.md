@@ -9,8 +9,8 @@ Source (passive) -> Worker -> Sink
 
 - `Source` reports `IsPassiveSource() == true`: it has no input edge and never
   produces on its own. The application calls `Pipeline::Push()`.
-- `Worker` records `Worker.latencyMs` through
-  `PipelineContext::Intern()` / `Record()`.
+- `Worker` records `Worker.latencyMs` with `GetMetrics().AddSample()`; there is no
+  handle or `Intern()` API to set up first.
 - `Sink` prints the per-hop timings collected because the pipeline enabled
   `EnableMessageMetrics()`.
 
@@ -28,8 +28,9 @@ and the reported metrics.
 - `Pipeline::Push("Source", msg)` blocks while an output edge is full; that is
   how backpressure reaches the application thread. `TryPush()` is the
   non-blocking variant.
-- `Intern()` is called once in `Init()`; the hot path records under a handle, so
-  no string is hashed per message.
+- The metric name is a plain string key: `AddSample()` hashes it on every call and
+  takes the pipeline metrics lock. That is fine at vision frame rates; a tighter
+  loop should batch its own samples before reporting.
 - `EnableMessageMetrics()` is off by default because the per-hop chain deep-copies
   a map on every hop.
 - `Pipeline::GetSnapshot()` reports per-edge and per-module counters.

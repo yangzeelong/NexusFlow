@@ -74,7 +74,7 @@ public:
     PipelineContext& EnableMessageMetrics(bool enabled = true);
 
     /// Whether this pipeline's modules record per-message stage timings.
-    bool MessageMetricsEnabled() const;
+    bool MessageMetricsEnabled() const { return m_messageMetricsEnabled.load(std::memory_order_relaxed); }
 
     /**
      * @brief Sets how many host threads drive the modules of this pipeline.

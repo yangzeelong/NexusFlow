@@ -215,6 +215,7 @@ void ModuleExecutor::RunJoin() {
             if (groupIt == groups.end()) {
                 JoinGroup created;
                 created.arrivalMs = currentTimeMs; // Keeps the first-seen time.
+                created.parts.reserve(expectedInputCount);
                 created.parts.push_back(JoinPart{inputIndex, std::move(message)});
                 groups.emplace(messageId, std::move(created));
                 continue;

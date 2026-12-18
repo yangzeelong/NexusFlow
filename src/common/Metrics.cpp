@@ -17,6 +17,11 @@ namespace {
 constexpr std::size_t kRecentCapacity = 1024;
 
 struct RecentWindow {
+    RecentWindow() {
+        values.reserve(kRecentCapacity);
+        moments.reserve(kRecentCapacity);
+    }
+
     std::vector<double> values;
     std::size_t cursor = 0;
     std::vector<std::chrono::steady_clock::time_point> moments;
@@ -39,16 +44,13 @@ struct RecentWindow {
         if (moments.size() < 2) {
             return 0.0;
         }
-        std::chrono::steady_clock::time_point oldest = moments[0];
-        std::chrono::steady_clock::time_point newest = moments[0];
-        for (const auto& moment : moments) {
-            if (moment < oldest) {
-                oldest = moment;
-            }
-            if (moment > newest) {
-                newest = moment;
-            }
+        // Moments are appended in chronological order, so the window's ends are
+        // its oldest and newest slots; scanning the whole window is unnecessary.
+        if (moments.size() < kRecentCapacity || cursor == 0) {
+            return std::chrono::duration<double, std::milli>(moments.back() - moments.front()).count();
         }
+        const auto& oldest = moments[cursor];
+        const auto& newest = moments[(cursor + kRecentCapacity - 1) % kRecentCapacity];
         return std::chrono::duration<double, std::milli>(newest - oldest).count();
     }
 

@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include "../TestSupport.hpp"
+
 #include <memory>
 #include <mutex>
 #include <string>
@@ -13,22 +15,7 @@ namespace {
 
 using namespace nexusflow;
 
-class MemorySink final : public log::LogSink {
-public:
-    void Write(const log::LogRecord& record) override {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_records.push_back(record);
-    }
-
-    std::vector<log::LogRecord> Records() {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return m_records;
-    }
-
-private:
-    std::mutex m_mutex;
-    std::vector<log::LogRecord> m_records;
-};
+using namespace nexusflow_test;
 
 // Installs a memory sink for the duration of a test and restores the previous
 // level and sink afterwards so tests do not leak global logging state.

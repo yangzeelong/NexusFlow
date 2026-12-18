@@ -51,7 +51,7 @@
 |---|---|
 | `ip` 命令 | 没有（`iproute2` 未装）；网络排查靠 `/etc/resolv.conf` |
 | 外网 | 可用；宿主的 TUN/系统代理会把 WSL 流量带出去（Clash 只监听 `127.0.0.1:7897` 也不影响） |
-| RSS | `/proc/self/statm`（页数 × 页大小）；基准用 `ProcessMemory.hpp` |
+| RSS | `/proc/self/statm`（页数 × 页大小）；基准用 `benchmarks/harness/ProcessMemory.hpp` |
 | CPU 时间 | `getrusage(RUSAGE_SELF)` 的 user+sys |
 | 文件系统 | `/mnt/c` 跨文件系统很慢；构建/采样都在 `/root` 下做 |
 

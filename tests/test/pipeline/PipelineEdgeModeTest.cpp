@@ -10,6 +10,8 @@
 
 #include <gtest/gtest.h>
 
+#include "../TestSupport.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -200,24 +202,7 @@ protected:
     void Process(Message&) override {}
 };
 
-/// Writes a temporary YAML config and removes it again, so the YAML parity test
-/// needs no fixtures directory.
-class TempYamlFile {
-public:
-    explicit TempYamlFile(const std::string& content) {
-        static int counter = 0;
-        m_path = "nexusflow_edge_mode_test_" + std::to_string(counter++) + ".yaml";
-        std::ofstream out(m_path);
-        out << content;
-    }
-
-    ~TempYamlFile() { std::remove(m_path.c_str()); }
-
-    const std::string& Path() const { return m_path; }
-
-private:
-    std::string m_path;
-};
+using namespace nexusflow_test;
 
 } // namespace
 

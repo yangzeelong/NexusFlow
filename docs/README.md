@@ -4,6 +4,7 @@
 
 - **`platform/`**：平台事实——会直接约束代码决策、并随平台版本变化的那些事。
 - **`design/`**：设计文档——与实现同源，改设计时和代码一起改。
+- **`guide/`**：面向使用者的操作指南——从根 README 拆出的分页，改行为时同步更新。
 - **`releases/`**：面向使用者的 Release Notes 草案与存档（结构与规则见
   [`releases/README.md`](releases/README.md)）；完整变更记录仍在
   [`../CHANGELOG.md`](../CHANGELOG.md)。
@@ -22,17 +23,16 @@
 | [`platform/windows.md`](platform/windows.md) | Windows 定时器粒度、`Sleep` 语义、绑核、P 核/E 核 |
 | [`platform/timer-differences.md`](platform/timer-differences.md) | 定时器与睡眠：Windows 分辨率 vs Linux hrtimer，含两平台实测 |
 | [`platform/linux.md`](platform/linux.md) | Linux hrtimer、`perf` 可用性、WSL2 差异 |
-| [`design/thread-pool.md`](design/thread-pool.md) | 线程池（`--pool-size`）：映射、`StepOnce`、退避阶梯、计数 |
+| [`design/thread-pool.md`](design/thread-pool.md) | 线程池（`--pool-size`）：映射、`RunStep`、退避阶梯、计数 |
 | [`design/metrics.md`](design/metrics.md) | 四种指标口径与恒等式 |
 | [`adr/`](adr/README.md) | 架构决策记录（ADR）：处境、决定、代价、翻案条件 |
 | [`releases/README.md`](releases/README.md) | Release Notes 结构、写作规则与自动生成流程 |
 | [`design/telemetry.md`](design/telemetry.md) | 运行期指标速查（边/模块/自定义指标） |
-| [`design/telemetry-design.md`](design/telemetry-design.md) | 指标系统的设计讨论 |
+| [`guide/quick-start.md`](guide/quick-start.md) | 用户指南入口：quick start / runtime tuning / stopping / feeding / pipeline context / profiling / message / custom module |
 | [`blog/cache-line.md`](blog/cache-line.md) | 长文：cache line 原理（MESI、真/伪共享、字段行号、对齐、实战技巧） |
 | [`blog/nexusflow-perf-six-optimizations.md`](blog/nexusflow-perf-six-optimizations.md) | 长文：NexusFlow 六个微优化实录（空链吞吐 +32.6%） |
 | [`../benchmarks/README.md` 的「测量协议」节](../benchmarks/README.md#测量协议) | 测量协议与口径 |
 | [`../HARNESS.md`](../HARNESS.md) | 工程约束总表（角色/流程、代码、测量、文档） |
-| [`../benchmarks/README.md` 的「测量协议」节](../benchmarks/README.md#测量协议) | 测量协议与口径 |
 
 ## 外部阅读
 

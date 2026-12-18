@@ -15,7 +15,7 @@ void ProcessModule::Process(nexusflow::Message& inputMessage) {
     }
     // This graph fans out and back in, so both process nodes hold the same shared
     // payload. Copy it here, otherwise each branch would append to the other
-    // branch's message (ADR-005: Mut no longer detaches).
+    // branch's message (ADR 0009: Mut no longer detaches).
     const auto& incoming = inputMessage.Borrow<PipelineMessage>();
     LOG_DEBUG("Received message is {}", incoming.toString());
 

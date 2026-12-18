@@ -7,6 +7,8 @@
 
 #include <gtest/gtest.h>
 
+#include "../TestSupport.hpp"
+
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -16,24 +18,7 @@ namespace {
 
 using namespace nexusflow;
 
-// Writes a temporary YAML config next to gtest's working directory and removes
-// it again, so the error-path tests do not need a fixtures directory.
-class TempYamlFile {
-public:
-    explicit TempYamlFile(const std::string& content) {
-        static int counter = 0;
-        m_path = "nexusflow_error_test_" + std::to_string(counter++) + ".yaml";
-        std::ofstream out(m_path);
-        out << content;
-    }
-
-    ~TempYamlFile() { std::remove(m_path.c_str()); }
-
-    const std::string& Path() const { return m_path; }
-
-private:
-    std::string m_path;
-};
+using namespace nexusflow_test;
 
 // Modules used by the builder-based error tests. They are passed to the builder
 // as instances, so no factory registration is required.

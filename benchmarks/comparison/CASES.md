@@ -151,7 +151,7 @@ done
 ## C3 — video-sized payload (four combinations)
 
 1080p = 1920×1080; **2K = QHD, 2560×1440** — the same definition as
-`benchmarks/BenchmarkNodes.hpp` (`2k-rgb`, `2k-yuv420`). yuv420p is 1.5 B/px,
+`benchmarks/harness/BenchmarkNodes.hpp` (`2k-rgb`, `2k-yuv420`). yuv420p is 1.5 B/px,
 rgb24 is 3 B/px.
 
 | Name (cmp) | Name (NexusFlow) | Bytes/frame |

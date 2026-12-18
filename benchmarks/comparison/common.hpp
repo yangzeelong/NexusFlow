@@ -130,7 +130,7 @@ constexpr std::size_t kPayloadIndex = 1;
 inline std::size_t PayloadBytesFor(const std::string& name)
 {
     // Exact bytes, so the names cannot drift between documents. "2k" here is
-    // QHD (2560x1440), the same definition benchmarks/BenchmarkNodes.hpp uses
+    // QHD (2560x1440), the same definition benchmarks/harness/BenchmarkNodes.hpp uses
     // for `--payload 2k-rgb|2k-yuv420`; 1080p is 1920x1080; yuv420p is 1.5
     // bytes/pixel, rgb24 is 3.
     if (name == "yuv420-1080p")
@@ -153,7 +153,7 @@ inline std::size_t PayloadBytesFor(const std::string& name)
 }
 
 /// Deliberately the same arithmetic as NexusFlow's Compute workload
-/// (benchmarks/BenchmarkNodes.hpp, RunCompute): a serial sin/cos chain per
+/// (benchmarks/harness/BenchmarkNodes.hpp, RunCompute): a serial sin/cos chain per
 /// stage. Keeping the arithmetic identical is what lets "500 iterations" mean
 /// the same thing in all three frameworks.
 inline std::uint64_t Work(std::uint64_t seed, int iterations)

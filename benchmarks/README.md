@@ -7,15 +7,16 @@ CPU 横评的正式结果（测试机配置、编译选项、用例细节、各�
 
 ### 目录内容
 
-`benchmarks/` 里放两个基准目标，**源码都在这一层**（不再有子目录）：
+`benchmarks/` 顶层放两个基准目标的源码与文档，两者共用的采集/拓扑/基线头文件在
+`harness/` 下：
 
 | 文件 | 目标 | 说明 |
 | --- | --- | --- |
 | `BenchmarkMessage.cpp` + `benchmark_main.cpp` | `nexusflow_benchmarks` | Google Benchmark 微基准：消息创建/广播（拷贝）/数据访问两种实现对比；以及 `BM_MessageCopy` / `BM_MessageBorrow` / `BM_MessageMut` / `BM_MessageClone` / `BM_MessageCloneCustom` 在 64 B / 1 KB / 1 MB 载荷上的开销（Copy 与 Mut 断言不复制载荷） |
 | `pipeline_benchmark.cpp` | `pipeline_benchmark` | 端到端吞吐与延迟扫描：`--topology diamond|linear|inject`、`--baseline`、`--observe`、`--modules`、`--branches`、`--capacity`、`--payload`、`--payload-fresh`、`--sync-inputs`、`--workload`、`--cpus`、`--push-mode`、`--straggler-us`、`--pool-size`、`--queue-full`、`--timings`、`--fps` / `--burst --period-ms`（源端定速/突发，diamond|linear）、`--duration`、`--repeat`；自己带 `main()`。框架自身的参数扫描与跨框架横评见 [`PERFORMANCE.md`](PERFORMANCE.md)（中文 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md)） |
-| `LatencyHistogram.hpp` / `ProcessCpuTime.hpp` / `ProcessMemory.hpp` | — | 对数桶直方图（P50/P99）、CPU 时间与常驻内存采集 |
-| `BenchmarkNodes.hpp` / `BenchmarkTopology.hpp` | — | 基准用的模块与拓扑构造器（线性 / 扇出扇入 / 外部注入）；`WorkloadModule` 提供 delay / compute / memory 三种负载 |
-| `RawPipeline.hpp` | — | 裸线程 + 裸 `SpscQueue` 的同构基线，用于把框架成本拆成三层 |
+| `harness/LatencyHistogram.hpp` / `harness/ProcessCpuTime.hpp` / `harness/ProcessMemory.hpp` | — | 对数桶直方图（P50/P99）、CPU 时间与常驻内存采集 |
+| `harness/BenchmarkNodes.hpp` / `harness/BenchmarkTopology.hpp` | — | 基准用的模块与拓扑构造器（线性 / 扇出扇入 / 外部注入）；`WorkloadModule` 提供 delay / compute / memory 三种负载 |
+| `harness/RawPipeline.hpp` | — | 裸线程 + 裸 `SpscQueue` 的同构基线，用于把框架成本拆成三层 |
 | `comparison/` | — | 跨框架横评的独立程序（raw / TBB ×2 / Taskflow / FastFlow），自带构建脚本、不参与 CMake；用例与命令见 [`comparison/CASES.md`](comparison/CASES.md) |
 
 ```powershell
@@ -49,7 +50,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 倒数第 2 列 `cycles_per_msg` 是补充指标：`cpu/msg × TSC`，TSC 频率由 `tsc` 行给出（三窗校准）；ARM 上恒为 0，不伪造。口径见下文「测量协议」§4。
 最后一列 `pool` 是池化线程数（0 = 每模块一线程，`--pool-size N` 开启）。
 
-`--baseline raw|raw-alloc|raw-message` 跑**裸线程 + 裸 SpscQueue** 的同构基线（[`RawPipeline.hpp`](RawPipeline.hpp)），用来把"框架成本"和"机器成本"分开：同拓扑、同容量、同阻塞语义，一个 stage 一个线程。三档口径，用于三层拆分：
+`--baseline raw|raw-alloc|raw-message` 跑**裸线程 + 裸 SpscQueue** 的同构基线（[`harness/RawPipeline.hpp`](harness/RawPipeline.hpp)），用来把"框架成本"和"机器成本"分开：同拓扑、同容量、同阻塞语义，一个 stage 一个线程。三档口径，用于三层拆分：
 
 - `raw`：消息是普通结构体，**不分配**——任何框架成本的下界；
 - `raw-alloc`：每条消息 `make_shared` 一个 payload 包装（同框架 `MakeMessage()` 的分配量）；
@@ -88,7 +89,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
   中位数 + 三次重复的范围 + 波动百分比；`unstable=1` 表示吞吐波动超过 `--max-spread`（默认 10%），这一档别直接读，先重跑。
 - 每次运行一行 **`cov,`**（覆盖率断言）：
   `cov,<label>,<baseline>,<modules>,<branches>,<capacity>,<rep>,<pushed>,<popped>,<discarded>,<residual>,<sink_popped>,<delivered>,<processed>,<dropped>,<failed>,<join_expired>,<dropped_mid_run>,<join_expired_mid_run>,<stop_ms>,<ok>`。
-  判据：**跑动中** `dropped`/`failed`/`join_expired` 必须为 0；`pushed == popped + discarded + residual`；sink 收到的条数与 `delivered` 对得上（融合路径按 `branches` 折算）。
+  判据：**跑动中** `dropped`/`failed`/`join_expired` 必须为 0；`popped + residual <= pushed <= popped + residual + discarded`（双边不等式：`discarded` 里还包含"队列已关闭、推送被拒"的条数，那些从未进过 `pushed`，所以不能写成等式）；sink 收到的条数与 `delivered` 对得上（融合路径按 `branches` 折算）。
   不满足就打印 `COVERAGE MISMATCH` 并让退出码为 1。停机尾部为关队列而丢掉的那几条只报不判错（`dropped`/`failure` 列照实给）。
 
 `--payload` 档位：`none` / `1080p-rgb`（5.937 MiB）/ `1080p-yuv420`（2.969 MiB）/ `2k-rgb`（QHD 2560×1440，10.547 MiB）/ `2k-yuv420`（5.273 MiB）。
@@ -220,6 +221,140 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 报告按机器分文件：
 
 - 台式机（i7-14700KF，基准测试机）：[`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) / [`PERFORMANCE.md`](PERFORMANCE.md)（第一部分横评、第二部分参数扫描）
+
+#### 2.1 优化批次 A/B（2026-12-18，master `a7a6049` → `10e4919`）
+
+同一台机器、同一批参数、同一天连跑，基线是 `origin/master`（`a7a6049`）构建的二进制，
+对照是本分支 HEAD（`10e4919`）。这段分支里的热路径改动是三条：逐跳计时改成指向
+输入 `MessageMeta` 的 const 指针（不再按消息拷一份 map）、`RecentWindow` 预分配 +
+`SpanMs()` O(1)、`MessageMetricsEnabled` 内联 + 池空转退避从 4096 次 yield 收到 64 次。
+两个平台各跑一遍，因为计时链的降幅差别很大。
+
+Windows 11 / i7-14700KF（8 P + 12 E，28 逻辑核）/ MSVC 19.4x Release x64；
+WSL2 / Ubuntu / g++-11 / 28 核。命令统一为
+
+```bash
+pipeline_benchmark --topology linear --modules 6 --capacity 64 --cpus 8 --duration 5 --repeat 3
+```
+
+| 平台 | 档位 | master | HEAD | 变化 |
+| --- | --- | --- | --- | --- |
+| Windows | `--timings`（逐跳计时开） | 523,357 msg/s，11.04 µs/msg | **652,144 msg/s，8.91 µs/msg** | **+24.6%** |
+| WSL2 | `--timings`（逐跳计时开） | 909,959 msg/s，6.59 µs/msg | **1,474,725 msg/s，4.07 µs/msg** | **+62%**（p50 274 → 157 µs） |
+| Windows | 默认（计时关） | 3.416 M msg/s | 3.419 M msg/s | 持平 |
+| WSL2 | 默认（计时关） | 4.355 M msg/s | 4.364 M msg/s | 持平 |
+
+结论两句：收益全部落在**计时链打开**的档位（+25% / +62%），默认关计时的路径没有变化——
+`EnableMessageMetrics()` 关着时那些代码本来就不执行，改的是它开着时的账本结构。
+WSL 涨幅远大于 Windows，是因为 g++-11 对「每消息拷一份 `std::map`」的代价比 MSVC 更敏感；
+两边都是同一份数值证据，不要跨平台混合解读。
+
+池模式（`--pool-size 4`，8 模块 linear，`--capacity 16`，Windows 绑 8 核）单看 CPU 占用，
+源端以 60 fps 定速时两种平台都只交 59 msg/s，所以比的是**处理这些帧花了几个核**：
+
+| 平台 | 项目 | master | HEAD | 变化 |
+| --- | --- | --- | --- | --- |
+| Windows | `cores`（60 fps 定速） | 0.0234 | **0.0156** | **−33%** |
+| WSL2 | `cores`（60 fps 定速） | 0.0387 | **0.0289** | **−25%** |
+| Windows | 吞吐（不定速） | 3.433 M msg/s | 3.530 M msg/s | 噪声内 |
+| WSL2 | 吞吐（不定速） | 3.965 M msg/s | 3.910 M msg/s | 持平 |
+
+定速档省下来的是**空转轮次**：退避阶梯的 yield 段缩短后，池里没有活干的 slot 更早进入
+`sleep_for(1 ms)`，于是每秒的忙等次数下降。不定速档没有空转，因此看不出差别。
+
+波动与复现口径：两个平台各自 5 s × 3 取中位数，同配置重跑落在中位数 ±10% 内；
+基线二进制分别是 Windows 的 `tmp/bench/baseline.exe`（最早）与 `baseline2.exe`（`32871d3` 前），
+WSL 的构建树在 `/tmp/bb`（master）与 `/tmp/bh`（HEAD）。这些构建与脚本不入库，
+换机器复测请按同一张表重新采集，不要把绝对值搬过去。
+
+#### 2.2 注入路径：`Push()` 不再每条消息重建边列表
+
+`Pipeline::Push()` / `TryPush()` 每喂一条消息都会问一次「这个 passive source 有哪几条输出边」。
+原来的 `GetOutputQueues()` 是**按值返回 `std::vector`**，于是外部喂帧的拓扑在调用方线程上
+每条消息多一次堆分配；现在这份列表在装配期（`Dispatcher::AddSubscriber`）就填好，两处调用
+都改成拿 const 引用。
+
+命令：`pipeline_benchmark --topology inject --modules 6 --capacity 64 --cpus 8 --push-mode {block,try}`，
+Windows 11 / i7-14700KF / MSVC Release、WSL2 / g++-11，各自 5 s × 3、两轮交替：
+
+| 平台 | push-mode | 改前 | 改后 | 变化 |
+| --- | --- | --- | --- | --- |
+| Windows | `block` | 2.53–2.64 M msg/s，2.30 µs/msg | **3.37–3.49 M msg/s，1.74 µs/msg** | **+33%**（p50 55 → 17 µs） |
+| Windows | `try` | 2.95–3.02 M，2.02 µs | **3.50–3.61 M，1.65 µs** | **+19%** |
+| WSL2 | `block` | 3.90–4.38 M | 4.24–4.31 M | +3.6%（四轮均值） |
+| WSL2 | `try` | 4.28–4.47 M | 4.25–4.33 M | 噪声内 |
+
+linear / diamond 拓扑不经过 `Push()`，同批复测没有变化（linear 6 3.45 M、linear 3 3.81 M、
+diamond 2 分支 5.56 M）。
+
+#### 2.3 测量陷阱：模块数超过可用核数
+
+`--cpus 8` 在这台机器上是前 8 个逻辑核，也就是 **4 个 P 核**（超线程），所以 8 个模块本身
+已经是 2× 过订阅。再加深，吞吐不是缓慢下降而是塌掉（`--capacity 8`）：
+
+| 拓扑 | `--cpus 8`（4 物理核） | 不绑核（28 逻辑核） |
+| --- | --- | --- |
+| linear 8 模块 | 2.37 M msg/s | 3.25 M |
+| linear 12 模块 | **35.7 k**（5.2 核，p50 4.4 ms） | 3.17 M |
+| linear 16 模块 | **17.1 k**（4.7 核） | 3.09 M |
+
+塌下去的是「每条边都 park→wake 一次」的链路：线程被反调度时，边队列的空转自旋还在烧 CPU，
+每次交接都要等一次调度。把空转预算从 20 µs 压到 2 µs 能把 12 模块从 35.7 k 拉到 65.9 k，
+但同一改动让健康的 linear 6（`--capacity 64`）掉 7%，因此**没有采用**。这个表的作用是口径：
+深度阶梯一旦越过物理核数，读到的不是框架开销。
+
+#### 2.4 边队列槽位 SoA 与 Push 准入原子化（2026-12-18）
+
+两条改动：一条改边队列的内存布局，一条改外部注入的准入路径。基线是 `6d41aea`。
+
+测量口径：**两台机器各 5 轮、基线与改后交替跑**，每轮 `--duration 5 --repeat 3` 取中位，再对 5 轮取均值。
+两台机器只比趋势，不比绝对值。
+
+| 机器 | 系统 / 工具链 | 核 |
+| --- | --- | --- |
+| 台式机 | Windows 11 / MSVC 19.4x Release x64 | i7-14700KF，28 逻辑核，`--cpus 8` |
+| 测试机 `192.168.1.17` | Ubuntu 22.04 / g++ 11.3 Release | 8 核，`--cpus 8` |
+
+**(a) 槽位拆分（payload 环 + 元数据数组）**。原来 `Slot` 是 `storage(56 B) + seq(8) + claim(1)`，
+MSVC 上 72 B、且 `new Slot[]` 只保证 16 B 对齐，所以 `Message` 每次入队/出队都跨两条 cache line。
+现在 payload 单独成环并按 64 B 手工对齐（C++14 没有 aligned new，超额分配后对指针取整），
+`sizeof(T) > 32` 才补齐到 64 B，小载荷保持紧凑；`seq`/`claim` 拆到 16 B 的 `SlotMeta[]`。
+
+| 配置 | 台式机 | 测试机 |
+| --- | --- | --- |
+| linear 6 / cap 8 | **+8.8%**（CPU/msg −8.3%） | **+9.7%**（CPU/msg −9.1%） |
+| linear 6 / cap 64 | **+7.2%**（CPU/msg −6.5%） | +4.1%（CPU/msg −3.9%） |
+| diamond 2 / cap 64 | **+5.9%**（CPU/msg −5.3%） | **+5.7%**（CPU/msg −5.5%） |
+| linear 6 / cap 64 / pool 4 | +3.6% | 未测 |
+
+代价是每槽从 72 B 涨到 80 B（`Message` 档，+11%）；`int` 这类小载荷因为不再和元数据同行，
+反而从 24 B 降到 20 B。
+
+**(b) Push 准入与名字解析**。注入路径每条消息原来要拿两次 `pushMutex`（进出各一次）并做一次
+`actorModuleMap` 字符串查找。现在准入是一个原子字（bit0=关闭，其余位=在飞计数，归零且**已关闸**
+时才通知 Stop），名字解析走 `Start()` 时建好的一条不可变记录（名字比较命中即用，未命中才回落到
+哈希查找并保留原来的三个错误码）。
+
+| 配置 | 台式机 | 测试机 |
+| --- | --- | --- |
+| inject 6 / cap 64 / `block` | **+19.1%**（CPU/msg −15.7%） | **+12.0%**（CPU/msg −10.4%） |
+| inject 6 / cap 64 / `try` | **+18.4%**（CPU/msg −15.4%） | **+14.1%**（CPU/msg −12.0%） |
+
+台式机 5 轮明细（`block`）：改前 3.04–3.45 M（均值 3.25 M），改后 3.77–4.10 M（均值 3.87 M）；
+`try`：改前 3.48–3.69 M（均值 3.56 M），改后 4.16–4.27 M（均值 4.21 M）。
+
+> 口径提醒：这一节早先记录过 +15.9%/+13.0%，那是**只跑 2 轮**的样本，落在噪声里；5 轮交替后
+> 回到 +19%/+18%。同一批还发现过一次「二进制比源码旧」的事故（源码 14:42 改完、exe 还是 06:22 的），
+> 所以现在每次测量前都先确认构建真的重编了。
+
+`IsPassiveSource()` 的判定从「每次 Push 求值」变为「`Start()` 求值一次」，这是本轮唯一的语义
+变化：`Start()` 在全部 `Module::Init()` 之后运行，所以依赖 `Init()` 状态的重写仍然正确，运行期
+再翻转该判定则不再生效。
+
+同批被否掉的（都有实测）：`AddProcessCall()` 批量化（−2.2%，且破坏运行中快照的精确性）、
+去掉拉取后的重复 stop 检查（−1.1%）、128 B payload 步长（−2.5%）、pop 侧预取下一槽（−1.5%）。
+验证：MSVC 与 g++-11 各 278/278，Push/Stop/生命周期/队列四个 suite `--gtest_repeat=20` 共 1460 次
+全绿；ThreadSanitizer 在改动前后各跑一遍，未新增数据竞争。
 
 下面两张表是 1.0.0 收尾时的最小基线，**用旧工具测的、不满足现行规则**（无区间、无覆盖率断言、无裸基线），只作历史对照，不许跨机器或跨 commit 比较。
 

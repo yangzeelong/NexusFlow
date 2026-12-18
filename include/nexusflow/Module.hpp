@@ -193,7 +193,9 @@ private:
     bool m_messageTimingCapturing = false;
     time::TimePoint m_messageTimingStart;
     double m_messageTimingElapsedMs = 0.0;
-    std::map<std::string, double> m_messageTimingInput;
+    /// Per-hop timings read from the input MessageMeta. It points into the input
+    /// message, which outlives this Process() invocation, so no map copy is made.
+    const std::map<std::string, double>* m_messageTimingInput = nullptr;
 
     // Set by the owning pipeline; null for standalone modules.
     std::shared_ptr<PipelineContext> m_context;

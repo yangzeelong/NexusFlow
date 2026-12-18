@@ -14,11 +14,11 @@
 // is one per logical frame; for a fan-in that does not synchronise it is one per
 // branch message. The line says which topology produced it.
 
-#include "BenchmarkTopology.hpp"
-#include "ProcessCpuTime.hpp"
-#include "ProcessMemory.hpp"
-#include "RawPipeline.hpp"
-#include "TscClock.hpp"
+#include "harness/BenchmarkTopology.hpp"
+#include "harness/ProcessCpuTime.hpp"
+#include "harness/ProcessMemory.hpp"
+#include "harness/RawPipeline.hpp"
+#include "harness/TscClock.hpp"
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Module.hpp>
@@ -536,8 +536,12 @@ Stat Summarize(std::vector<double> values) {
 /**
  * @brief Reads the pipeline's counters and checks that nothing went missing.
  *
- * `pushed == popped + discarded + residual` is the identity Stats.hpp promises;
- * the sink-side check ties the sink's own count back to the graph: the sink is
+ * Every message that entered an edge is popped, still queued, or discarded at
+ * Stop. `discardedTotal` also counts pushes a closed queue refused, and those
+ * never entered `pushedTotal`, so the ledger is a two-sided bound rather than an
+ * equality: `popped + residual <= pushed <= popped + residual + discarded`
+ * (see EdgeSnapshot::discardedTotal).
+ * The sink-side check ties the sink's own count back to the graph: the sink is
  * handed one message per logical frame, except on the join path, where it is
  * handed one joined message per branch group.
  */
@@ -580,7 +584,11 @@ Coverage CoverageOf(const nexusflow::PipelineSnapshot& midRun, const nexusflow::
     // a group that drains incomplete costs fewer, so it is checked as a range.
     bool sinkMatches = false;
     if (messagesPerFrame == 1) {
-        sinkMatches = coverage.sinkPopped == delivered;
+        // A message popped right before Stop() may never reach Process(): it is
+        // charged to the sink's droppedTotal (AGENTS.md section 5), so the sink
+        // is allowed to have popped more than it delivered, up to that count.
+        const std::uint64_t extra = coverage.sinkPopped > delivered ? coverage.sinkPopped - delivered : 0;
+        sinkMatches = coverage.sinkPopped >= delivered && extra <= coverage.dropped;
     } else {
         // Join: a frame normally costs `branches` pops, an incomplete group at
         // shutdown costs fewer, and the messages a half-finished group left in
@@ -594,8 +602,10 @@ Coverage CoverageOf(const nexusflow::PipelineSnapshot& midRun, const nexusflow::
     // still counted and reported on the `cov,` line, they just no longer fail the
     // run. Everything else must hold even then.
     const bool nothingLost = dropsAllowed || coverage.midDropped == 0;
-    coverage.ok = nothingLost && coverage.midFailed == 0 && coverage.midJoinExpired == 0 &&
-                  coverage.pushed == coverage.popped + coverage.discarded + coverage.residual && sinkMatches;
+    const std::uint64_t accounted = coverage.popped + coverage.residual;
+    const bool ledgerOk = coverage.pushed >= accounted && coverage.pushed <= accounted + coverage.discarded;
+    coverage.ok = nothingLost && coverage.midFailed == 0 && coverage.midJoinExpired == 0 && ledgerOk &&
+                  sinkMatches;
     return coverage;
 }
 

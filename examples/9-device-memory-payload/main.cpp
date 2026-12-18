@@ -1,5 +1,5 @@
 // A payload that refers to device memory through a shared_ptr. Copying the
-// payload copies the pointer, not the device allocation -- the case ADR-005
+// payload copies the pointer, not the device allocation -- the case ADR 0009
 // calls out: a Message copy must not be read as "the underlying resource was
 // copied". CloneAble<DeviceTensor> performs a real device-side copy when an
 // independent buffer is actually wanted.

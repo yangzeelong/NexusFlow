@@ -61,7 +61,7 @@
 ## 5. 其它
 
 - `GetProcessMemoryInfo` / `PrivateUsage` 与 `WorkingSetSize` 都能取 RSS；
-  基准报的是 working set（`benchmarks/ProcessMemory.hpp`）。
+  基准报的是 working set（`benchmarks/harness/ProcessMemory.hpp`）。
 - 高精度计时：`QueryPerformanceCounter`（QPC），频率与 TSC 不同；
-  周期口径用 `benchmarks/TscClock.hpp` 校准的 TSC。
+  周期口径用 `benchmarks/harness/TscClock.hpp` 校准的 TSC。
 - 线程创建比 Linux 贵（~100 µs 量级），所以“每模块一线程”在小规模下更划算。

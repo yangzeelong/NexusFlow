@@ -11,7 +11,7 @@ Pipeline 生命周期收敛为单一同步、立即停止语义（ADR-006）：�
 Drain、`OnStop` 模块回调与 `PipelineContext` 停止 token，统计快照改用 `code`/`msg` 表达
 本轮执行结果。
 
-Message 不再承担 Copy-on-Write（ADR-005）：复制共享 Payload Holder，可变访问直接写共享
+Message 不再承担 Copy-on-Write（ADR-0009）：复制共享 Payload Holder，可变访问直接写共享
 Payload，独立副本只能通过显式 `Clone()` 取得。
 
 ### Removed
@@ -170,6 +170,26 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - `kDropCurrent` 改为逐边独立发送：满边只拒收该边这一份并记该边 `droppedTotal`，其余边
   正常收到消息；不再「任一满边即整条丢弃」。扇出到 Join 时允许出现不完整输入组，由现有
   Join timeout 清理，不增加 Join 专用例外。
+- （ADR-011）`Module::IsPassiveSource()` 的判定从「每次 `Pipeline::Push()` 求值」改为
+  「`Pipeline::Start()` 求值一次并缓存」。`Start()` 在全部 `Module::Init()` 之后运行，因此
+  依赖 `Init()` 中写入状态的重写仍然正确；运行期再翻转该判定不再生效。若某个模块需要动态
+  切换，必须改为在 `Init()` 之前确定。
+
+### Performance
+
+- （ADR-010）`SpscQueue` 的槽位拆成「payload 环 + `SlotMeta[]`」：payload 按 64 B 手工对齐
+  （C++14 无 aligned new，超额分配后对指针取整），`sizeof(T) > 32` 才补齐到 64 B，小载荷
+  保持紧凑步长。此前 `Slot` 为 72 B 且只保证 16 B 对齐，`Message` 每次入队/出队跨两条
+  cache line。实测（两台机器各 5 轮交替）：linear 6 / cap 8 +8.8% / +9.7%，linear 6 /
+  cap 64 +7.2% / +4.1%，diamond 2 / cap 64 +5.9% / +5.7%。代价：`Message` 档每槽
+  72 → 80 B。
+- （ADR-011）`Pipeline::Push()` 的准入从「两次 `pushMutex` 进出」改为单个原子字（bit0=关闭，
+  其余位=在飞计数，仅在关闸且归零时通知 `Stop()`），名字解析改为 `Start()` 建好的不可变
+  记录（命中只需一次 acquire load + 一次字符串比较）。实测：inject / `block` +19.1% /
+  +12.0%，inject / `try` +18.4% / +14.1%（台式机 / 测试机）。
+- `Dispatcher::GetOutputQueues()` 改为返回 const 引用，边列表在装配期填好；此前
+  `Pipeline::Push()` 每条消息重建一次 `std::vector`。实测 inject / `block` +33%、
+  inject / `try` +19%。
 
 ### Fixed
 

@@ -1,8 +1,8 @@
 # NexusFlow 运行期指标速查（telemetry.md）
 
 本文件与实现同源，随代码一起入库（见 [`../README.md`](../README.md)），
-所以可以随便改。它记录的是**现在已经落地的代码**，不是设计草案；设计讨论见
-[`telemetry-design.md`](telemetry-design.md)。
+所以可以随便改。它记录的是**现在已经落地的代码**；命名与并发规则的权威表述在
+[`../../AGENTS.md` §5](../../AGENTS.md)，设计取舍见 [`../adr/`](../adr/README.md)。
 
 ---
 
@@ -34,8 +34,8 @@
 
 1. **累计量必须带后缀**，其余一律不加（不发明 `*Current`、`*Peak`、
    `highWaterMark`）。
-2. **快照与聚合结构分名**：运行期快照用 `*Snapshot`（如 `CounterSnapshot`），
-   队列计数用 `QueueCounters`，采样聚合用 `Summary`。对外指标入口统一为
+2. **快照与聚合结构分名**：运行期快照用 `*Snapshot`（`EdgeSnapshot` / `ModuleSnapshot` /
+   `PipelineSnapshot`），队列计数用 `QueueStats`，采样聚合用 `Summary`。对外指标入口统一为
    `nexusflow::Metrics` 类（`include/nexusflow/Metrics.hpp`）；不要再新增
    别的 `Metrics*Collector`/`Profiler` 包装层。
 3. **模块自报指标名必须带模块名前缀**（`"detect.frames"`），context 是整条流水线
@@ -45,8 +45,7 @@
 
 ## 2. 快照（`include/nexusflow/Stats.hpp`）
 
-取法：`Pipeline::GetSnapshot()`（旧名 `GetMetrics()` 仍可用，但已
-`[[deprecated]]`）。它是**纯值**，每秒拿一次不心疼。
+取法：`Pipeline::GetSnapshot()`。它是**纯值**，每秒拿一次不心疼。
 
 ```cpp
 nexusflow::PipelineSnapshot snap = pipeline->GetSnapshot();
@@ -84,13 +83,16 @@ pipeline->ResetMetrics();   // 只清 maxSize，*Total 不回退
 
 ```text
 source.processTotal >= source 成功产出的条数 + source.droppedTotal   // 空转也计一次调用
-edge.pushedTotal == edge.poppedTotal + edge.size
+edge.poppedTotal + edge.size <= edge.pushedTotal
+edge.pushedTotal <= edge.poppedTotal + edge.size + edge.discardedTotal
 edge.poppedTotal >= sink.processTotal
 ```
 
 第一条是**不等式而不是等式**：Source 每次调用最多产出一条消息，但没有产出时也照样算一次
-`Process` 调用，所以调用数只会大于等于产出数。第三条同理，这是故意的：消费者先把消息
-`poppedTotal` 取走（先 +1），再进入 `Process` 记账，`Stop()` 不打断已经进入的调用，所以一次
+`Process` 调用，所以调用数只会大于等于产出数。边的账本是**双边不等式**：`discardedTotal`
+里还包含"队列已关闭、推送被拒"的条数，那些从未进过 `pushedTotal`，所以 `pushed` 只能被
+`popped + size + discarded` 上界，不能写成一个等式（契约见 `EdgeSnapshot::discardedTotal`）。
+第三条同理，这是故意的：消费者先把消息 `poppedTotal` 取走（先 +1），再进入 `Process` 记账，`Stop()` 不打断已经进入的调用，所以一次
 运行**允许**在「已取走但还没记账」这个缝隙里结束。等式形式
 （`sink.processTotal + sink.droppedTotal == edge.poppedTotal`）只在消费者真的空闲、且把
 Stop 前已取走的消息计入 `droppedTotal` 时才成立，测试里会偶发失败。
@@ -216,24 +218,19 @@ std::vector<double> recent = metrics.GetSamples("detect.frames");
 
 ---
 
-## 5. 并发模型（为什么热路径上 `++` 不加锁）
+## 5. 并发模型
 
-| 计数器 | 写者 | 读者 |
-| --- | --- | --- |
-| `ModuleRuntime::m_processedCount` / `m_droppedCount` / `m_fusionExpiredCount` / `m_failedCount` | 该模块的 loop 线程 | `ModuleRuntime::*Count()` → `GetSnapshot()` |
-| `Dispatcher::m_droppedCount` | 该模块的 worker 线程（`Broadcast`/`SendTo` 都在这里跑） | `Dispatcher::DroppedCount()` |
-| `SpscQueue` 的 `pushed`/`popped` | 生产者的 `m_tail`、消费者的 `m_head` | `GetStats()` |
-| `SpscQueue::m_highWaterMark` | 生产者 | `GetStats()` |
+计数器的类型、内存序与发布/观察规则以 [`../../AGENTS.md` §5](../../AGENTS.md) 为准，
+本节只留速查：模块计数在 `ModuleCounters`（`std::atomic<std::uint64_t>`，写端
+relaxed `fetch_add`，读端先 `ObserveCounters()` 再 relaxed `load`）；边的
+`pushedTotal` / `poppedTotal` / `maxSize` 由 `SpscQueue` 内的原子持有；`Dispatcher`
+的丢帧计数按边各持一个原子。
 
-- 只有一个写者 ⇒ 普通 `uint64_t` + `++`。实测（`build/t_counter_bench.exe`，
-  200,000,000 次）：`atomic fetch_add(relaxed)` 3.34–3.38 ns/次，普通 `++`（带
-  volatile 观察点）0.18–0.33 ns/次 —— 差一个数量级。注意 `/O2` 会把"没人读的普通
-  计数循环"整个删掉（`atomic_signal_fence` 拦不住，必须写进 `volatile` 变量），
-  所以裸基准只有在有观察点时才可信。
-- 写者每个循环迭代结束 `PublishCounters()`（release fence）发布一次；读者先
-  `ObserveCounters()`（acquire fence）再读普通变量。
-- `ModuleRuntime::RecordDropped()` 这类"对外可写"的入口会被第二个线程调用时，
-  自动切到 `m_writerMutex` + 原子加的慢路径：写者数量是**检测**出来的，不是约定。
+- 写者每个循环迭代结束调一次 `PublishCounters()`（release fence）；读者先
+  `ObserveCounters()`（acquire fence）再读。两对 fence 之间没有原子握手，可见性由
+  每个计数器自身的 relaxed 原子保证，fence 只影响重排。
+- `RecordDropped()` 这类"对外可写"的入口第一次被第二个线程调用时，用一次 CAS 把
+  `m_counterWriters` 由 1 翻到 0：写者数量是**检测**出来的，不是约定。
 - 读到的组合可能从未同时成立（见 §2），所以顺序固定为模块 → 边。
 
 ---
@@ -282,6 +279,6 @@ Start-Process .\build\tests\Release\nexusflow_tests.exe -PassThru -WindowStyle H
 - 动了计数器/快照：必须跑 `PipelineMetricsTest.*`（里面有跨层对账的
   `EdgeCountersReconcileWithBothEnds`）与 `PipelineContextTest.*`。
 - 动了热路径（`ModuleRuntime.cpp` 的迭代体、`SpscQueue`、`Dispatcher`）：再跑
-  `build\perf-probe\build\Release\pipeline_benchmark.exe --benchmark_min_time=3s`
-  对比吞吐/延迟（当前基线 ~1.837–1.859M msg/s、9.18–9.94 µs）。
+  `pipeline_benchmark --benchmark_min_time=3s` 对比吞吐/延迟。前后数字必须同机、同
+  commit、同参数，不要引用别的机器上的绝对值。
 - 改了源码里被变异测试改过的文件，先删对应的 `.obj` 再编译，否则 exe 里还是旧的断言。

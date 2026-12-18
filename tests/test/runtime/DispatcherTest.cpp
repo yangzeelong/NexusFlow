@@ -1,8 +1,8 @@
 #include <nexusflow/Message.hpp>
 #include <nexusflow/common/ViewPtr.hpp>
 
-#include "../../src/base/Define.hpp"
-#include "../../src/dispatcher/Dispatcher.hpp"
+#include "base/Define.hpp"
+#include "dispatcher/Dispatcher.hpp"
 
 #include <gtest/gtest.h>
 

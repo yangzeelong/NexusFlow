@@ -9,5 +9,3 @@ if(WITH_BENCHMARK)
     include("cmake/3rdparty/gbenchmark.cmake")
     include("cmake/3rdparty/bb-core.cmake")
 endif()
-
-include("cmake/Summary.cmake")

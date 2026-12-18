@@ -2,7 +2,7 @@
 // sleep are injected so the schedule can be advanced deterministically instead
 // of depending on real time.
 
-#include "../../benchmarks/comparison/PacingCore.hpp"
+#include "PacingCore.hpp"
 
 #include <gtest/gtest.h>
 
