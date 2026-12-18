@@ -1,9 +1,16 @@
 ## 性能评测 (Performance Benchmark)
 
-CPU 横评的正式结果（测试机配置、编译选项、用例细节、各仓库 commit）：
-[中文](PERFORMANCE.zh-CN.md) / [English](PERFORMANCE.md)；
-完整叙述与成本归因见 [`COMPARISON.md`](COMPARISON.md)，C1–C8 用例定义与逐条命令见
-[`comparison/CASES.md`](comparison/CASES.md)。
+### 文档导航（各司其职）
+
+| 文档 | 职责 |
+| --- | --- |
+| [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) / [`PERFORMANCE.md`](PERFORMANCE.md) | **v2.0.0 当前基准报告**（中英文结构 1:1 对齐，记录 Windows + WSL2 跨框架横评与自身参数扫描） |
+| [`README.md`](README.md)（本文） | 基准目录结构、CLI 参数、CSV/stat/cov 输出协议与测量规则（唯一事实源） |
+| [`COMPARISON.md`](COMPARISON.md) | 跨框架成本归因技术附录（英文） |
+| [`comparison/CASES.md`](comparison/CASES.md) | 跨框架 C1–C8 用例定义、构建脚本与逐条复现命令 |
+| [`gpu/README.md`](gpu/README.md) | GPU 基准计划 |
+| [`archive/README.md`](archive/README.md) | v1.x 与 2.0 预览期（2026-11 ～ 12）历史实验与 A/B 归因存档 |
+| [`../docs/platform/timer-differences.md`](../docs/platform/timer-differences.md) | Windows/Linux 定时器粒度差异与线程池停泊分析（原 `TIMERS.md` 已并入） |
 
 ### 目录内容
 
@@ -66,9 +73,9 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 `--topology inject` 把线性链的 source 换成 passive source（`IsPassiveSource()`），主线程用 `Pipeline::Push`（`--push-mode block`）或 `TryPush`（`--push-mode try`）从外部喂帧——就是解码器/网络收包的形状。`attempts` 是送入尝试次数，`refused` 是 `TryPush` 遇到边队列满的次数；Stop 前 harness 会校验 pushed/popped 与 sink 计数（见 `cov,` 行）。inject 必须配 `--baseline framework`。
 
-`--pool-size N` 走 v1.1 的线程池模型（`PipelineContext::WithThreadPoolSize`）：非融合模块固定绑定到 N 个共享线程，融合模块仍独占线程。池模式用精确配额背压（`OutputRoom()`），不丢帧，`cov` 应为 `ok`；代价是浅队列深链上吞吐下降，实测见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §14。
+`--pool-size N` 走线程池模型（`PipelineContext::WithThreadPoolSize`）：非融合模块固定绑定到 N 个共享线程，融合模块仍独占线程。池模式用精确配额背压（`OutputRoom()`），不丢帧，`cov` 应为 `ok`；代价是浅队列深链上吞吐下降，实测见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) §3.8（历史实验见 [`archive/2026-11-12-pre-2.0.zh-CN.md`](archive/2026-11-12-pre-2.0.zh-CN.md)）。
 
-`--queue-full block|drop|drop-oldest` 选择输出队列满时的行为：`block`（默认）阻塞等待，慢下游给上游施加背压；`drop` 丢掉这条消息并计数（`QueueFullPolicy::kDropCurrent`），只在允许丢帧的流水线上有意义。丢弃发生在模块的发送路径（`Dispatcher::Broadcast`），不是队列内部：队列里的旧消息一条都不会被赶走，**被拒收的是正要入队的新消息**。`kDropCurrent` **逐边独立拒收**：满的那条边只拒收自己这一份并计入该边 `EdgeSnapshot::droppedTotal`，其余边照常收到消息；扇出到 Join 时允许出现不完整输入组，由现有 Join timeout 清理。实测见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §15：它买到的是活性，不是吞吐。
+`--queue-full block|drop|drop-oldest` 选择输出队列满时的行为：`block`（默认）阻塞等待，慢下游给上游施加背压；`drop` 丢掉这条消息并计数（`QueueFullPolicy::kDropCurrent`），只在允许丢帧的流水线上有意义。丢弃发生在模块的发送路径（`Dispatcher::Broadcast`），不是队列内部：队列里的旧消息一条都不会被赶走，**被拒收的是正要入队的新消息**。`kDropCurrent` **逐边独立拒收**：满的那条边只拒收自己这一份并计入该边 `EdgeSnapshot::droppedTotal`，其余边照常收到消息；扇出到 Join 时允许出现不完整输入组，由现有 Join timeout 清理。实测见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) §3.7（历史实验见 [`archive/2026-11-12-pre-2.0.zh-CN.md`](archive/2026-11-12-pre-2.0.zh-CN.md)）：它买到的是活性，不是吞吐。
 
 `drop-oldest`（`QueueFullPolicy::kDropOldest`）同样不阻塞，但保最新帧：边队列满时**驱逐队首**（最旧、消费端还没取走的那条），新消息立刻占据它的位置。被驱逐的消息计入该边的 `EdgeSnapshot::droppedTotal`（不是模块的 `droppedTotal`，也不是 `discardedTotal`），总账是双边不等式 `popped + size <= pushed <= popped + size + dropped + discarded`。语义上它是"实时处理"：消费者再慢，拿到的也是最新的那一帧，而不是越拖越旧的一摞积压。仅当边有界（`capacity > 0`）时才有意义；无界边永不触发。
 
