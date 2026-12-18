@@ -298,6 +298,10 @@ ErrorCode Pipeline::DeInit() {
     // All Module DeInit calls completed; release the runtime resources created
     // during build initialization and clear per-initialization state.
     m_pImpl->threadPool.reset();
+    // Drop the Push name cache before the actors it points at: an entry holds a
+    // shared_ptr, so leaving it behind would keep the runtimes alive past DeInit.
+    m_pImpl->injectTargetCache.store(nullptr, std::memory_order_release);
+    m_pImpl->injectTargets.clear();
     m_pImpl->queues.clear();
     m_pImpl->queueNames.clear();
     m_pImpl->actorModuleMap.clear();
@@ -462,6 +466,12 @@ ErrorCode Pipeline::Start() {
         m_pImpl->threadPool->Start();
     }
     m_pImpl->running.store(true, std::memory_order_release);
+    // Freeze the Push name cache here, not at build initialization: a module may
+    // answer IsPassiveSource() from state its own Init() writes, and every
+    // Module::Init() has run by this point. The gate is still closed, so no Push
+    // can be in flight while the records are rebuilt, and a Stop() -> Start()
+    // restart rebuilds them instead of reusing the previous run's entries.
+    m_pImpl->BuildInjectTargets();
     m_pImpl->EnablePush();
     LOG_DEBUG("Pipeline started successfully.");
     return ErrorCode::SUCCESS;

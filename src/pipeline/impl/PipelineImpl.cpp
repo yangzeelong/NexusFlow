@@ -215,40 +215,97 @@ void Pipeline::Impl::BuildTopologicalOrder() {
     }
 }
 
-PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Message& msg, bool blocking) {
-    // Gate registration: check that the entry is open and register this call in
-    // the SAME critical section, so Stop() cannot close the entry between them.
-    {
-        std::lock_guard<std::mutex> lock(pushMutex);
-        if (!acceptingPushes) {
-            return running.load(std::memory_order_acquire) ? PushResult::kClosed : PushResult::kNotRunning;
-        }
-        ++pushesInProgress;
-    }
-    // Every exit/exception path below leaves the gate and wakes a Stop waiter;
-    // the possibly-blocking send runs OUTSIDE pushMutex so a full edge never
-    // holds the gate against Stop().
-    struct PushGuard {
-        Pipeline::Impl* self;
-        ~PushGuard() {
-            std::lock_guard<std::mutex> lock(self->pushMutex);
-            --self->pushesInProgress;
-            if (self->pushesInProgress == 0) {
-                self->pushCv.notify_all();
-            }
-        }
-    } guard{this};
-
+PushResult Pipeline::Impl::ResolveInjectTarget(const std::string& sourceName, ActorNode*& actor) {
+    // Same three checks, in the same order, as the pre-cache implementation, so
+    // the error code a caller sees is unchanged. This path also skips the
+    // shared_ptr copy the old code made: the map entry is used by reference.
     const auto actorIt = actorModuleMap.find(sourceName);
     if (actorIt == actorModuleMap.end() || !actorIt->second) {
         return PushResult::kUnknownModule;
     }
-    auto& actor = actorIt->second;
-    if (!actor->IsSource()) {
+    const std::shared_ptr<ActorNode>& resolved = actorIt->second;
+    if (!resolved->IsSource()) {
         return PushResult::kNotSource;
     }
-    if (!actor->GetModule() || !actor->GetModule()->IsPassiveSource()) {
+    if (!resolved->GetModule() || !resolved->GetModule()->IsPassiveSource()) {
         return PushResult::kNotPassiveSource;
+    }
+    actor = resolved.get();
+    // Only a target that passed every check is worth publishing. A pass without a
+    // record means the source joined the map after Start() froze the cache; the
+    // call still works, it just does not get cached.
+    for (const auto& candidate : injectTargets) {
+        if (candidate && candidate->name == sourceName) {
+            injectTargetCache.store(candidate.get(), std::memory_order_release);
+            break;
+        }
+    }
+    return PushResult::kOk;
+}
+
+void Pipeline::Impl::BuildInjectTargets() {
+    // Unpublish before touching the records, so a (lifecycle-violating) concurrent
+    // Push neither reads a half-filled vector nor a record that is about to go.
+    injectTargetCache.store(nullptr, std::memory_order_release);
+    injectTargets.clear();
+    for (const auto& entry : actorModuleMap) {
+        const std::shared_ptr<ActorNode>& actor = entry.second;
+        if (!actor || !actor->IsSource()) {
+            continue;
+        }
+        // The passive-source decision is frozen here, and Start() only gets to
+        // call this after every Module::Init() has run: a module is free to base
+        // IsPassiveSource() on a member its Init() writes, so freezing it any
+        // earlier (build time) could cache a value the run never uses, and a
+        // cached hit would then skip the per-message re-check. Everything else
+        // about the validation still happens on the slow path; this cache only
+        // skips the map lookup, not a check.
+        if (!actor->GetModule() || !actor->GetModule()->IsPassiveSource()) {
+            continue;
+        }
+        injectTargets.push_back(std::make_unique<InjectTarget>(entry.first, actor));
+    }
+}
+
+PushResult Pipeline::Impl::PushToSource(const std::string& sourceName, const Message& msg, bool blocking) {
+    // Gate entry: ONE RMW both registers this call and reports whether the entry
+    // is open, so Stop() can no longer close the entry between the check and the
+    // registration. The bit layout lives in PipelineImpl.hpp next to pushGate.
+    // acq_rel: the acquire half keeps the edge writes below ordered after whatever
+    // the closing side published; the release half is what Stop()'s acquire load
+    // in WaitForPushes() synchronises with (via the release sequence of this word).
+    const std::size_t entered =
+        pushGate.fetch_add(static_cast<std::size_t>(kPushStep), std::memory_order_acq_rel);
+    if ((entered & static_cast<std::size_t>(kPushClosedBit)) != 0) {
+        // Closed. Undo the registration through the same helper the normal exit
+        // uses: this is a decrement of the in-flight count like any other, and
+        // skipping the wake-up here is exactly the lost-wakeup race documented on
+        // ReleasePushSlot(). A store instead of that helper's fetch_sub would be
+        // wrong too, since it could erase a concurrent leaver's decrement.
+        ReleasePushSlot();
+        return running.load(std::memory_order_acquire) ? PushResult::kClosed : PushResult::kNotRunning;
+    }
+    // Every exit/exception path below leaves the gate and wakes a Stop waiter; the
+    // possibly-blocking send runs OUTSIDE pushMutex so a full edge never holds the
+    // gate against Stop().
+    struct PushGuard {
+        Pipeline::Impl* self;
+        ~PushGuard() { self->ReleasePushSlot(); }
+    } guard{this};
+
+    // Name resolution: the single-entry cache turns the per-message map lookup
+    // plus shared_ptr refcount bump into one pointer load and one string compare.
+    // A miss runs the full validation; it never accepts anything the slow path
+    // would reject.
+    const InjectTarget* target = injectTargetCache.load(std::memory_order_acquire);
+    ActorNode* actor = nullptr;
+    if (target && target->name == sourceName) {
+        actor = target->actor.get();
+    } else {
+        const PushResult resolved = ResolveInjectTarget(sourceName, actor);
+        if (resolved != PushResult::kOk) {
+            return resolved;
+        }
     }
 
     // Same edges Module::Broadcast() writes from inside Process(): the caller is
