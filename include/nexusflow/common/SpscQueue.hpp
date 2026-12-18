@@ -10,9 +10,11 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -143,6 +145,16 @@ public:
         // here so no hot path has to check for a null array.
         const std::size_t payloadAlignment = PayloadAlignment();
         m_payloadStride                    = RoundUp(sizeof(T), payloadAlignment);
+        // Reject a block size that would wrap size_t before allocating it: the
+        // stride times the slot count overflows for a 32-bit build with a
+        // 64-byte stride once capacity (an int) passes 2^26, and then the block
+        // is too small while ElementAt() still walks full strides -- a heap
+        // overrun rather than a failed allocation. Checked as a division so the
+        // comparison itself cannot overflow; both operands are non-zero.
+        const std::size_t maxSize = (std::numeric_limits<std::size_t>::max)();
+        if (m_slotCount > (maxSize - (payloadAlignment - 1)) / m_payloadStride) {
+            throw std::length_error("SpscQueue: payload block size overflows size_t");
+        }
         m_payloadBlock.reset(new char[m_slotCount * m_payloadStride + payloadAlignment - 1]);
         m_payloadBase = AlignUp(m_payloadBlock.get(), payloadAlignment);
         m_meta.reset(new SlotMeta[m_slotCount]);
