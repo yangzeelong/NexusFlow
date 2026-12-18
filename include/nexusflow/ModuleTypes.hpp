@@ -22,6 +22,19 @@ enum class DropReason {
     kEvicted        ///< The edge evicted the oldest message under kDropOldest.
 };
 
+/// Outcome of Module::SendTo().
+///
+/// Split out of a plain bool because a misspelt output name (a programmer error
+/// worth failing loudly) and a queue that is shutting down (a normal stop) used
+/// to collapse into the same `false`. Named after PushResult, which separates
+/// the same two situations.
+enum class SendResult {
+    kOk = 0,         ///< Handed to the named output port, or staged for the current invocation.
+    kUnknownPort,    ///< The module has no output port with that name.
+    kQueueFull,      ///< The port exists but a dropping policy refused the message.
+    kClosed,         ///< The port exists but its queue is shut down (the pipeline is stopping).
+};
+
 /// One drop notification, passed to Module::OnDropped().
 struct DropInfo {
     /// Module that tried to hand the message on.

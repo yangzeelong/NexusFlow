@@ -15,7 +15,7 @@ using namespace nexusflow;
 TEST(DispatcherTest, SendToReportsUnknownOutput) {
     dispatcher::Dispatcher dispatcher;
 
-    EXPECT_FALSE(dispatcher.SendTo("missing", MakeMessage(1)));
+    EXPECT_EQ(dispatcher.SendTo("missing", MakeMessage(1)), SendResult::kUnknownPort);
 }
 
 TEST(DispatcherTest, BroadcastWithNoSubscribersIsANoOp) {
@@ -38,7 +38,7 @@ TEST(DispatcherTest, SendToReportsDeliveredMessage) {
     MessageQueue queue;
     dispatcher.AddSubscriber("out", ViewPtr<MessageQueue>{&queue});
 
-    EXPECT_TRUE(dispatcher.SendTo("out", MakeMessage(7)));
+    EXPECT_EQ(dispatcher.SendTo("out", MakeMessage(7)), SendResult::kOk);
     EXPECT_FALSE(queue.isEmpty());
     EXPECT_EQ(queue.getSize(), static_cast<std::size_t>(1));
 }
@@ -50,7 +50,7 @@ TEST(DispatcherTest, SendToReportsShutDownQueue) {
     dispatcher.AddSubscriber("out", ViewPtr<MessageQueue>{&queue});
     queue.shutdown();
 
-    EXPECT_FALSE(dispatcher.SendTo("out", MakeMessage(7)));
+    EXPECT_EQ(dispatcher.SendTo("out", MakeMessage(7)), SendResult::kClosed);
 }
 
 TEST(DispatcherTest, BroadcastCopiesToEverySubscriber) {
@@ -137,15 +137,36 @@ TEST(DispatcherTest, SendToKeepsQueueFullReasonWhileShuttingDown) {
     MessageQueue queue(1);
     dispatcher.AddSubscriber("out", ViewPtr<MessageQueue>{&queue});
     dispatcher.SetQueueFullPolicy(QueueFullPolicy::kDropCurrent);
-    std::atomic<bool> shuttingDown{true};
-    dispatcher.SetShuttingDown(&shuttingDown);
     ASSERT_TRUE(queue.push(MakeMessage(1)));
 
-    EXPECT_FALSE(dispatcher.SendTo("out", MakeMessage(2)));
+    EXPECT_EQ(dispatcher.SendTo("out", MakeMessage(2)), SendResult::kQueueFull);
     dispatcher::Dispatcher::DropEvent event;
     ASSERT_TRUE(dispatcher.TakeDropEvent(event));
     EXPECT_EQ(event.reason, DropReason::kQueueFull);
     std::unordered_map<const MessageQueue*, std::uint64_t> drops;
     dispatcher.CollectEdgeDropCounts(drops);
     EXPECT_EQ(drops[&queue], static_cast<std::uint64_t>(1));
+}
+
+TEST(DispatcherTest, SendToReportsClosedWhenFullQueueIsShutDown) {
+    // Once Stop() shuts down a full queue (which keeps its backlog until
+    // clear()), kDropCurrent must classify the refusal as kClosed /
+    // closedPushRejectedTotal (discardedTotal), never as kQueueFull /
+    // droppedTotal.
+    dispatcher::Dispatcher dispatcher;
+
+    MessageQueue queue(1);
+    dispatcher.AddSubscriber("out", ViewPtr<MessageQueue>{&queue});
+    dispatcher.SetQueueFullPolicy(QueueFullPolicy::kDropCurrent);
+    ASSERT_TRUE(queue.push(MakeMessage(1)));
+    queue.shutdown();
+
+    EXPECT_EQ(dispatcher.SendTo("out", MakeMessage(2)), SendResult::kClosed);
+    dispatcher::Dispatcher::DropEvent event;
+    ASSERT_TRUE(dispatcher.TakeDropEvent(event));
+    EXPECT_EQ(event.reason, DropReason::kQueueClosed);
+    std::unordered_map<const MessageQueue*, std::uint64_t> drops;
+    dispatcher.CollectEdgeDropCounts(drops);
+    EXPECT_EQ(drops[&queue], static_cast<std::uint64_t>(0));
+    EXPECT_EQ(queue.GetStats().closedPushRejectedTotal, static_cast<std::uint64_t>(1));
 }

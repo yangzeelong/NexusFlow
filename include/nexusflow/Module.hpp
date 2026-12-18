@@ -67,6 +67,11 @@ public:
      * A module that owns its own wait (a decoder blocking on the next frame)
      * is *not* passive: it produces from its own Process(), and should call
      * ReportBlockedWaitEnded() instead.
+     *
+     * The framework evaluates this once per Pipeline::Start(), after every
+     * Module::Init() has run, and caches the answer. Flipping the return value
+     * while the pipeline runs has no effect; a module that needs to switch
+     * dynamically must decide before Init().
      */
     virtual bool IsPassiveSource() const { return false; }
 
@@ -114,10 +119,13 @@ protected:
 
     /**
      * @brief Sends a message to a specific downstream output.
-     * @return true when the message was handed to the output port (or staged);
-     * false when the port is unknown or its queue is shut down.
+     * @return kOk when the message was handed to the named output port (or
+     * staged); kUnknownPort when this module has no output with that name -- a
+     * typo in the topology, worth failing loudly; kQueueFull when the port
+     * exists but a dropping policy refused the message; kClosed when the port
+     * exists but its queue is shut down, which is what a stop looks like.
      */
-    bool SendTo(const std::string& outputName, const Message& msg);
+    SendResult SendTo(const std::string& outputName, const Message& msg);
 
     // --- Lifecycle hooks -----------------------------------------------------
 
