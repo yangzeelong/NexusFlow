@@ -91,8 +91,10 @@ public:
      * @param outCode Optional: left untouched on success, receives the reason on
      * failure. The builder's own refusals (consumed builder, non-positive
      * capacity, no modules, a module with no edge, a connection naming an
-     * unknown module, a cycle) report FAILURE; a failing Pipeline::Init() on the
-     * assembled graph reports the code Init() returned.
+     * unknown module, a cycle) report FAILURE; a failing build-time graph
+     * initialization (InitWithGraph()) reports the code that step returned.
+     * Note that callers still invoke Pipeline::Init() on the returned pipeline
+     * before Start().
      * @return A unique_ptr to the constructed Pipeline, or nullptr on failure.
      */
     std::unique_ptr<Pipeline> Build(int edgeQueueCapacity, ErrorCode* outCode = nullptr);

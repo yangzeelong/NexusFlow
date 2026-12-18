@@ -317,6 +317,23 @@ TEST(PipelineErrorTest, FactoriesReportFailureCodesAndLeaveOutCodeUntouchedOnSuc
     EXPECT_EQ(Pipeline::CreateFromYaml(configureRejectYaml.Path(), &code), nullptr);
     EXPECT_EQ(code, ErrorCode::UNINITIALIZED_ERROR)
         << "CreateFromYaml() must propagate the failing module's Configure() ErrorCode";
+
+    TempYamlFile validYaml(
+        "graph:\n"
+        "  name: ValidYamlOutCode\n"
+        "  messageQueueCapacity: 4\n"
+        "  modules:\n"
+        "    - name: a\n"
+        "      class: RejectingConfigModuleForOutCodeTest\n"
+        "    - name: b\n"
+        "      class: RejectingConfigModuleForOutCodeTest\n"
+        "  connections:\n"
+        "    - from: a\n"
+        "      to: b\n");
+    sentinel = ErrorCode::FAILED_TO_OPEN_FILE;
+    auto okYaml = Pipeline::CreateFromYaml(validYaml.Path(), &sentinel);
+    ASSERT_NE(okYaml, nullptr);
+    EXPECT_EQ(sentinel, ErrorCode::FAILED_TO_OPEN_FILE) << "successful CreateFromYaml() must leave *outCode untouched";
 }
 
 } // namespace

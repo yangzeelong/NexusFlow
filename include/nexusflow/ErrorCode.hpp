@@ -17,6 +17,9 @@ enum class ErrorCode {
     /// this never means "this pipeline was already started" -- it means the
     /// previous run is still alive, and Stop() has not completed.
     FAILED_PREVIOUS_RUN_ACTIVE = 2,
+    /// Reserved legacy code kept for stable numeric values and ToString().
+    /// Pipeline::Stop() is now an idempotent no-op returning SUCCESS when
+    /// already stopped, so no framework call currently returns this code.
     FAILED_ALREADY_STOP = 3,
     FAILED_TO_START_WORKER = 4,
     FAILED_TO_STOP_WORKER = 5,

@@ -298,4 +298,14 @@ TEST(MetricsTest, WindowStopsGrowingAtItsCapacity) {
     ASSERT_TRUE(narrow.GetSummary("test.percentile.narrow", narrowStats));
     EXPECT_EQ(narrowStats.itemsTotal, 10U);
     EXPECT_EQ(narrowStats.windowSamples, 4U);
+
+    // Zero capacity clamps to 1 so the window remains non-empty and never divides by zero.
+    Metrics zeroCap(0);
+    zeroCap.AddSample("test.percentile.zero", 5.0);
+    zeroCap.AddSample("test.percentile.zero", 9.0);
+    Summary zeroStats;
+    ASSERT_TRUE(zeroCap.GetSummary("test.percentile.zero", zeroStats));
+    EXPECT_EQ(zeroStats.itemsTotal, 2U);
+    EXPECT_EQ(zeroStats.windowSamples, 1U);
+    EXPECT_DOUBLE_EQ(zeroStats.p99, 9.0);
 }

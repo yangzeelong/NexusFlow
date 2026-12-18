@@ -32,6 +32,9 @@ std::shared_ptr<ActorNode> Pipeline::Impl::GetOrCreateActorNode(const std::share
     if (auto* nodeIns = dynamic_cast<NodeWithModulePtr*>(node.get())) {
         module = nodeIns->modulePtr;
         config = nodeIns->config;
+        if (!module && outCode != nullptr) {
+            *outCode = ErrorCode::FAILURE;
+        }
     } else if (auto* nodIns = dynamic_cast<NodeWithModuleClassName*>(node.get())) {
         auto& moduleFactory = ModuleFactory::GetInstance();
         module = moduleFactory.CreateModule(nodIns->moduleClassName, nodIns->name, nodIns->config, outCode);
