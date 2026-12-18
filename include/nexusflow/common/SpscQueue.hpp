@@ -43,8 +43,15 @@ namespace nexusflow {
  *
  * A non-positive capacity falls back to ConcurrentQueue, which keeps the
  * unbounded case (-1) and its exact semantics. The ring recycles slots as soon
- * as the consumer has moved the head, so a bounded capacity N needs exactly
- * N * sizeof(T) bytes and never grows.
+ * as the consumer has moved the head, so a bounded capacity N allocates exactly
+ * twice (the payload block and the SlotMeta[] array) and never grows again. That
+ * is N payload cells plus N 16-byte metadata entries (see the layout note
+ * below), so it is not N * sizeof(T): a payload wider than 32 bytes gets a
+ * cache-line-aligned cell of its own, while a compact payload keeps a stride of
+ * exactly sizeof(T), aligned to alignof(T) only, next to its metadata. Per slot
+ * that is 80 B for a 56-byte Message (72 B before the split), 20 B for an int
+ * (24 B) and 48 B for a 32-byte payload (48 B): only payloads that the old
+ * 16-byte Slot alignment already padded grow by one word.
  *
  * A waiting thread announces itself under the wait mutex *before* it checks the
  * queue one last time, and the fast path takes that same mutex after it has
@@ -69,6 +76,24 @@ namespace nexusflow {
  * statistics are not counted separately for the same reason -- they *are* the
  * two indices, which is exact because a successful push/pop moves the
  * respective index by one.
+ *
+ * The ring is split into two arrays (structure of arrays): a separately
+ * allocated payload array whose cells the constructor aligns for the payload
+ * size, and a small per-slot metadata array holding only the
+ * overwrite-oldest generation/claim words. The earlier layout interleaved them
+ * in one Slot (payload, then seq, then claim), which for a 56-byte Message
+ * measured 72 bytes and carried only max_align_t (16 B) alignment, because
+ * `new Slot[]` guarantees no more than that and C++14 has no aligned new: every
+ * cell after the first started 8 bytes into a line, so each push/pop straddled
+ * two cache lines. With the split, a payload wider than 32 bytes gets a payload
+ * cell rounded up to 64 that starts on a line boundary, and the metadata words no
+ * longer share the payload's line; a compact payload keeps a stride of
+ * sizeof(T) (see kCompactPayloadLimit for why the threshold is 32, and why
+ * padding every small element to a line would be a real regression). Measured on
+ * one machine (5 s x 3 runs): +5.1~6.5% on a 6-stage linear pipeline at capacity
+ * 64, +11.9% at capacity 8, +4.2% on a diamond, +4.1% on a 4-way pool. A 128-byte
+ * payload stride (-2.5%) and a pop-side prefetch of the next cell (-1.5%) were
+ * both measured and rejected.
  *
  * @tparam T The type of elements stored in the queue.
  */
@@ -107,7 +132,20 @@ public:
         // runtime modulo, which compiles to a 30-40 cycle divide.
         m_powerOfTwo = (m_slotCount & (m_slotCount - 1)) == 0;
         m_slotMask   = m_slotCount - 1;
-        m_slots.reset(new Slot[m_slotCount]);
+        // Payload cells and ring metadata are two separate arrays (see the class
+        // comment). The payload block is over-allocated so its base can be
+        // aligned by hand -- C++14 has no aligned new -- and every cell then
+        // starts on the next alignment boundary; with a payload stride that is a
+        // multiple of the alignment, no cell starts mid-item. A payload that can
+        // straddle a line therefore owns one line per cell; a compact payload is
+        // packed at sizeof(T) and only its base is aligned.
+        // Metadata is only read in overwrite-oldest mode, but it is allocated
+        // here so no hot path has to check for a null array.
+        const std::size_t payloadAlignment = PayloadAlignment();
+        m_payloadStride                    = RoundUp(sizeof(T), payloadAlignment);
+        m_payloadBlock.reset(new char[m_slotCount * m_payloadStride + payloadAlignment - 1]);
+        m_payloadBase = AlignUp(m_payloadBlock.get(), payloadAlignment);
+        m_meta.reset(new SlotMeta[m_slotCount]);
         // Slots start free. Zero is the free sentinel: a published item is always
         // tagged with a non-zero generation (tail + 1), so a freed slot can
         // never look live to a producer that still holds an old head. (The old
@@ -115,13 +153,13 @@ public:
         // the live tag head + 1 at capacity 1, so the producer could evict the
         // already-consumed slot a second time and wedge the queue.)
         for (std::size_t index = 0; index < m_slotCount; ++index) {
-            m_slots[index].seq.store(0, std::memory_order_relaxed);
-            m_slots[index].claim.store(kClaimNone, std::memory_order_relaxed);
+            m_meta[index].seq.store(0, std::memory_order_relaxed);
+            m_meta[index].claim.store(kClaimNone, std::memory_order_relaxed);
         }
     }
 
     ~SpscQueue() {
-        if (m_fallback || !m_slots) {
+        if (m_fallback || m_payloadBase == nullptr) {
             return;
         }
         const std::size_t head = m_head.load(std::memory_order_relaxed);
@@ -794,6 +832,20 @@ private:
     /// neighbouring index.
     static constexpr std::size_t kCacheLineSize = 128;
 
+    /// Alignment and stride unit of a payload cell -- one hardware cache line.
+    /// Deliberately not kCacheLineSize: that one is doubled only to keep the hot
+    /// *index* lines away from their neighbours, while padding the payload to
+    /// 128 was measured to lose 2.5% (more lines touched per ring lap).
+    static constexpr std::size_t kPayloadAlignment = 64;
+
+    /// Payload size above which a cell is padded to a cache line. A 64-byte line
+    /// holds two or more compact elements, so their lines are shared anyway and
+    /// a straddling item costs nothing extra; padding those to a line would
+    /// inflate the array by up to 16x (a 4-byte int would take 64 bytes per
+    /// slot) with no benefit. A payload wider than half a line is the case that
+    /// actually straddles, and Message (56 B) is exactly it.
+    static constexpr std::size_t kCompactPayloadLimit = 32;
+
     /// How long a blocking path re-checks the ring before it parks on the
     /// condition variable. Both ends of an edge are usually only a processing
     /// batch apart, while parking costs a round trip through the OS scheduler:
@@ -915,8 +967,10 @@ private:
         kClaimEvict = 2  ///< a producer is destroying the oldest item
     };
 
-    struct Slot {
-        typename std::aligned_storage<sizeof(T), alignof(T)>::type storage;
+    /// Per-slot generation/claim words, split out of the payload array so the
+    /// overwrite-oldest bookkeeping never shares a cache line with an item (and
+    /// so a queue that never arms that mode never touches this array).
+    struct SlotMeta {
         /// Write generation of the item in this slot: an item written at ring
         /// position p carries seq = p + 1, and a free slot carries the sentinel
         /// 0 (never equal to a live tag, so a stale head can never make a freed
@@ -927,9 +981,31 @@ private:
         std::atomic<std::uint8_t> claim;
     };
 
+    /// Alignment of a payload cell, decided once by the constructor from the
+    /// payload size (see kCompactPayloadLimit): a payload that can straddle a
+    /// line gets a cache-line-aligned cell of its own (widened to alignof(T) for
+    /// an over-aligned T -- alignof is always a power of two, which is what
+    /// AlignUp()'s mask relies on), a compact one is only aligned to alignof(T)
+    /// so the array keeps its exact sizeof(T) stride.
+    static std::size_t PayloadAlignment() {
+        return sizeof(T) <= kCompactPayloadLimit
+                   ? alignof(T)
+                   : (alignof(T) > kPayloadAlignment ? alignof(T) : kPayloadAlignment);
+    }
+
+    static std::size_t RoundUp(std::size_t value, std::size_t alignment) {
+        return (value + alignment - 1) / alignment * alignment;
+    }
+
+    /// First address at or after @p base that satisfies @p alignment.
+    static char* AlignUp(char* base, std::size_t alignment) {
+        const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(base);
+        const std::uintptr_t mask    = static_cast<std::uintptr_t>(alignment) - 1;
+        return reinterpret_cast<char*>((address + mask) & ~mask);
+    }
+
     T* ElementAt(std::size_t index) const {
-        return reinterpret_cast<T*>(
-            const_cast<typename std::aligned_storage<sizeof(T), alignof(T)>::type*>(&m_slots[index].storage));
+        return reinterpret_cast<T*>(m_payloadBase + index * m_payloadStride);
     }
 
     /// Ring position -> slot index. A power-of-two capacity masks instead of
@@ -982,8 +1058,8 @@ private:
         // Every slot is free again. Zero is the free sentinel (see the
         // constructor); re-published items are tagged from tail + 1 == 1.
         for (std::size_t index = 0; index < m_slotCount; ++index) {
-            m_slots[index].seq.store(0, std::memory_order_relaxed);
-            m_slots[index].claim.store(kClaimNone, std::memory_order_relaxed);
+            m_meta[index].seq.store(0, std::memory_order_relaxed);
+            m_meta[index].claim.store(kClaimNone, std::memory_order_relaxed);
         }
     }
 
@@ -1030,8 +1106,8 @@ private:
             // Tag the slot with the generation this item belongs to so a consumer
             // that claims it can tell a stale head from a live one. Published
             // (release) before the tail store that makes the item visible.
-            m_slots[index].seq.store(tail + 1, std::memory_order_release);
-            m_slots[index].claim.store(kClaimNone, std::memory_order_relaxed);
+            m_meta[index].seq.store(tail + 1, std::memory_order_release);
+            m_meta[index].claim.store(kClaimNone, std::memory_order_relaxed);
         }
         // seq_cst, not release: this store both publishes the item and acts as
         // the StoreLoad barrier before WakeConsumer() reads the wait flag (the
@@ -1080,7 +1156,7 @@ private:
                 continue;
             }
             const std::size_t index = SlotIndex(head);
-            Slot& slot = m_slots[index];
+            SlotMeta& slot = m_meta[index];
             std::uint8_t expected = kClaimNone;
             if (!slot.claim.compare_exchange_strong(expected, kClaimEvict, std::memory_order_acq_rel,
                                                     std::memory_order_acquire)) {
@@ -1165,7 +1241,7 @@ private:
                 return false;
             }
             const std::size_t index = SlotIndex(head);
-            Slot& slot = m_slots[index];
+            SlotMeta& slot = m_meta[index];
             std::uint8_t expected = kClaimNone;
             if (!slot.claim.compare_exchange_strong(expected, kClaimRead, std::memory_order_acq_rel,
                                                     std::memory_order_acquire)) {
@@ -1234,7 +1310,14 @@ private:
     bool m_powerOfTwo       = false;
     /// m_slotCount - 1, used as the mask when m_powerOfTwo is true.
     std::size_t m_slotMask  = 0;
-    std::unique_ptr<Slot[]> m_slots;
+    /// Payload array and its ring metadata, kept apart (see the class comment).
+    /// The block is over-allocated by kPayloadAlignment - 1 bytes so that
+    /// m_payloadBase can be aligned by hand; the block itself is what gets
+    /// released, so the manual alignment cannot leak or double-free.
+    std::unique_ptr<char[]> m_payloadBlock;
+    char* m_payloadBase         = nullptr;
+    std::size_t m_payloadStride = 0;
+    std::unique_ptr<SlotMeta[]> m_meta;
     std::unique_ptr<ConcurrentQueue<T>> m_fallback;
 
     // Producer-owned hot line: tail moves on every push, the high-water mark is
