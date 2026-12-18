@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -14,12 +15,15 @@
 namespace nexusflow {
 namespace {
 
-constexpr std::size_t kRecentCapacity = 1024;
-
 struct RecentWindow {
-    RecentWindow() {
-        values.reserve(kRecentCapacity);
-        moments.reserve(kRecentCapacity);
+    /// Number of samples this window keeps; set by Reserve() from the owning
+    /// Metrics instance, so the p95/p99 horizon is a run-time choice.
+    std::size_t capacity = kDefaultRecentCapacity;
+
+    void Reserve(std::size_t cap) {
+        capacity = cap == 0 ? 1 : cap;
+        values.reserve(capacity);
+        moments.reserve(capacity);
     }
 
     std::vector<double> values;
@@ -27,17 +31,17 @@ struct RecentWindow {
     std::vector<std::chrono::steady_clock::time_point> moments;
 
     void Push(double value, std::chrono::steady_clock::time_point moment) {
-        if (values.size() < kRecentCapacity) {
+        if (values.size() < capacity) {
             values.push_back(value);
             moments.push_back(moment);
-            if (values.size() == kRecentCapacity) {
+            if (values.size() == capacity) {
                 cursor = 0;
             }
             return;
         }
         values[cursor] = value;
         moments[cursor] = moment;
-        cursor = (cursor + 1) % kRecentCapacity;
+        cursor = (cursor + 1) % capacity;
     }
 
     double SpanMs() const {
@@ -46,16 +50,16 @@ struct RecentWindow {
         }
         // Moments are appended in chronological order, so the window's ends are
         // its oldest and newest slots; scanning the whole window is unnecessary.
-        if (moments.size() < kRecentCapacity || cursor == 0) {
+        if (moments.size() < capacity || cursor == 0) {
             return std::chrono::duration<double, std::milli>(moments.back() - moments.front()).count();
         }
         const auto& oldest = moments[cursor];
-        const auto& newest = moments[(cursor + kRecentCapacity - 1) % kRecentCapacity];
+        const auto& newest = moments[(cursor + capacity - 1) % capacity];
         return std::chrono::duration<double, std::milli>(newest - oldest).count();
     }
 
     std::vector<double> OrderedValues() const {
-        if (values.size() < kRecentCapacity || cursor == 0) {
+        if (values.size() < capacity || cursor == 0) {
             return values;
         }
         std::vector<double> ordered;
@@ -197,7 +201,7 @@ void FillPercentiles(const SampleData& data, Summary& summary) {
 Summary MakeSummary(const std::string& name, const SampleData& data) {
     Summary summary;
     summary.name = name;
-    summary.count = data.count;
+    summary.itemsTotal = data.count;
     summary.last = data.last;
     summary.sum = data.sum;
     summary.average = data.count == 0
@@ -239,7 +243,11 @@ TimerPrintPolicy TimerPrintPolicy::Interval(std::uint64_t calls) {
 }
 
 struct Metrics::Impl {
+    explicit Impl(std::size_t recentCapacity) : recentCapacity(recentCapacity == 0 ? 1 : recentCapacity) {}
+
     mutable std::mutex mutex;
+    /// p95/p99 window size applied to every sample series of this instance.
+    const std::size_t recentCapacity;
     std::vector<SampleSlot> samples;
     std::unordered_map<std::string, std::size_t> sampleIndex;
     std::vector<CounterSlot> counters;
@@ -259,6 +267,7 @@ struct Metrics::Impl {
         SampleSlot slot;
         slot.name = name;
         slot.data.isTimer = timer;
+        slot.data.recent.Reserve(recentCapacity);
         samples.push_back(std::move(slot));
         const std::size_t index = samples.size() - 1;
         sampleIndex.emplace(name, index);
@@ -346,7 +355,7 @@ void Metrics::Impl::PrintStats(const Summary& summary) const {
              "avg: {:.3f} ms/item, p95/p99: {:.3f}/{:.3f} ms/item "
              "(window: {} samples / {:.1f} ms), "
              "min/max: {:.3f}/{:.3f} ms/item",
-             summary.name, summary.count, summary.sum,
+             summary.name, summary.itemsTotal, summary.sum,
              summary.average, summary.p95, summary.p99,
              summary.windowSamples, summary.windowSpanMs,
              summary.min, summary.max);
@@ -373,12 +382,12 @@ void Metrics::Impl::PrintSample(const CompletedSample& sample) const {
              sample.elapsedMs / static_cast<double>(sample.items));
 }
 
-Metrics::Metrics() : m_impl(new Impl()) {}
+Metrics::Metrics(std::size_t recentCapacity) : m_impl(new Impl(recentCapacity)) {}
 
 Metrics::~Metrics() = default;
 
 Metrics& Metrics::Instance() {
-    static Metrics metrics;
+    static Metrics metrics(kDefaultRecentCapacity);
     return metrics;
 }
 

@@ -5,7 +5,7 @@
 //     and the snapshot taken right after the second Start() reports SUCCESS
 //     with an empty msg and stopPipelineMs == 0;
 //   - the `*Total` counters keep growing: a restart does not reset them;
-//   - Pipeline::ResetMetrics() clears only the maxSize water marks.
+//   - Pipeline::ResetWatermarks() clears only the maxSize water marks.
 //
 // Run:   nexusflow_restart_semantics
 
@@ -149,17 +149,17 @@ int main() {
         }
         const std::uint64_t pushedAfterFirst = first.edges.empty() ? 0 : first.edges.front().pushedTotal;
 
-        // ResetMetrics() restarts the water marks only: the totals must survive.
-        pipeline->ResetMetrics();
+        // ResetWatermarks() restarts the water marks only: the totals must survive.
+        pipeline->ResetWatermarks();
         const PipelineSnapshot afterReset = pipeline->GetSnapshot();
-        LOG_INFO("after ResetMetrics: maxSize={} pushedTotal={}", afterReset.edges.front().maxSize,
+        LOG_INFO("after ResetWatermarks: maxSize={} pushedTotal={}", afterReset.edges.front().maxSize,
                  afterReset.edges.front().pushedTotal);
         if (afterReset.edges.front().maxSize != 0) {
-            LOG_ERROR("ResetMetrics() did not clear maxSize");
+            LOG_ERROR("ResetWatermarks() did not clear maxSize");
             exitCode = 1;
         }
         if (afterReset.edges.front().pushedTotal != pushedAfterFirst) {
-            LOG_ERROR("ResetMetrics() changed pushedTotal; totals must be cumulative");
+            LOG_ERROR("ResetWatermarks() changed pushedTotal; totals must be cumulative");
             exitCode = 1;
         }
 

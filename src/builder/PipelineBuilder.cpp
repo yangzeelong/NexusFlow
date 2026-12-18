@@ -67,11 +67,6 @@ PipelineBuilder& PipelineBuilder::SetModuleConfig(const std::string& moduleName,
     return *this;
 }
 
-std::unique_ptr<Pipeline> PipelineBuilder::Build() {
-    LOG_ERROR("PipelineBuilder::Build() needs the edge queue capacity: call Build(capacity).");
-    return nullptr;
-}
-
 std::unique_ptr<Pipeline> PipelineBuilder::Build(int edgeQueueCapacity) {
     if (!m_pImpl) {
         return nullptr; // Builder has been consumed

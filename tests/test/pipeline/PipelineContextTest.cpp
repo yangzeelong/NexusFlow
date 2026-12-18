@@ -161,12 +161,12 @@ TEST(PipelineContextTest, ReportedMetricsAreAccumulated) {
     for (const auto& metric : context->GetMetrics().GetAllSummaries()) {
         if (metric.name == "context-source.init") {
             sawInit = true;
-            EXPECT_EQ(metric.count, 1u);
+            EXPECT_EQ(metric.itemsTotal, 1u);
             EXPECT_DOUBLE_EQ(metric.last, 1.0);
         }
         if (metric.name == "context-source.frames") {
             sawFrames = true;
-            EXPECT_GT(metric.count, 0u);
+            EXPECT_GT(metric.itemsTotal, 0u);
             EXPECT_GT(metric.average, 0.0);
         }
     }
@@ -188,7 +188,7 @@ TEST(PipelineContextTest, RepeatedMetricNamesAccumulateInOneSeries) {
         context.GetMetrics().GetAllSummaries();
     ASSERT_EQ(metrics.size(), std::size_t(1));
     EXPECT_EQ(metrics[0].name, "mod.latency");
-    EXPECT_EQ(metrics[0].count, 3u);
+    EXPECT_EQ(metrics[0].itemsTotal, 3u);
     EXPECT_DOUBLE_EQ(metrics[0].last, 6.0);
     EXPECT_DOUBLE_EQ(metrics[0].average, 4.0);
     EXPECT_EQ(context.GetMetrics().GetSamples("mod.latency").size(), std::size_t(3));
@@ -219,14 +219,14 @@ TEST(PipelineContextTest, MetricReadersAgreeWithEachOther) {
     nexusflow::Summary first;
     ASSERT_TRUE(context.GetMetrics().GetSummary("mod.first", first));
     EXPECT_EQ(first.name, "mod.first");
-    EXPECT_EQ(first.count, 2U);
+    EXPECT_EQ(first.itemsTotal, 2U);
     EXPECT_DOUBLE_EQ(first.average, 2.0);
     EXPECT_EQ(context.GetMetrics().GetSamples("mod.first").size(), std::size_t(2));
 
     nexusflow::Summary second;
     ASSERT_TRUE(context.GetMetrics().GetSummary("mod.second", second));
     EXPECT_EQ(second.name, "mod.second");
-    EXPECT_EQ(second.count, 1U);
+    EXPECT_EQ(second.itemsTotal, 1U);
     EXPECT_TRUE(context.GetMetrics().GetSamples("mod.second").size() == 1U);
 }
 

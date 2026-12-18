@@ -114,7 +114,7 @@ TEST_F(MessageTest, DataAccess) {
     EXPECT_EQ(vec_ref[0], 10);
 
     // 2. Test that Borrow<T> throws an exception on type mismatch.
-    EXPECT_THROW(msg.Borrow<std::string>(), std::runtime_error);
+    EXPECT_THROW(msg.Borrow<std::string>(), std::logic_error);
 
     // 3. Test successful access with BorrowPtr<T>.
     const auto* vec_ptr = msg.BorrowPtr<std::vector<int>>();
@@ -130,7 +130,7 @@ TEST_F(MessageTest, DataAccess) {
     EXPECT_EQ(msg.Borrow<std::vector<int>>()[0], 11);
 
     // 6. Test that Mut<T> throws an exception on type mismatch.
-    EXPECT_THROW(msg.Mut<double>(), std::runtime_error);
+    EXPECT_THROW(msg.Mut<double>(), std::logic_error);
 
     // 7. Test successful mutable access with MutPtr<T>.
     auto* mut_vec_ptr = msg.MutPtr<std::vector<int>>();
@@ -147,8 +147,8 @@ TEST_F(MessageTest, DataAccess) {
 TEST_F(MessageTest, EmptyMessageAccessFollowsExistingContract) {
     Message empty_msg;
 
-    EXPECT_THROW(empty_msg.Borrow<int>(), std::runtime_error);
-    EXPECT_THROW(empty_msg.Mut<int>(), std::runtime_error);
+    EXPECT_THROW(empty_msg.Borrow<int>(), std::logic_error);
+    EXPECT_THROW(empty_msg.Mut<int>(), std::logic_error);
     EXPECT_EQ(empty_msg.BorrowPtr<int>(), nullptr);
     EXPECT_EQ(empty_msg.MutPtr<int>(), nullptr);
 }

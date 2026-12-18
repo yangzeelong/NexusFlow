@@ -139,17 +139,17 @@ TEST(PipelineLifecycleTest, StartWithoutInitIsRejected) {
     auto pipeline = BuildLifecyclePipeline(source, sink);
     ASSERT_NE(pipeline, nullptr);
     EXPECT_EQ(pipeline->Start(), ErrorCode::UNINITIALIZED_ERROR);
-    EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP);
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
 }
 
-TEST(PipelineLifecycleTest, StopBeforeStartReportsAlreadyStopped) {
+TEST(PipelineLifecycleTest, StopBeforeStartIsANoOp) {
     auto source = std::make_shared<LifecycleSourceModule>("source");
     auto sink = std::make_shared<LifecycleSinkModule>("sink");
     auto pipeline = BuildLifecyclePipeline(source, sink);
     ASSERT_NE(pipeline, nullptr);
-    EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP);
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-    EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP);
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
@@ -173,7 +173,7 @@ TEST(PipelineLifecycleTest, DoubleStartIsANoOp) {
     EXPECT_GT(sink->received.load(std::memory_order_relaxed), receivedBeforeSecondStart);
 
     EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP);
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
@@ -207,7 +207,7 @@ TEST(PipelineLifecycleTest, StopThenStartAgainKeepsWorking) {
     std::this_thread::sleep_for(std::chrono::milliseconds(kRunMs));
     EXPECT_GT(sink->received.load(std::memory_order_relaxed), receivedAfterFirstRun);
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP);
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
@@ -383,7 +383,7 @@ TEST(PipelineStrictLifecycleTest, RejectsTheThreadPool) {
 
     EXPECT_EQ(pipeline->Start(), ErrorCode::FAILED_STRICT_MODE_UNSUPPORTED);
     // A refused Start() must not start half the workers or leave the entry open.
-    EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP);
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 

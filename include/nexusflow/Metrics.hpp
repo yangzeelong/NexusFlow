@@ -1,6 +1,7 @@
 #ifndef NEXUSFLOW_METRICS_HPP
 #define NEXUSFLOW_METRICS_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -17,12 +18,15 @@ struct CounterSnapshot {
 /// Aggregated view of one named sample series. `sum` is the raw sum of the
 /// recorded values; the remaining numeric fields describe one item, where a
 /// sample recorded with `items = N` contributes value / N per item.
-/// `count` is the cumulative item count (a sample with items=N adds N);
-/// `windowSamples` is the number of sample records in the recent window, not
-/// the sum of their items.
+///
+/// The two "how many" fields are deliberately named apart (AGENTS.md §5):
+/// `itemsTotal` is the cumulative *item* count (a sample with items=N adds N),
+/// while `windowSamples` counts *sample records* in the recent window, not the
+/// sum of their items. One AddSample/EndTimer call is one sample and may cover
+/// many items.
 struct Summary {
     std::string name;
-    std::uint64_t count = 0;
+    std::uint64_t itemsTotal = 0;
     double last = 0.0;
     double sum = 0.0;
     double average = 0.0;
@@ -35,6 +39,10 @@ struct Summary {
     std::string file;
     int line = 0;
 };
+
+/// Number of recent samples a Summary's p95/p99 are computed over when the
+/// Metrics instance was not given a capacity of its own.
+constexpr std::size_t kDefaultRecentCapacity = 1024;
 
 /// When a timer reports. Values are always accumulated; the policy only decides
 /// how often a line is logged and which numbers that line carries.
@@ -59,7 +67,9 @@ public:
 
     static Metrics& Instance();
 
-    Metrics();
+    /// @param recentCapacity How many recent samples the p95/p99 window keeps
+    ///        per series. The process-wide Instance() uses the default.
+    explicit Metrics(std::size_t recentCapacity = kDefaultRecentCapacity);
     ~Metrics();
     Metrics(const Metrics&) = delete;
     Metrics& operator=(const Metrics&) = delete;

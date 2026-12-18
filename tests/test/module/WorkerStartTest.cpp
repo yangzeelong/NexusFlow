@@ -52,7 +52,7 @@ TEST(WorkerStartTest, InvalidConfigDoesNotLeaveAnActorMarkedRunning) {
     ModuleRuntime runtime(module, config);
     EXPECT_EQ(runtime.Start(), ErrorCode::FAILURE);
     // No thread was created: retry must still report the configuration error,
-    // not FAILED_ALREADY_START from a prematurely published running state.
+    // not FAILED_PREVIOUS_RUN_ACTIVE from a prematurely published running state.
     EXPECT_EQ(runtime.Start(), ErrorCode::FAILURE);
     EXPECT_EQ(module->calls.load(), 0);
 }

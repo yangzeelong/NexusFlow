@@ -126,9 +126,10 @@ TEST(PipelineErrorTest, InvalidDownstreamBatchConfigLeavesPipelineNotRunning) {
         ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
 
         // Preflight failure must leave no workers running and the Push gate
-        // closed; a retry reports the same validation error.
+        // closed; Stop() is an idempotent no-op SUCCESS and a retry reports the
+        // same validation error.
         EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
-        EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP);
+        EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
         EXPECT_EQ(pipeline->TryPush("source", MakeMessage(1)), PushResult::kNotRunning);
         EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
         EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
@@ -184,12 +185,12 @@ TEST(PipelineErrorTest, BuilderRejectsCycle) {
 }
 
 // Queue depth belongs to the pipeline, not to the framework: a caller that
-// forgets to state it gets a refusal, not someone else's default.
+// forgets to state it gets a refusal, not someone else's default. The forgetting
+// itself is a compile error now -- Build() without a capacity is deleted.
 TEST(PipelineErrorTest, BuilderRefusesToGuessAnEdgeCapacity) {
     auto source = std::make_shared<NoOpSourceModule>("source");
     auto sink = std::make_shared<NoOpSinkModule>("sink");
 
-    EXPECT_EQ(PipelineBuilder().AddModule(source).AddModule(sink).Connect("source", "sink").Build(), nullptr);
     EXPECT_EQ(PipelineBuilder().AddModule(source).AddModule(sink).Connect("source", "sink").Build(0), nullptr);
     EXPECT_EQ(PipelineBuilder().AddModule(source).AddModule(sink).Connect("source", "sink").Build(-4), nullptr);
 }

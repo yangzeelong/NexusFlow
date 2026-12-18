@@ -349,7 +349,7 @@ ErrorCode Pipeline::Start() {
             LOG_ERROR("Cannot start pipeline: module '{}' still owns a worker from an earlier run. "
                       "Stop the pipeline before starting it again.",
                       actorNode->GetModuleName());
-            return ErrorCode::FAILED_ALREADY_START;
+            return ErrorCode::FAILED_PREVIOUS_RUN_ACTIVE;
         }
     }
     // Strict preflight: refuse an uncertified run before touching any queue or
@@ -604,8 +604,11 @@ ErrorCode Pipeline::Stop() {
         }
     }
     if (!m_pImpl->running.load(std::memory_order_acquire) && !hasActiveActors && !m_pImpl->LoadThreadPool()) {
-        LOG_DEBUG("Pipeline is already stopped.");
-        return ErrorCode::FAILED_ALREADY_STOP;
+        // Same rule as Start() on a running pipeline: the two symmetric operations
+        // are both idempotent no-ops when nothing is active, so a repeat reports
+        // SUCCESS without touching any worker, queue or pool.
+        LOG_DEBUG("Pipeline is already stopped; Stop() is a no-op.");
+        return ErrorCode::SUCCESS;
     }
     return m_pImpl->StopInternal();
 }
@@ -713,9 +716,9 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
         }
         edge.capacity = stats.capacity;
         edge.size = stats.size;
-        edge.maxSize = stats.highWaterMark;
-        edge.pushedTotal = stats.pushed;
-        edge.poppedTotal = stats.popped;
+        edge.maxSize = stats.maxSize;
+        edge.pushedTotal = stats.pushedTotal;
+        edge.poppedTotal = stats.poppedTotal;
         // Dropped is everything this edge lost while the pipeline was running:
         // the policy refused it (kDropCurrent) or the queue evicted an older
         // message to make room (kDropOldest). Neither ever reached a consumer.
@@ -742,7 +745,7 @@ PipelineSnapshot Pipeline::GetSnapshot() const {
     return metrics;
 }
 
-void Pipeline::ResetMetrics() {
+void Pipeline::ResetWatermarks() {
     if (!m_pImpl) {
         return;
     }

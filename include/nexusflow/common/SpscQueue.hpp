@@ -108,9 +108,9 @@ public:
     struct QueueStats {
         std::size_t size          = 0;
         std::size_t capacity      = 0;    // 0 means unbounded
-        std::size_t highWaterMark       = 0;    // Conservative peak estimate under concurrent push/pop.
-        std::uint64_t pushed = 0;
-        std::uint64_t popped = 0;
+        std::size_t maxSize       = 0;    // Conservative peak estimate under concurrent push/pop.
+        std::uint64_t pushedTotal = 0;
+        std::uint64_t poppedTotal = 0;
         /// Items evicted by pushEvictOldest() (the kDropOldest policy).
         std::uint64_t evictedTotal = 0;
         /// Pushes refused because the queue was already shut down.
@@ -151,8 +151,8 @@ public:
         // is too small while ElementAt() still walks full strides -- a heap
         // overrun rather than a failed allocation. Checked as a division so the
         // comparison itself cannot overflow; both operands are non-zero.
-        const std::size_t highWaterMark = (std::numeric_limits<std::size_t>::max)();
-        if (m_slotCount > (highWaterMark - (payloadAlignment - 1)) / m_payloadStride) {
+        const std::size_t maxSize = (std::numeric_limits<std::size_t>::max)();
+        if (m_slotCount > (maxSize - (payloadAlignment - 1)) / m_payloadStride) {
             throw std::length_error("SpscQueue: payload block size overflows size_t");
         }
         m_payloadBlock.reset(new char[m_slotCount * m_payloadStride + payloadAlignment - 1]);
@@ -636,7 +636,7 @@ public:
      * throws the backlog away without reopening the queue.
      *
      * The destroyed messages are charged to discardedTotal and to neither
-     * pushed nor popped, which is what keeps
+     * pushedTotal nor poppedTotal, which is what keeps
      * pushed == popped + size + discarded true across any number of clears.
      */
     void clear() {
@@ -781,9 +781,9 @@ public:
             const typename ConcurrentQueue<T>::QueueStats fallbackCounters = m_fallback->GetStats();
             counters.size          = fallbackCounters.size;
             counters.capacity      = fallbackCounters.capacity;
-            counters.highWaterMark       = fallbackCounters.highWaterMark;
-            counters.pushed   = fallbackCounters.pushed;
-            counters.popped   = fallbackCounters.popped;
+            counters.maxSize       = fallbackCounters.maxSize;
+            counters.pushedTotal   = fallbackCounters.pushedTotal;
+            counters.poppedTotal   = fallbackCounters.poppedTotal;
             counters.evictedTotal  = fallbackCounters.evictedTotal;
             counters.closedPushRejectedTotal = fallbackCounters.closedPushRejectedTotal;
             counters.clearedTotal  = fallbackCounters.clearedTotal;
@@ -817,13 +817,13 @@ public:
             }
             counters.size = tail >= head ? tail - head : 0;
             counters.capacity = static_cast<std::size_t>(m_capacity);
-            counters.highWaterMark = m_highWaterMark.load(std::memory_order_relaxed);
-            counters.pushed = pushedBase + static_cast<std::uint64_t>(tail);
+            counters.maxSize = m_highWaterMark.load(std::memory_order_relaxed);
+            counters.pushedTotal = pushedBase + static_cast<std::uint64_t>(tail);
             const std::uint64_t liveDelivered =
                 head >= static_cast<std::size_t>(evicted)
                     ? static_cast<std::uint64_t>(head) - evicted
                     : 0;
-            counters.popped = poppedBase + liveDelivered;
+            counters.poppedTotal = poppedBase + liveDelivered;
             counters.evictedTotal = evictedBase + evicted;
             counters.closedPushRejectedTotal = closedRejected;
             counters.clearedTotal = cleared;
@@ -1219,7 +1219,7 @@ private:
             }
             // Bracket the (m_evictedTotal, m_head) update pair with the cold-path
             // seqlock so GetStats() never observes m_evictedTotal incremented
-            // ahead of m_head (which would make popped = head - evicted dip
+            // ahead of m_head (which would make poppedTotal = head - evicted dip
             // backwards by 1 for that instant). Only the single producer calls
             // PutEvictOldest() while running, and DiscardBufferedLocked() runs
             // only while no workers run, so m_foldSeq stays single-writer.

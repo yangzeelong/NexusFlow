@@ -1,6 +1,9 @@
 #include <nexusflow/common/Optional.hpp>
 #include <gtest/gtest.h>
 
+using nexusflow::Optional;
+using nexusflow::nullOpt;
+
 namespace {
 class Person {
 public:

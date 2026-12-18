@@ -102,10 +102,10 @@ TEST(ConcurrentQueueTest, ShutdownRejectsPushAndWakesBlockedProducer) {
     queue.clear();
     const auto counters = queue.GetStats();
     EXPECT_EQ(counters.size, std::size_t(0));
-    EXPECT_EQ(counters.pushed, std::uint64_t(1));
-    EXPECT_EQ(counters.popped, std::uint64_t(0));
+    EXPECT_EQ(counters.pushedTotal, std::uint64_t(1));
+    EXPECT_EQ(counters.poppedTotal, std::uint64_t(0));
     EXPECT_EQ(counters.clearedTotal, std::uint64_t(1));
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
+    EXPECT_EQ(counters.pushedTotal, counters.poppedTotal + counters.size + counters.evictedTotal + counters.clearedTotal);
 }
 
 TEST(ConcurrentQueueTest, TryPopOnEmptyReturnsEmptyOptional) {
@@ -137,10 +137,10 @@ TEST(ConcurrentQueueTest, ClearDiscardsAndKeepsTheIdentity) {
     queue.clear();
     const auto counters = queue.GetStats();
     EXPECT_EQ(counters.size, std::size_t(0));
-    EXPECT_EQ(counters.pushed, static_cast<std::uint64_t>(3));
-    EXPECT_EQ(counters.popped, static_cast<std::uint64_t>(1));
+    EXPECT_EQ(counters.pushedTotal, static_cast<std::uint64_t>(3));
+    EXPECT_EQ(counters.poppedTotal, static_cast<std::uint64_t>(1));
     EXPECT_EQ(counters.clearedTotal, static_cast<std::uint64_t>(2));
-    EXPECT_EQ(counters.pushed, counters.popped + counters.size + counters.evictedTotal + counters.clearedTotal);
+    EXPECT_EQ(counters.pushedTotal, counters.poppedTotal + counters.size + counters.evictedTotal + counters.clearedTotal);
 }
 
 // The queue counts only objective facts, each in its own field: a full queue is a

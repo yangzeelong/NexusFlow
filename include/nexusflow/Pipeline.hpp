@@ -99,7 +99,12 @@ public:
      * DeInit() (that would wait for their own worker).
      *
      * Stop is idempotent in effect no-op: calling it on a pipeline that is not
-     * running returns FAILED_ALREADY_STOP without touching any worker or resource.
+     * running (and has no lingering active worker or pool) returns SUCCESS
+     * without touching any worker or resource, the same way Start() on a running
+     * pipeline is a no-op SUCCESS -- the two symmetric operations share one rule.
+     * If a module's Stop() fails, the remaining modules are still stopped and
+     * the failure code is returned, while queue clearing and the stopped
+     * transition wait until a retry joins every worker.
      * The pipeline stays reusable: Start() runs it again. The next snapshot reports
      * PipelineSnapshot::stopPipelineMs and each ModuleSnapshot::exitLoopMs.
      *
@@ -142,10 +147,13 @@ public:
      * @brief Clears the per-edge water marks (EdgeSnapshot::maxSize).
      * @details The cumulative counters keep growing: they are what two snapshots
      * are subtracted for, so resetting them would break that. Only the water
-     * marks restart. Call this while the pipeline is stopped, or accept that an
-     * edge being filled right now may record a depth from the previous window.
+     * marks restart. Not to be confused with Metrics::Reset(), which clears a
+     * Metrics instance; this one never touches a counter.
+     *
+     * Call this while the pipeline is stopped, or accept that an edge being
+     * filled right now may record a depth from the previous window.
      */
-    void ResetMetrics();
+    void ResetWatermarks();
 
     /**
      * @brief Capacity the built pipeline used for every edge queue.

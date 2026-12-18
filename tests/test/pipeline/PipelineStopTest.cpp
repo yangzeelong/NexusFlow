@@ -587,7 +587,7 @@ TEST(PipelineStopTest, StopThenStartRunsAgain) {
     EXPECT_EQ(after.edges[0].pushedTotal, static_cast<std::uint64_t>(2 * kEmitCount));
 }
 
-TEST(PipelineStopTest, StopBeforeStartIsRejected) {
+TEST(PipelineStopTest, StopBeforeStartIsANoOp) {
     auto source = std::make_shared<BurstSource>("nostart-source");
     auto sink = std::make_shared<SlowSink>("nostart-sink");
     auto pipeline = PipelineBuilder()
@@ -598,11 +598,11 @@ TEST(PipelineStopTest, StopBeforeStartIsRejected) {
     ASSERT_NE(pipeline, nullptr);
     ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
 
-    EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP);
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
-TEST(PipelineStopTest, StopTwiceIsRejected) {
+TEST(PipelineStopTest, StopTwiceIsANoOp) {
     auto source = std::make_shared<BurstSource>("twice-source");
     auto sink = std::make_shared<SlowSink>("twice-sink");
     auto pipeline = PipelineBuilder()
@@ -615,11 +615,16 @@ TEST(PipelineStopTest, StopTwiceIsRejected) {
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
 
     EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-    EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP) << "Stop() on a stopped pipeline is a no-op, not a second teardown";
-    EXPECT_EQ(pipeline->Stop(), ErrorCode::FAILED_ALREADY_STOP) << "a repeated Stop() has nothing left to stop";
+    const PipelineSnapshot afterFirst = pipeline->GetSnapshot();
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS) << "Stop() on a stopped pipeline is an idempotent no-op";
+    EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS) << "a repeated Stop() has nothing left to stop";
     const PipelineSnapshot after = pipeline->GetSnapshot();
     ASSERT_EQ(after.edges.size(), std::size_t(1));
     EXPECT_EQ(after.edges[0].size, std::size_t(0));
+    EXPECT_EQ(after.edges[0].discardedTotal, afterFirst.edges[0].discardedTotal)
+        << "a no-op Stop() must not touch queues or counters";
+    EXPECT_EQ(after.stopPipelineMs, afterFirst.stopPipelineMs)
+        << "a no-op Stop() must not overwrite the previous stop timing";
     EXPECT_LT(after.stopPipelineMs, static_cast<std::uint64_t>(5000));
     EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
@@ -716,28 +721,26 @@ TEST(PipelineStopTest, ConcurrentStopCallsAreSerialised) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
     std::atomic<int> successCount{0};
-    std::atomic<int> alreadyStopCount{0};
+    std::atomic<int> errorCount{0};
     std::thread first([&]() {
-        const ErrorCode code = pipeline->Stop();
-        if (code == ErrorCode::SUCCESS) {
+        if (pipeline->Stop() == ErrorCode::SUCCESS) {
             successCount.fetch_add(1);
-        } else if (code == ErrorCode::FAILED_ALREADY_STOP) {
-            alreadyStopCount.fetch_add(1);
+        } else {
+            errorCount.fetch_add(1);
         }
     });
     std::thread second([&]() {
-        const ErrorCode code = pipeline->Stop();
-        if (code == ErrorCode::SUCCESS) {
+        if (pipeline->Stop() == ErrorCode::SUCCESS) {
             successCount.fetch_add(1);
-        } else if (code == ErrorCode::FAILED_ALREADY_STOP) {
-            alreadyStopCount.fetch_add(1);
+        } else {
+            errorCount.fetch_add(1);
         }
     });
     first.join();
     second.join();
 
-    EXPECT_EQ(successCount.load(), 1) << "exactly one Stop() completes the teardown";
-    EXPECT_EQ(alreadyStopCount.load(), 1) << "the other Stop() waited on controlMutex and saw stopped state";
+    EXPECT_EQ(successCount.load(), 2) << "one Stop() tears down and the serialized peer returns idempotent SUCCESS";
+    EXPECT_EQ(errorCount.load(), 0);
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
 }
 
