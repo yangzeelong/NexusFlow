@@ -80,8 +80,11 @@ public:
      * @brief Sets how many host threads drive the modules of this pipeline.
      * @details 0 (the default) keeps the historical model: every module owns
      * one thread. A positive value shares that many threads between the
-     * modules; module i is hosted by thread i % threadCount for its whole
-     * run, which is what lets a worker keep its single-writer counters.
+     * modules; the packing is chosen by WithThreadPoolMapping(): kContiguous
+     * (default) gives each thread a block of consecutive stages and only the
+     * block boundaries cross cores, while kRoundRobin deals module i to thread
+     * i % threadCount. Either way the assignment is fixed for the run, which is
+     * what lets a worker keep its single-writer counters.
      * Join modules (a sink with several synchronised inputs) block on
      * every input of a group and therefore keep their own thread.
      *

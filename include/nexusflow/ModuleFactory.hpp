@@ -63,13 +63,22 @@ public:
     /**
      * @brief Creates an instance of a registered module using its class name.
      *
+     * The module's Configure() runs here, so a created instance is already
+     * configured.
+     *
      * @param className The string name of the class to instantiate.
-     * @param moduleName The unique instance name to pass to the module's constructoro.
-     * @param config The modules's configuration.
-     * @return A std::shared_ptr to the newly created Module instance, or nullptr if the
-     *         class name is not registered.
+     * @param moduleName The unique instance name to pass to the module's constructor.
+     * @param config The module's configuration.
+     * @param outCode Optional: left untouched on success, receives the reason on
+     *        failure. SUCCESS is never written, so a caller can pass the address
+     *        of a pre-initialised code and only read it when nullptr comes back.
+     * @return A std::shared_ptr to the newly created Module instance, or nullptr
+     *         when the class name is not registered (FAILURE), when the creator
+     *         returned nothing (FAILURE), or when Configure() refused the
+     *         configuration (the code Configure() returned; FAILURE when it threw).
      */
-    std::shared_ptr<Module> CreateModule(const std::string& className, const std::string& moduleName, const Config& config);
+    std::shared_ptr<Module> CreateModule(const std::string& className, const std::string& moduleName,
+                                         const Config& config, ErrorCode* outCode = nullptr);
 
 private:
     // A type alias for the creator function. It takes an instance name.

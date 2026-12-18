@@ -590,4 +590,24 @@ TEST(PipelineMetricsTest, GetSnapshotAndResetWatermarksAreSafeAcrossStopAndDeIni
     }
 }
 
+TEST(PipelineMetricsTest, SnapshotAppendToMatchesToStringAndPreservesPrefix) {
+    auto source = std::make_shared<MetricsSourceModule>("append-source");
+    auto sink = std::make_shared<MetricsSinkModule>("append-sink");
+    auto pipeline = PipelineBuilder()
+                        .AddModule(source)
+                        .AddModule(sink)
+                        .Connect("append-source", "append-sink")
+                        .Build(4);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+
+    const PipelineSnapshot snapshot = pipeline->GetSnapshot();
+    const std::string rendered = snapshot.ToString();
+    std::string buffer = "[prefix] ";
+    snapshot.AppendTo(buffer);
+    EXPECT_EQ(buffer, "[prefix] " + rendered);
+
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+}
+
 } // namespace

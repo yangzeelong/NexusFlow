@@ -88,9 +88,14 @@ public:
      * @param edgeQueueCapacity Maximum in-flight messages per edge. Required:
      * queue depth is a property of the pipeline being built, so the builder
      * will not guess one. Must be positive.
+     * @param outCode Optional: left untouched on success, receives the reason on
+     * failure. The builder's own refusals (consumed builder, non-positive
+     * capacity, no modules, a module with no edge, a connection naming an
+     * unknown module, a cycle) report FAILURE; a failing Pipeline::Init() on the
+     * assembled graph reports the code Init() returned.
      * @return A unique_ptr to the constructed Pipeline, or nullptr on failure.
      */
-    std::unique_ptr<Pipeline> Build(int edgeQueueCapacity);
+    std::unique_ptr<Pipeline> Build(int edgeQueueCapacity, ErrorCode* outCode = nullptr);
 
     /// Removed: a pipeline must state its edge queue capacity. The overload used
     /// to log and return nullptr at run time, which turned a call-site mistake

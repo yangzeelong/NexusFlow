@@ -340,7 +340,8 @@ public:
     std::unordered_map<ActorName, std::shared_ptr<ActorNode>> actorModuleMap;
 
 private:
-    std::shared_ptr<ActorNode> GetOrCreateActorNode(const std::shared_ptr</*Graph::*/ Node>& node);
+    std::shared_ptr<ActorNode> GetOrCreateActorNode(const std::shared_ptr</*Graph::*/ Node>& node,
+                                                    ErrorCode* outCode = nullptr);
 };
 
 } // namespace nexusflow

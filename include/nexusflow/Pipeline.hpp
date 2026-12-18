@@ -55,7 +55,21 @@ enum class PushResult {
  */
 class Pipeline {
 public:
-    static std::unique_ptr<Pipeline> CreateFromYaml(const std::string& configPath);
+    /**
+     * @brief Builds and initializes a pipeline from a yaml config file.
+     * @param configPath Path of the yaml file.
+     * @param outCode Optional failure reason. Left untouched on success (a
+     *        non-null Pipeline) and written on every nullptr return:
+     *        FAILED_TO_OPEN_FILE when the file cannot be opened or read,
+     *        UNINITIALIZED_ERROR when the yaml or the graph it declares cannot
+     *        be parsed (and when the graph is not built yet), the real code of
+     *        the failing build step when initialization fails, and FAILURE for
+     *        every other refusal (a missing/zero graph.messageQueueCapacity, an
+     *        unknown graph.queueFullPolicy).
+     * @return The pipeline, or null on failure; nullptr is always accompanied by
+     *         an *outCode when the caller passed one.
+     */
+    static std::unique_ptr<Pipeline> CreateFromYaml(const std::string& configPath, ErrorCode* outCode = nullptr);
 
     ErrorCode Init();
 

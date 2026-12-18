@@ -98,6 +98,9 @@ void ThreadPool::Start() {
     }
     // Slots are assigned here because the contiguous mapping needs the final
     // module count, which is only known once every actor has registered.
+    // Module i goes to slot i while there are at most m_threadCount modules
+    // (one thread each); otherwise kContiguous (the default) blocks them as
+    // (i * threadCount) / total and kRoundRobin deals them as i % threadCount.
     const std::size_t total = m_registered.size();
     for (std::size_t i = 0; i < total; ++i) {
         std::size_t slot = i;

@@ -13,7 +13,8 @@
 
 namespace nexusflow {
 
-std::shared_ptr<ActorNode> Pipeline::Impl::GetOrCreateActorNode(const std::shared_ptr<Node>& node) {
+std::shared_ptr<ActorNode> Pipeline::Impl::GetOrCreateActorNode(const std::shared_ptr<Node>& node,
+                                                                ErrorCode* outCode) {
     // 此处NodeName == ModuleName
     const auto& nodeName = node->name;
 
@@ -33,17 +34,21 @@ std::shared_ptr<ActorNode> Pipeline::Impl::GetOrCreateActorNode(const std::share
         config = nodeIns->config;
     } else if (auto* nodIns = dynamic_cast<NodeWithModuleClassName*>(node.get())) {
         auto& moduleFactory = ModuleFactory::GetInstance();
-        module = moduleFactory.CreateModule(nodIns->moduleClassName, nodIns->name, nodIns->config);
+        module = moduleFactory.CreateModule(nodIns->moduleClassName, nodIns->name, nodIns->config, outCode);
         config = nodIns->config;
     } else {
         LOG_ERROR("Cannot create an actor node for '{}': unsupported node type.", nodeName);
+        if (outCode != nullptr) {
+            *outCode = ErrorCode::FAILURE;
+        }
         return nullptr;
     }
 
     if (!module) {
         // CreateModule() already logged the reason (unregistered class, or the
-        // module threw from Configure()). Keep going is not an option: the actor
-        // would own a null module and crash on the first Init()/Start().
+        // module refused/threw from Configure()) and populated *outCode. Keep
+        // going is not an option: the actor would own a null module and crash on
+        // the first Init()/Start().
         LOG_ERROR("Cannot create an actor node for '{}': module instance is null.", nodeName);
         return nullptr;
     }
@@ -80,11 +85,18 @@ ErrorCode Pipeline::Impl::Init() {
             return ErrorCode::FAILURE;
         }
 
-        auto srcActorNode = GetOrCreateActorNode(srcNode);
-        auto dstActorNode = GetOrCreateActorNode(dstNode);
-        if (!srcActorNode || !dstActorNode) {
-            LOG_ERROR("Failed to create the actor nodes for edge '{} -> {}'.", srcNode->name, dstNode->name);
-            return ErrorCode::FAILURE;
+        ErrorCode createCode = ErrorCode::FAILURE;
+        auto srcActorNode = GetOrCreateActorNode(srcNode, &createCode);
+        if (!srcActorNode) {
+            LOG_ERROR("Failed to create the source actor node '{}' for edge '{} -> {}'.",
+                      srcNode->name, srcNode->name, dstNode->name);
+            return createCode;
+        }
+        auto dstActorNode = GetOrCreateActorNode(dstNode, &createCode);
+        if (!dstActorNode) {
+            LOG_ERROR("Failed to create the destination actor node '{}' for edge '{} -> {}'.",
+                      dstNode->name, srcNode->name, dstNode->name);
+            return createCode;
         }
 
         // Join edges carry one sample per member, so they get a little more
