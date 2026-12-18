@@ -580,14 +580,24 @@ public:
         return false;
     }
 
+    // Starts with one message so the sink deterministically pops and parks on
+    // it before the test releases the rest of the burst.
+    void AllowEmissions(int count) { m_emitLimit.store(count, std::memory_order_release); }
+
 protected:
     void Process(Message& inputMessage) override {
         (void)inputMessage;
-        ++m_emitted;
-        Broadcast(MakeMessage(m_emitted));
+        // A finite burst keeps Stop() deterministic: once the three messages
+        // have been offered, the source stays idle and cannot race a closed
+        // queue during shutdown.
+        if (m_emitted < m_emitLimit.load(std::memory_order_acquire)) {
+            ++m_emitted;
+            Broadcast(MakeMessage(m_emitted));
+        }
     }
 
 private:
+    std::atomic<int> m_emitLimit{1};
     int m_emitted = 0;
 };
 
@@ -612,6 +622,7 @@ TEST(PipelinePushTest, QueueFullPolicyFrozenOnceAcrossPipelineAndActorsInStart) 
     ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
 
     ASSERT_TRUE(WaitForFirstPopped(*pipeline, 2000));
+    source->AllowEmissions(3);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
     while (std::chrono::steady_clock::now() < deadline) {
         const PipelineSnapshot snap = pipeline->GetSnapshot();
@@ -621,6 +632,13 @@ TEST(PipelinePushTest, QueueFullPolicyFrozenOnceAcrossPipelineAndActorsInStart) 
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     sink->Release();
+    // Let the sink consume the message left in the edge before Stop() so the
+    // final ledger is not affected by shutdown backlog clearing.
+    while (sink->received.load(std::memory_order_relaxed) < 2 &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_GE(sink->received.load(std::memory_order_relaxed), 2);
     ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
     const PipelineSnapshot final = pipeline->GetSnapshot();
     ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
