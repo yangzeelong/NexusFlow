@@ -50,7 +50,7 @@
 ```cpp
 nexusflow::PipelineSnapshot snap = pipeline->GetSnapshot();
 std::cout << snap.ToString() << std::endl;
-pipeline->ResetMetrics();   // 只清 maxSize，*Total 不回退
+pipeline->ResetWatermarks();   // 只清 maxSize，*Total 不回退
 ```
 
 ### `EdgeSnapshot`（每条边一份）
@@ -61,7 +61,7 @@ pipeline->ResetMetrics();   // 只清 maxSize，*Total 不回退
 | `to` | `std::string` | 下游模块名 |
 | `capacity` | `std::size_t` | 队列容量，`0` 表示无界 |
 | `size` | `std::size_t` | 此刻积压的消息数 |
-| `maxSize` | `std::size_t` | 自上次 `ResetMetrics()` 以来最深的积压 |
+| `maxSize` | `std::size_t` | 自上次 `ResetWatermarks()` 以来最深的积压 |
 | `pushedTotal` | `std::uint64_t` | 累计 push 成功次数 |
 | `poppedTotal` | `std::uint64_t` | 累计 pop 成功次数 |
 | `droppedTotal` | `std::uint64_t` | 运行期丢在该边上的消息：`kDropCurrent` 拒收（从未进入队列）+ `kDropOldest` 淘汰 |
@@ -75,7 +75,7 @@ pipeline->ResetMetrics();   // 只清 maxSize，*Total 不回退
 | --- | --- |
 | `name` | 模块名 |
 | `processTotal` | `Process` 调用次数：成功与失败都算，Source 空转也算一次；成功数 = `processTotal - failedTotal` |
-| `droppedTotal` | 下游推不进去（队列满/已关闭）而丢掉的消息 + 融合超时丢掉的 |
+| `droppedTotal` | 无法归属到输出边的模块内部丢弃：融合超时、Stop 清理 Join 私有缓存、Pull 后观察到 Stop |
 | `joinExpiredTotal` | `droppedTotal` 的子集：融合分组超时 |
 | `failedTotal` | `processTotal` 的子集：`Process` 抛异常的调用次数（按调用次数算，不按消息数） |
 
@@ -84,7 +84,7 @@ pipeline->ResetMetrics();   // 只清 maxSize，*Total 不回退
 ```text
 source.processTotal >= source 成功产出的条数 + source.droppedTotal   // 空转也计一次调用
 edge.poppedTotal + edge.size <= edge.pushedTotal
-edge.pushedTotal <= edge.poppedTotal + edge.size + edge.discardedTotal
+edge.pushedTotal <= edge.poppedTotal + edge.size + edge.droppedTotal + edge.discardedTotal
 edge.poppedTotal >= sink.processTotal
 ```
 
@@ -99,17 +99,17 @@ Stop 前已取走的消息计入 `droppedTotal` 时才成立，测试里会偶�
 
 ### `PipelineSnapshot`
 
-`name`（图名）+ `edges` + `modules` + `ToString()`（一行，给日志用，**格式不稳定，别解析它**）。
+`name`（图名）+ `edges` + `modules` + `ToString()` / `AppendTo(std::string&)`（一行，给日志用，**格式不稳定，别解析它**）。
 
 ### 读出来的数可能"不真实"
 
 `GetSnapshot()` 先读模块、后读它写出去的那条边。所以能得到的最坏情况是
 "pushed 已经 +1、popped 还没跟上"——一个**从未同时存在**的组合。反过来读就会
 看到凭空出现的消息。要精确对账，先 `Stop()` 并确认它返回 `SUCCESS`、所有 worker 已退出，
-再取（`StopInternal()` 在某个模块停止失败时会提前返回并保持运行，仅「从 `Stop()` 返回」
-不等于管线已静默）。
+再取（若某个模块停止失败，`StopInternal()` 会继续停完其余模块并返回失败码，推迟清队列与
+切换停止态直至重试成功，仅「从 `Stop()` 返回」不等于管线已静默）。
 
-`ResetMetrics()` **只清 water mark**（`maxSize`）；`*Total` 在流水线生命周期内
+`ResetWatermarks()` **只清 water mark**（`maxSize`）；`*Total` 在流水线生命周期内
 永不回退，`Start()` 重新启动也不清零。
 
 ---
@@ -142,11 +142,11 @@ TIMER_STOP_AVERAGE("detect.infer");
 | 字段 | 含义 |
 | --- | --- |
 | `name` | 指标名 |
-| `count` | 累计 item 数（每条样本按 `items` 计数，默认 1；一次 `items=N` 就 +N） |
+| `itemsTotal` | 累计 item 数（每条样本按 `items` 计数，默认 1；一次 `items=N` 就 +N） |
 | `sum` | 所有样本值的累加和（不是 `total`：它是值的累加） |
 | `last` | 最近一次样本的单条值 |
-| `average` / `min` / `max` | 全程的单条样本统计；`average = sum / count` |
-| `p95` / `p99` | 最近 1024 个样本窗口内的分位数，不是全程 |
+| `average` / `min` / `max` | 全程的单条样本统计；`average = sum / itemsTotal` |
+| `p95` / `p99` | 最近滑窗（默认 `kDefaultRecentCapacity = 1024`，可通过 `Metrics(recentCapacity)` 构造参数配置）内的分位数，不是全程 |
 | `windowSamples` / `windowSpanMs` | 该窗口内的样本记录数（不是 item 总数）与墙钟跨度 |
 | `file` / `line` | 第一次测量/样本记录的调用点 |
 
@@ -169,7 +169,7 @@ TIMER_STOP_AVERAGE("detect.infer");
 同一模块在启用 `moduleMetrics` 时还会记录三个累计计数器：
 `<MODULE>_DROPPED`、`<MODULE>_FAILED`、`<MODULE>_JOIN_EXPIRED`。
 它们通过 `Metrics::GetCounter()` / `GetAllCounters()` 读取，不进入样本序列；
-`<MODULE>_PROCESS` 的 `count` 仍表示 `Process()` 调用次数。
+`<MODULE>_PROCESS` 的 `itemsTotal` 仍表示 `Process()` 调用次数。
 
 ### 逐消息计时（Module 私有实现）
 
@@ -188,7 +188,7 @@ nexusflow::Summary a, b;
 GetContext()->GetMetrics().GetSummary("detect.infer", a);
 std::this_thread::sleep_for(std::chrono::seconds(1));
 GetContext()->GetMetrics().GetSummary("detect.infer", b);
-const double itemsPerSecond = static_cast<double>(b.count - a.count);   // Δt = 1 s
+const double itemsPerSecond = static_cast<double>(b.itemsTotal - a.itemsTotal);   // Δt = 1 s
 ```
 
 边缘同理：`(snap2.edges[i].pushedTotal - snap1.edges[i].pushedTotal) / Δt`。
@@ -210,8 +210,8 @@ std::vector<nexusflow::Summary> all = metrics.GetAllSummaries();
 std::vector<double> recent = metrics.GetSamples("detect.frames");
 ```
 
-`Summary` 的 `count` / `sum` / `average` / `min` / `max` 表示累计聚合，
-`p95` / `p99` 与 `windowSamples` / `windowSpanMs` 表示最近 1024 个样本记录窗口；
+`Summary` 的 `itemsTotal` / `sum` / `average` / `min` / `max` 表示累计聚合，
+`p95` / `p99` 与 `windowSamples` / `windowSpanMs` 表示最近滑窗（默认 1024 个样本，构造可配）；
 `file` / `line` 保留第一次记录的调用点。`GetAllSummaries()` 只返回有样本的序列，
 `GetSamples()` 只返回最近窗口内的原始值（按时间顺序）。没有句柄 API：名字就是键，
 所有写入和读取都经 `Metrics` 的单把互斥锁。

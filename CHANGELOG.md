@@ -44,20 +44,30 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `SpscQueue::IsOverwriteOldest()` 与 `SpscQueue::isEventDriven()`。同时删除
   未使用的内部接口（`MessageQueuePtr`）与注释代码块；内部类 `Dispatcher` 的
   构造函数不再接收未使用的 `ViewPtr<Config>` 参数（该类不属于公开 API）。
+- **breaking**：移除内置扩展 `extensions/aifootball`（AI-Football SDK、离线 demo、Python
+  touch-evaluation 工具链）；`-DNEXUSFLOW_EXTENSIONS=aifootball` 现在在配置阶段
+  `FATAL_ERROR`，`extensions/` 只保留扩展机制与文档。
+- **breaking**：删除无参 `PipelineBuilder::Build()`（标记为 `= delete`）；此前该重载仅在
+  运行期打日志并返回 `nullptr`，现在在编译期直接要求传入正数边容量 `Build(capacity)`。
+- **breaking**：删除 `ErrorCode::FAILED_ALREADY_START`，改名为
+  `ErrorCode::FAILED_PREVIOUS_RUN_ACTIVE`（仅在上轮 worker 尚未退出时返回；对运行中的
+  pipeline 再次 `Start()` 仍是幂等 `SUCCESS`）。
 
 ### Added
 
 - 新增 `ErrorCode::FAILED_PIPELINE_NOT_STOPPED`：`DeInit()` 在 Pipeline 仍在运行、Worker
   未退出或上次 `Stop()` 未成功完成时返回该错误，不隐式 Stop、不调用 `Module::DeInit()`、
   不释放初始化资源；成功时按反拓扑顺序 Sink → Source 执行 `Module::DeInit()` 并释放运行时资源。
+- 新增公开 `nexusflow::ToString(ErrorCode)`（`include/nexusflow/ErrorCode.hpp`）：返回错误码的
+  可读名称；越界值返回 `"UNKNOWN_ERROR_CODE"`，不返回 `nullptr`。
 - 新增 `PipelineSnapshot::code` / `msg` 表达本轮执行结果（`Start()` 重置，首个失败的
   Module 调用记录模块名与原因）；`Stop()` 返回值只表示停止操作本身是否完成，Stop 丢弃
   backlog 不判定执行失败。
 - 新增 `ModuleSnapshot::SucceededTotal()`：成功 `Process` 调用数（`processTotal - failedTotal`，
   活快照下钳到 0）。`processTotal` 与 `failedTotal` 仍是两个独立计数器，写入顺序是
   `processTotal` 先、`failedTotal` 后，快照已改为先读 `failedTotal`；精确的成功数只在管线
-  静默时成立——`Stop()` 返回 `SUCCESS` **且**所有 worker 已退出（`StopInternal()` 在某个模块
-  停止失败时会提前返回并保持运行，仅「从 `Stop()` 返回」不构成静默）。
+  静默时成立——`Stop()` 返回 `SUCCESS` **且**所有 worker 已退出（某个模块停止失败时
+  `StopInternal()` 会继续停完其余模块并返回失败码，推迟清队列直至重试成功，仅「从 `Stop()` 返回」不构成静默）。
 - 新增公开扩展点 `nexusflow::CloneAble<T>`：copy-constructible 类型默认以拷贝构造实现
   `Clone`，不可复制类型默认不支持；特殊资源类型通过显式特化提供
   `static T Clone(const T&)`。
@@ -78,7 +88,7 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - 新增示例 `10-payload-lifetime` 与 `11-restart-semantics`：前者让 move-only Payload 跨真实
   pipeline 边传递，演示 fan-out 共享 Holder、分支 `Clone()` 独立写入、以及每个 buffer 只释放
   一次；后者在同一 pipeline 上执行 `Start -> Stop -> Start`，演示停止报告按 run 重置、
-  `*Total` 跨重启不回退、`ResetMetrics()` 只清 water mark。
+  `*Total` 跨重启不回退、`ResetWatermarks()` 只清 water mark。
 - 新增示例 `12-strict-lifecycle`、`13-stop-token`、`14-try-push`、`15-observability`、
   `16-error-paths`：分别演示严格生命周期认证与拒绝、`StopRequested`/`InputStopRequested`/
   `CancelRequested` 的协作停机、`TryPush` 非阻塞注入与 `Push` 背压、per-pipeline 日志
@@ -98,6 +108,16 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   进程级 `Metrics::Instance()`。启用 `moduleMetrics` 的模块自动记录 `<MODULE>_PROCESS` /
   `<MODULE>_WAIT` 计时及 `<MODULE>_DROPPED` / `<MODULE>_FAILED` / `<MODULE>_JOIN_EXPIRED`
   累计计数，不进入样本序列。
+- 新增 `Metrics(std::size_t recentCapacity = kDefaultRecentCapacity)` 构造参数与常量
+  `kDefaultRecentCapacity`（1024），允许按实例配置 p95/p99 滑窗样本容量。
+- 新增 `PipelineSnapshot::AppendTo(std::string&)`，可将单行快照直接追加到调用方已有缓冲，
+  `ToString()` 复用同一实现。
+- 新增 `SendResult`（`include/nexusflow/ModuleTypes.hpp`：`kOk` / `kUnknownPort` /
+  `kQueueFull` / `kClosed`），用于区分 `Module::SendTo()` 的四类结果。
+- 三处工厂方法新增可选错误码出参 `ErrorCode* outCode = nullptr`：
+  `Pipeline::CreateFromYaml()`、`PipelineBuilder::Build()`、`ModuleFactory::CreateModule()`。
+  成功时不修改 `*outCode`，返回 `nullptr` 时写入具体失败原因（如
+  `FAILED_TO_OPEN_FILE`、`UNINITIALIZED_ERROR`、`Configure()` 返回码或 `FAILURE`）。
 
 ### Changed
 
@@ -158,8 +178,9 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `Process` 执行路径计数，不再提供脱离调用的失败上报。`benchmarks` 的 `cov,` 行不再用模块
   调用数推断消息覆盖率，改用边计数。
 - 边统计按「谁观察到事件」拆开记账：队列计数器改名为 `QueueStats`，字段固定为
-  `size` / `capacity` / `highWaterMark` / `pushed` / `popped` / `evictedTotal` /
-  `closedPushRejectedTotal` / `clearedTotal`（删除含义模糊的 `discardedTotal`）。队列只记
+  `size` / `capacity` / `maxSize` / `pushedTotal` / `poppedTotal` / `evictedTotal` /
+  `closedPushRejectedTotal` / `clearedTotal`（删除含义模糊的 `discardedTotal`，并对
+  `highWaterMark`/`pushed`/`popped` 按 `AGENTS.md §5` 统一命名）。队列只记
   客观事实：`push`/`tryPush`/`pushEvictOldest` 保留 `bool`，`clear()` 保留 `void`。
 - `EdgeSnapshot` 新增 `droppedTotal`，并重新定义 `discardedTotal`：
   `droppedTotal = kDropCurrent 拒收 + kDropOldest 淘汰`，
@@ -174,6 +195,33 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   「`Pipeline::Start()` 求值一次并缓存」。`Start()` 在全部 `Module::Init()` 之后运行，因此
   依赖 `Init()` 中写入状态的重写仍然正确；运行期再翻转该判定不再生效。若某个模块需要动态
   切换，必须改为在 `Init()` 之前确定。
+- `SpscQueue` 构造函数在分配 payload 块前检查 `slotCount * stride + alignment - 1` 是否溢出
+  `size_t`，溢出时抛 `std::length_error`。触发条件是 32 位构建 + 64 字节步长 + 大容量
+  （容量超过 2^26 量级）的组合。与之前的行为差异：乘积回绕后分配的块过小，而 `ElementAt()`
+  仍按完整步长推进，属于堆越界（未定义行为），不是一次可捕获的分配失败。
+- **breaking**：`ErrorCode` 由非限定 `enum` 改为强类型 `enum class ErrorCode`，不再隐式转
+  `int`；`FAILED_ALREADY_START` 改名为 `FAILED_PREVIOUS_RUN_ACTIVE`。
+- **breaking**：`Optional<T>` 与 `nullOpt`（`include/nexusflow/common/Optional.hpp`）移入
+  `namespace nexusflow`，不再污染全局命名空间。
+- **breaking**：`Pipeline::Stop()` 在已停止状态下由返回 `ErrorCode::FAILED_ALREADY_STOP`
+  改为幂等返回 `ErrorCode::SUCCESS`（与 `Start()` 在运行中返回 `SUCCESS` 的对称口径一致）。
+- **breaking**：`Pipeline::ResetMetrics()` 改名为 `Pipeline::ResetWatermarks()`，明确只清
+  水位线 `maxSize`，避免与清空全部计数器/样本的 `Metrics::Reset()` 同名混淆。
+- **breaking**：`Message::Borrow<T>()` 与 `Message::Mut<T>()` 在空消息或类型不匹配时改抛
+  `std::logic_error`（原 `std::runtime_error`），与 `Clone()` / 单输出契约异常统一。
+- **breaking**：`Module::SendTo()` 返回值由 `bool` 改为 `SendResult`（区分 `kUnknownPort`、
+  `kQueueFull` 与 `kClosed`）。
+- **breaking**：`Summary::count` 改名为 `Summary::itemsTotal`（`include/nexusflow/Metrics.hpp`），
+  按 `AGENTS.md §5` 区分累计 item 数与窗口样本数 `windowSamples`。
+- `Pipeline::GetThreadPoolStats()` 在 `Stop()` 之后保留本轮最终线程池计数（此前 `Stop()`
+  销毁线程池后恒返回全零），下一次 `Start()` 时清零。
+- `StopInternal()` 在某个模块 `Stop()` 失败后不再提前返回丢下其余健康模块，改为继续停完
+  所有其余模块与共享线程池并返回首个失败错误码，同时推迟 `queue->clear()` 与切到已停止态
+  （`Stop()` 检测到仍有活跃 worker 时允许重试 join，避免并发清队列 UB 或永久卡死在不可
+  `Stop()` / 不可 `DeInit()` 的状态）。
+- 外部注入路径（`Pipeline::Push()` / `TryPush()`）在 `QueueFullPolicy::kDropCurrent` 下因边满
+  拒收时，现在计入对应边的 `EdgeSnapshot::droppedTotal`，与模块 `Dispatcher` 路径口径统一；
+  `kBlock` 下 `TryPush()` 返回 `kQueueFull` 属于调用方主动不等待，不计入 `droppedTotal`。
 
 ### Performance
 
@@ -197,6 +245,18 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   示例改用 `Build(64)`；`PipelineBuilder::Build(int)` 的注释不再声称无参重载是编译错误。
 - 仅初始化、未启动的 pipeline 在析构时不再误报 `Worker ... is still running` WARN；
   YAML 标量解析不再把裸 `+`/`-` 当作整数。
+- 边容量不再溢出成负数：`messageQueueCapacity + kPeerGroupHeadroom` 在接近 `int` 上限时
+  钳到 `std::numeric_limits<int>::max()`；此前回绕成负值会让该边静默退化成无界队列。
+  用户可见入口是 YAML `graph.messageQueueCapacity` 与 `PipelineBuilder::Build(capacity)`。
+- 修复 `Pipeline::GetSnapshot()` / `ResetWatermarks()` / `GetContext()` 与 `Pipeline::DeInit()`
+  并发时的潜在堆 UAF：`Init()` 发布不可变 `SnapshotView`（持有队列、运行时与上下文的
+  `shared_ptr`），`DeInit()` 仅撤回指针，旧读者读完自然释放；同时以原子访问保护 `threadPool`
+  指针，避免 `GetThreadPoolStats()` 与 `Stop()` 竞态。
+- 修复 `SpscQueue::GetStats()` 与 `clear()`/`restart()` 并发读写 `m_pushedBase`/`m_poppedBase`/
+  `m_evictedBase` 的数据竞争，并以冷路径 seqlock 同步 `DiscardBufferedLocked()` 与
+  `PutEvictOldest()` 的 `(m_evictedTotal, m_head)` 更新，确保并发采样下所有 `*Total` 严格单调。
+- 修复 `Module::CommitStagedOutput()` 在 `SendTo()` 遇 `kQueueFull` 丢弃时逐条打印 `LOG_WARN`
+  的问题（遵守 `HARNESS.md §2.3`，高频丢弃只计数与通知 `OnDropped()`，不逐条打日志）。
 
 ### Migration
 
@@ -263,6 +323,30 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   删除 `TimerHandle`/`CounterHandle` 以及 `PipelineContext` 的 `Profiler()`、`Intern()`、
   `Record()`、`GetReportedMetrics()`、`GetReportedMetricCount()`、`FindMetric()`、
   `ForEachMetric()`，改用 `PipelineContext::GetMetrics()`。
+- 隐式 COW → 显式副本：`msg.Mut<T>()` / `msg.MutPtr<T>()` 不再在 Holder 被共享时 detach 出
+  独立载荷，而是直接写当前共享 Payload，所有共享同一 Holder 的 Message 别名都能观察到修改。
+  需要独立数据时先 `msg.Clone()`；先用 `msg.IsCloneable()` 判断该 Payload 类型是否可克隆，
+  不可克隆类型调用 `Clone()` 会抛 `std::logic_error`。原先依赖「`Mut` 自动隔离」的分叉分支
+  必须改成先 `Clone()` 再写。
+- `-DNEXUSFLOW_EXTENSIONS=aifootball` → 无框架侧替代：该扩展已删除，从 1.0.x 迁出的用户需在
+  自己的仓库里维护这份代码；框架侧的 `add_subdirectory(extensions/<name>)` 机制与
+  `-DNEXUSFLOW_EXTENSIONS=<name>` 选项不变，自有扩展放回 `extensions/<name>/` 即可。
+- `ErrorCode` 强类型与改名：裸枚举值（如 `SUCCESS`、`FAILED_ALREADY_START`）→ 作用域写法
+  `ErrorCode::SUCCESS`、`ErrorCode::FAILED_PREVIOUS_RUN_ACTIVE`；需要整数值时显式
+  `static_cast<int>(code)`，打印名称改用 `nexusflow::ToString(code)`。
+- `Pipeline::Stop()` 幂等口径：对未运行/已停止的 pipeline 调用 `Stop()` 不再返回
+  `ErrorCode::FAILED_ALREADY_STOP`，改为返回 `ErrorCode::SUCCESS`。依赖旧返回码判断
+  「是否已停止」的调用方请改为跟踪自身状态或检查 `GetSnapshot()`。
+- `PipelineBuilder::Build()`（无参）→ `Build(edgeQueueCapacity)`（必填正数边容量；无参重载已
+  `= delete`）。
+- `Pipeline::ResetMetrics()` → `Pipeline::ResetWatermarks()`（行为不变，仍只清 `maxSize`）。
+- 全局 `Optional<T>` / `nullOpt` → `nexusflow::Optional<T>` / `nexusflow::nullOpt`。
+- `Message::Borrow<T>()` / `Mut<T>()` 异常类型：`catch (const std::runtime_error&)` →
+  `catch (const std::logic_error&)`（或共同基类 `std::exception`）。
+- `Module::SendTo()` 返回值：`if (SendTo(...))` → `if (SendTo(...) == SendResult::kOk)`，
+  并可区分 `SendResult::kUnknownPort` / `kQueueFull` / `kClosed`。
+- 指标与队列统计字段改名：`Summary::count` → `Summary::itemsTotal`；`QueueStats::highWaterMark` /
+  `pushed` / `popped` → `maxSize` / `pushedTotal` / `poppedTotal`。
 
 ## [2.0.0-preview.1] - 2026-12-04
 

@@ -34,7 +34,7 @@ auto msg2 = nexusflow::MakeMessage(std::vector<int>{1, 2, 3}, "SensorModule");
 #### Immutable Access (Borrowing)
 Use "borrowing" for **read-only** access. This operation is always fast and **never** copies the payload.
 
-*   **`Borrow<T>()`**: Returns a `const` reference. Throws `std::runtime_error` on type mismatch.
+*   **`Borrow<T>()`**: Returns a `const` reference. Throws `std::logic_error` on type mismatch.
 *   **`BorrowPtr<T>()`**: Returns a `const` pointer. Returns `nullptr` on type mismatch (no-throw).
 
 ```cpp
@@ -49,7 +49,7 @@ if (const auto* content_ptr = msg1.BorrowPtr<std::string>()) {
 #### Mutable Access (Mutating)
 Use "mutating" for **read-write** access. This writes the payload held by the message; it does **not** copy it.
 
-*   **`Mut<T>()`**: Returns a non-`const` reference. Throws `std::runtime_error` on type mismatch.
+*   **`Mut<T>()`**: Returns a non-`const` reference. Throws `std::logic_error` on type mismatch.
 *   **`MutPtr<T>()`**: Returns a non-`const` pointer. Returns `nullptr` on type mismatch (no-throw).
 
 ```cpp

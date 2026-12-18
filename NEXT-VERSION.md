@@ -1,8 +1,8 @@
 # 下一版开工单
 
-> **状态**：v2.0.0 开发中。`CMakeLists.txt:3` 的 `project(Nexusflow VERSION 2.0.0)`，
-> 最新 tag 是 `v2.0.0-preview.1`；本版已落地的契约见 [`CHANGELOG.md`](CHANGELOG.md) 的
-> `[Unreleased]`。
+> **状态**：2.0.0 发布准备中（发布候选阶段）。本版契约已全部落在 `CHANGELOG.md` 顶部的
+> 版本节——该节目前仍写作 `[Unreleased]`，发版时整体改名为 `[2.0.0]`。`CMakeLists.txt:3`
+> 的 `project(Nexusflow VERSION 2.0.0)`，最新 tag 是 `v2.0.0-preview.1`。
 >
 > **定位**：这一版还差什么、按什么顺序做。
 > 长期路线图见 [`TODO.md`](TODO.md)；基准数字、测量协议与机器见
@@ -32,8 +32,7 @@
 | 1 | 线程模型：池化 + 模块亲和、P/E 核摆放 | 默认仍是每模块一线程（`src/module/ModuleRuntime.cpp:146`），共享池需显式 `PipelineContext::WithThreadPoolSize()` | 影响面最大，且会碰 `AGENTS.md` §5 的单写者前提与停机 join 顺序 |
 | 2 | Join 分组缓存的外层 map 与峰值内存 | 双层哈希已消失（`RunJoin()` 现在是 `unordered_map<uint64_t, JoinGroup>` + 组内 `vector`），外层仍有每帧哈希/分配 | 收益小于 1，但改动局部 |
 | 3 | 空闲等待的定时器地板 | `sleep_for(sourceIdleMs)`（默认 1 ms）、线程池退避 1 ms、`kParkTimeoutMs` 兜底 | 只影响低速率/空闲路径，可独立验收 |
-| 4 | 快照 `AppendTo(std::string&)`、Metrics 窗口容量可配 | `Stats.hpp` 只有 `ToString()`；`kRecentCapacity = 1024` 是编译期常量 | 纯可观测性打磨 |
-| 5 | 错误上下文 `Result` | `ErrorCode.hpp` 仍是 9 值裸 `enum` | 破坏性变更，走 major，必须排在最后 |
+| 4 | 错误上下文 `Result` | `ErrorCode` 已是 10 值 `enum class` 且有 `ToString()`，三处工厂已支持可选 `ErrorCode* outCode`，仍没有携带字符串上下文的 `Result` | 破坏性变更，走 major，必须排在最后 |
 
 各条的目的、约束与验收口径写在 [`TODO.md`](TODO.md) §2，本文件不重复。
 
@@ -72,4 +71,4 @@
 - **`build/perf-probe` 探针**：仓库内已有 `pipeline_benchmark` 目标，不需要那份副本。
 - **"`docs/` 不入库"**：`docs/` 已入库并受 `tools/check_docs.py` 校验。
 - **1.0.0 时代的基准数字、分支清单与 remote 分支处置**：现值见 `benchmarks/PERFORMANCE*.md`；
-  本地分支/worktree/stash 已在 2026-12-18 决定暂不处置（见 `TODO.md` §2.7）。
+  本地分支/worktree/stash 已在 2026-12-18 决定暂不处置（见 `TODO.md` §2.5）。

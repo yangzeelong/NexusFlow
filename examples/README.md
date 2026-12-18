@@ -17,7 +17,7 @@ with `-DWITH_EXAMPLES=ON` (the default) and land under
 | 8 | [`8-resource-payload`](8-resource-payload/) | A move-only payload that owns a buffer, and `CloneAble<T>` making `Clone()` produce an independent one |
 | 9 | [`9-device-memory-payload`](9-device-memory-payload/) | A payload whose `shared_ptr` points at device memory: payload copies share it, `CloneAble<T>` performs the device copy |
 | 10 | [`10-payload-lifetime`](10-payload-lifetime/) | A payload crossing real pipeline edges: fan-out sharing, branch `Clone()`, and one release |
-| 11 | [`11-restart-semantics`](11-restart-semantics/) | `Start -> Stop -> Start`: per-run execution result, cumulative totals, `ResetMetrics()` water marks |
+| 11 | [`11-restart-semantics`](11-restart-semantics/) | `Start -> Stop -> Start`: per-run execution result, cumulative totals, `ResetWatermarks()` water marks |
 | 12 | [`12-strict-lifecycle`](12-strict-lifecycle/) | Strict preflight certifies a linear `kBlock` run and refuses fan-out / dropping policies |
 | 13 | [`13-stop-waits-for-process`](13-stop-waits-for-process/) | Synchronous `Stop()` waits for an entered `Process()` and discards the backlog |
 | 14 | [`14-try-push`](14-try-push/) | `TryPush` returns `kQueueFull`; `Push` blocks, and the boundary diagnostics |

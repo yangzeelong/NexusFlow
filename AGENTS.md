@@ -16,8 +16,9 @@
 （每个订阅者各拿一份 Message 拷贝；Message 拷贝只是 shared_ptr 引用计数）、
 `Metrics`（`nexusflow::Metrics`，命名计数器 + 样本统计 + p95/p99 滑窗）。
 
-可选功能（AI-Football 算法流水线等）放在 `extensions/<name>/`，通过
-`-DNEXUSFLOW_EXTENSIONS=<name>` 启用。**框架核心不得依赖任何扩展**：核心
+可选功能（算法流水线、硬件适配等）放在 `extensions/<name>/`，通过
+`-DNEXUSFLOW_EXTENSIONS=<name>` 启用；仓库不内置具体扩展，`extensions/` 只提供机制
+与文档。**框架核心不得依赖任何扩展**：核心
 CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体扩展名。
 
 | 路径 | 作用 |
@@ -142,7 +143,7 @@ cmake --build build --config Release --parallel 16
 | `*Total` | **累计计数**："发生了几次"，只增不减；两次快照相减才有意义 | `pushedTotal`、`poppedTotal`、`discardedTotal`、`processTotal`、`droppedTotal`、`joinExpiredTotal`、`failedTotal` |
 | `*Ms` | 毫秒值；**不要**在毫秒值上用 `*Total`——"total 多少毫秒"在 `items` 旁边读起来像计数 | `sumMs`（样本耗时之和）、`avgMs`、`p95Ms`、`p99Ms`、`minMs`、`maxMs`、`windowSpanMs`、`exitLoopMs`、`stopPipelineMs` |
 | 无后缀名词 | 此刻的瞬时值（gauge） | `size`、`capacity` |
-| `max*` | 自上次 `ResetMetrics()` 以来的极值（water mark） | `maxSize` |
+| `max*` | 自上次 `ResetWatermarks()` 以来的极值（water mark） | `maxSize` |
 
 - **`*Total` 只给计数用**。一个"值的累加和"（耗时、字节、像素）用 `*Ms`/`*Bytes` 之类带单位的
   名字，不要写成 `totalMs`：`items` 与它并列时，`totalMs` 会让读者以为"相对谁的 total"，而
@@ -175,9 +176,9 @@ cmake --build build --config Release --parallel 16
   用一次 compare-exchange 把 `m_counterWriters` 由 1 翻到 0，此后
   `CountersAreSingleWriter()` 返回 false。这是**检测**而非约定；正确性不依赖它，因为计数器
   本身已经是原子的。
-- `Pipeline::ResetMetrics()` **只清 water mark**（`maxSize`）；`*Total` 在流水线生命周期内
+- `Pipeline::ResetWatermarks()` **只清 water mark**（`maxSize`）；`*Total` 在流水线生命周期内
   永不回退，重新 `Start()` 也不清零。写新字段时别打破这条。
-- `Metrics::Reset()` 清空该实例的计数器与样本；它与 `Pipeline::ResetMetrics()` 不是同一件事。
+- `Metrics::Reset()` 清空该实例的计数器与样本；它与 `Pipeline::ResetWatermarks()` 不是同一件事。
 - 停机计时（`PipelineSnapshot::stopPipelineMs`、`ModuleSnapshot::exitLoopMs`）是"最近一次停机"
   的描述，**由 `Start()` 清零**：一次运行中的快照不该报上一轮是怎么结束的。它们不是 `*Total`，
   不受上一条约束。
