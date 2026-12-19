@@ -5,9 +5,11 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <vector>
 
 namespace nexusflow {
 
@@ -24,6 +26,9 @@ namespace nexusflow {
  */
 class ModuleFactory {
 public:
+    /// Creator function type: takes a module instance name and returns a Module.
+    using CreatorFunc = std::function<std::shared_ptr<Module>(const std::string&)>;
+
     /**
      * @brief Gets the singleton instance of the factory.
      * @return A reference to the single ModuleFactory instance.
@@ -57,14 +62,35 @@ public:
         static_assert(std::is_constructible<T, std::string>::value,
                       "Registered type must have a public constructor like MyModule(std::string name)");
 
-        m_creators[className] = [](const std::string& instanceName) { return std::make_shared<T>(instanceName); };
+        RegisterCreator(className, [](const std::string& instanceName) { return std::make_shared<T>(instanceName); });
     }
+
+    /**
+     * @brief Registers a dynamic creator callback under @p className.
+     * @details Intended for language bindings and runtime extensions whose module
+     *          classes are not known at C++ compile time. Re-registering an
+     *          existing @p className overwrites the previous creator (the replaced
+     *          creator is destroyed outside the internal lock). Empty @p className
+     *          or empty @p creator is logged and ignored. Thread-safe.
+     */
+    void RegisterCreator(const std::string& className, CreatorFunc creator);
+
+    /**
+     * @brief Removes a previously registered class name. Thread-safe.
+     * @return true if an entry existed and was removed.
+     */
+    bool Unregister(const std::string& className);
+
+    /**
+     * @brief Returns all currently registered class names (sorted). Thread-safe.
+     */
+    std::vector<std::string> ListRegisteredClasses() const;
 
     /**
      * @brief Creates an instance of a registered module using its class name.
      *
      * The module's Configure() runs here, so a created instance is already
-     * configured.
+     * configured. Thread-safe.
      *
      * @param className The string name of the class to instantiate.
      * @param moduleName The unique instance name to pass to the module's constructor.
@@ -74,15 +100,14 @@ public:
      *        of a pre-initialised code and only read it when nullptr comes back.
      * @return A std::shared_ptr to the newly created Module instance, or nullptr
      *         when the class name is not registered (FAILURE), when the creator
-     *         returned nothing (FAILURE), or when Configure() refused the
+     *         returned nothing or threw (FAILURE), or when Configure() refused the
      *         configuration (the code Configure() returned; FAILURE when it threw).
      */
     std::shared_ptr<Module> CreateModule(const std::string& className, const std::string& moduleName,
                                          const Config& config, ErrorCode* outCode = nullptr);
 
 private:
-    // A type alias for the creator function. It takes an instance name.
-    using CreatorFunc = std::function<std::shared_ptr<Module>(const std::string&)>;
+    mutable std::mutex m_mutex;
 
     // A map from class name to its corresponding creator function.
     std::unordered_map<std::string, CreatorFunc> m_creators;

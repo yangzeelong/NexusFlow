@@ -8,3 +8,9 @@ add_subdirectory(
     "${NEXUSFLOW_ROOT_DIR}/vendor/spdlog"
     "${PROJECT_BINARY_DIR}/vendor/spdlog"
 )
+
+# Build static libspdlog with PIC so nexusflow (which links spdlog PUBLIC) can
+# be linked into shared libraries / language extensions on Linux.
+if(TARGET spdlog)
+    set_target_properties(spdlog PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()

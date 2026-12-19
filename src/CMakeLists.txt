@@ -23,6 +23,7 @@ target_include_directories(nexusflow_common INTERFACE
 )
 
 add_library(nexusflow STATIC ${NEXUSFLOW_SRC_FILES})
+set_target_properties(nexusflow PROPERTIES POSITION_INDEPENDENT_CODE ON)
 nexusflow_enable_warnings(nexusflow)
 target_include_directories(nexusflow PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
