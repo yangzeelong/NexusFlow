@@ -5,6 +5,19 @@
 [Semantic Versioning](https://semver.org/)。v1.0.0 起，公开头文件
 (`include/nexusflow/`) 中的 API 按 semver 承诺。
 
+## [Unreleased]
+
+### Added
+
+- 新增 `Pipeline::CreateFromYamlString(content, outCode, sourceLabel)`：支持直接从内存中的
+  YAML / JSON 字符串构建并初始化 Pipeline，无需落地临时文件；错误码与 `CreateFromYaml()`
+  保持一致。
+- 新增 `ModuleFactory::RegisterCreator()`、`ModuleFactory::Unregister()` 与
+  `ModuleFactory::ListRegisteredClasses()`，并为注册表操作增加互斥锁保护，支持语言绑定与
+  扩展在运行期动态注册/查询模块工厂。
+- 为 `nexusflow` 与静态依赖 `spdlog` 启用 `POSITION_INDEPENDENT_CODE ON`，支持在 Linux 平台
+  链接进共享库或语言扩展模块。
+
 ## [2.0.0] - 2026-12-19
 
 Pipeline 生命周期收敛为单一同步、立即停止语义（ADR-0012）：删除 `Cancel()`、Graceful

@@ -12,6 +12,7 @@
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Module.hpp>
@@ -130,39 +131,22 @@ ErrorCode Pipeline::InitWithGraph(std::unique_ptr<Graph> graph) {
     return code;
 }
 
-// --- Public APIs ---
-std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath, ErrorCode* outCode) {
-    // Every refusal below says why. The code is written only on a nullptr return
-    // (and only when the caller asked for it), so a successful call never touches
-    // the caller's variable.
+namespace {
+
+std::unique_ptr<Pipeline> CreatePipelineFromYamlNode(const YAML::Node& root, const std::string& sourceLabel,
+                                                     ErrorCode* outCode,
+                                                     std::function<std::unique_ptr<Pipeline>(int, std::unique_ptr<Graph>,
+                                                                                             ErrorCode&)> buildFn) {
     const auto refuse = [outCode](ErrorCode code) -> std::unique_ptr<Pipeline> {
         if (outCode) {
             *outCode = code;
         }
         return nullptr;
     };
-    // A successful build leaves *outCode alone: the caller's initial value is not
-    // a result the framework has anything to say about.
 
-    YAML::Node root;
-    try {
-        root = YAML::LoadFile(configPath);
-    } catch (const YAML::BadFile& e) {
-        // The file is not there (or is not readable): a different failure from a
-        // file that opens but does not parse.
-        LOG_ERROR("Failed to open YAML file '{}': {}", configPath, e.what());
-        return refuse(ErrorCode::FAILED_TO_OPEN_FILE);
-    } catch (const YAML::Exception& e) {
-        LOG_ERROR("Failed to process YAML file '{}' due to a parsing error: {}", configPath, e.what());
-        return refuse(ErrorCode::UNINITIALIZED_ERROR);
-    } catch (const std::exception& e) {
-        LOG_ERROR("Failed to build a graph from '{}': {}", configPath, e.what());
-        return refuse(ErrorCode::UNINITIALIZED_ERROR);
-    }
-
-    auto graph = graphutils::CreateGraphFromYaml(root, configPath);
+    auto graph = graphutils::CreateGraphFromYaml(root, sourceLabel);
     if (!graph) {
-        LOG_ERROR("Failed to create a pipeline graph from '{}'.", configPath);
+        LOG_ERROR("Failed to create a pipeline graph from '{}'.", sourceLabel);
         return refuse(ErrorCode::UNINITIALIZED_ERROR);
     }
 
@@ -195,7 +179,7 @@ std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath
                 queuePolicy = QueueFullPolicy::kDropOldest;
             } else {
                 LOG_ERROR("graph.queueFullPolicy '{}' is not one of block/drop/dropOldest in '{}'.", name,
-                          configPath);
+                          sourceLabel);
                 return refuse(ErrorCode::FAILURE);
             }
             hasQueuePolicy = true;
@@ -203,31 +187,90 @@ std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath
     } catch (const std::exception& e) {
         LOG_ERROR("Could not read graph.messageQueueCapacity from '{}': {}; refusing to build a pipeline without an "
                   "edge capacity.",
-                  configPath, e.what());
+                  sourceLabel, e.what());
         return refuse(ErrorCode::FAILURE);
     }
 
     if (queueCapacity <= 0) {
         LOG_ERROR("'{}' has no graph.messageQueueCapacity; every pipeline states its own edge queue depth.",
-                  configPath);
+                  sourceLabel);
         return refuse(ErrorCode::FAILURE);
     }
 
-    auto pipeline = std::unique_ptr<Pipeline>(new Pipeline());
-    pipeline->m_pImpl->messageQueueCapacity = queueCapacity;
-    // InitWithGraph() reports the code of the step that actually failed
-    // (UNINITIALIZED_ERROR, FAILURE, a module's own code), so it is passed through
-    // instead of being flattened into one generic reason.
-    const ErrorCode initCode = pipeline->InitWithGraph(std::move(graph));
-    if (initCode != ErrorCode::SUCCESS) {
-        return refuse(initCode);
+    ErrorCode initCode = ErrorCode::SUCCESS;
+    auto pipeline = buildFn(queueCapacity, std::move(graph), initCode);
+    if (!pipeline || initCode != ErrorCode::SUCCESS) {
+        return refuse(initCode != ErrorCode::SUCCESS ? initCode : ErrorCode::FAILURE);
     }
-    // The context only exists after build initialization, so the policy the file
+    // The context only exists after build initialization, so the policy the config
     // declared is applied here, before the caller can Start() the pipeline.
     if (hasQueuePolicy && pipeline->GetContext()) {
         pipeline->GetContext()->WithQueueFullPolicy(queuePolicy);
     }
     return pipeline;
+}
+
+} // namespace
+
+// --- Public APIs ---
+std::unique_ptr<Pipeline> Pipeline::CreateFromYaml(const std::string& configPath, ErrorCode* outCode) {
+    const auto refuse = [outCode](ErrorCode code) -> std::unique_ptr<Pipeline> {
+        if (outCode) {
+            *outCode = code;
+        }
+        return nullptr;
+    };
+
+    YAML::Node root;
+    try {
+        root = YAML::LoadFile(configPath);
+    } catch (const YAML::BadFile& e) {
+        LOG_ERROR("Failed to open YAML file '{}': {}", configPath, e.what());
+        return refuse(ErrorCode::FAILED_TO_OPEN_FILE);
+    } catch (const YAML::Exception& e) {
+        LOG_ERROR("Failed to process YAML file '{}' due to a parsing error: {}", configPath, e.what());
+        return refuse(ErrorCode::UNINITIALIZED_ERROR);
+    } catch (const std::exception& e) {
+        LOG_ERROR("Failed to build a graph from '{}': {}", configPath, e.what());
+        return refuse(ErrorCode::UNINITIALIZED_ERROR);
+    }
+
+    return CreatePipelineFromYamlNode(
+        root, configPath, outCode, [](int queueCapacity, std::unique_ptr<Graph> graph, ErrorCode& initCode) {
+            auto pipeline = std::unique_ptr<Pipeline>(new Pipeline());
+            pipeline->m_pImpl->messageQueueCapacity = queueCapacity;
+            initCode = pipeline->InitWithGraph(std::move(graph));
+            return initCode == ErrorCode::SUCCESS ? std::move(pipeline) : nullptr;
+        });
+}
+
+std::unique_ptr<Pipeline> Pipeline::CreateFromYamlString(const std::string& content, ErrorCode* outCode,
+                                                         const std::string& sourceLabel) {
+    const auto refuse = [outCode](ErrorCode code) -> std::unique_ptr<Pipeline> {
+        if (outCode) {
+            *outCode = code;
+        }
+        return nullptr;
+    };
+
+    YAML::Node root;
+    try {
+        root = YAML::Load(content);
+    } catch (const YAML::Exception& e) {
+        LOG_ERROR("Failed to process YAML/JSON string '{}' due to a parsing error: {}", sourceLabel, e.what());
+        return refuse(ErrorCode::UNINITIALIZED_ERROR);
+    } catch (const std::exception& e) {
+        LOG_ERROR("Failed to build a graph from '{}': {}", sourceLabel, e.what());
+        return refuse(ErrorCode::UNINITIALIZED_ERROR);
+    }
+
+    return CreatePipelineFromYamlNode(
+        root, sourceLabel, outCode, [](int queueCapacity, std::unique_ptr<Graph> graph, ErrorCode& initCode) {
+            auto pipeline = std::unique_ptr<Pipeline>(new Pipeline());
+            pipeline->m_pImpl->messageQueueCapacity = queueCapacity;
+            initCode = pipeline->InitWithGraph(std::move(graph));
+            return initCode == ErrorCode::SUCCESS ? std::move(pipeline) : nullptr;
+        });
 }
 
 ErrorCode Pipeline::Init() {

@@ -71,6 +71,19 @@ public:
      */
     static std::unique_ptr<Pipeline> CreateFromYaml(const std::string& configPath, ErrorCode* outCode = nullptr);
 
+    /**
+     * @brief Builds and initializes a pipeline from an in-memory YAML or JSON string.
+     * @details YAML 1.2 is a superset of JSON, so valid JSON graphs using the same
+     *          schema are accepted directly without writing a temporary file.
+     * @param content YAML or JSON document text.
+     * @param outCode Optional failure reason, following the same contract as
+     *        CreateFromYaml() (left untouched on success).
+     * @param sourceLabel Optional label used in log messages (default "<memory>").
+     * @return The pipeline, or null on failure.
+     */
+    static std::unique_ptr<Pipeline> CreateFromYamlString(const std::string& content, ErrorCode* outCode = nullptr,
+                                                          const std::string& sourceLabel = "<memory>");
+
     ErrorCode Init();
 
     /**
