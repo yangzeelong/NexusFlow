@@ -51,6 +51,27 @@ struct TensorPayload {
     }
 
     std::uintptr_t DataPtrAddress() const noexcept { return reinterpret_cast<std::uintptr_t>(data); }
+
+    bool IsCContiguous() const {
+        if (shape.empty()) {
+            return true;
+        }
+        if (strides.size() != shape.size()) {
+            return false;
+        }
+        std::int64_t expected = 1;
+        for (std::size_t i = shape.size(); i > 0; --i) {
+            const std::size_t dim = shape[i - 1];
+            if (dim == 0) {
+                return true;
+            }
+            if (dim > 1 && strides[i - 1] != expected) {
+                return false;
+            }
+            expected *= static_cast<std::int64_t>(dim);
+        }
+        return true;
+    }
 };
 
 /// Wraps a Python ndarray (NumPy / PyTorch / DLPack-compatible) without copying.
@@ -84,6 +105,9 @@ inline TensorPayload TensorPayloadFromNdArray(const nb::ndarray<>& arr, nb::hand
 
 /// Exposes a TensorPayload as a zero-copy NumPy ndarray view. Caller must hold the GIL.
 inline nb::ndarray<nb::numpy> TensorPayloadToNumpy(const TensorPayload& payload) {
+    if (payload.deviceType != nb::device::cpu::value) {
+        throw std::runtime_error("TensorPayload::as_numpy() only supports CPU tensors");
+    }
     auto* ownerCopy = new std::shared_ptr<void>(payload.owner);
     nb::capsule cap(ownerCopy, [](void* p) noexcept { delete static_cast<std::shared_ptr<void>*>(p); });
     return nb::ndarray<nb::numpy>(payload.data, payload.shape.size(), payload.shape.data(), cap,
@@ -114,16 +138,24 @@ public:
         if (src.dtype != nb::dtype<float>()) {
             throw std::runtime_error("CppTensorScaleModule expects float32 TensorPayload");
         }
+        if (!src.IsCContiguous()) {
+            throw std::runtime_error("CppTensorScaleModule requires a C-contiguous TensorPayload");
+        }
         const std::size_t n = src.NumElements();
+        if (n > 0 && src.data == nullptr) {
+            throw std::runtime_error("CppTensorScaleModule received null data pointer for non-empty tensor");
+        }
         auto outBuf = std::make_shared<std::vector<float>>(n);
-        const auto* inPtr = static_cast<const float*>(src.data);
-        float* outPtr = outBuf->data();
-        for (std::size_t i = 0; i < n; ++i) {
-            outPtr[i] = inPtr[i] * m_factor;
+        if (n > 0) {
+            const auto* inPtr = static_cast<const float*>(src.data);
+            float* outPtr = outBuf->data();
+            for (std::size_t i = 0; i < n; ++i) {
+                outPtr[i] = inPtr[i] * m_factor;
+            }
         }
 
         TensorPayload out;
-        out.data = outPtr;
+        out.data = n > 0 ? outBuf->data() : nullptr;
         out.shape = src.shape;
         // Build C-contiguous element strides.
         out.strides.resize(out.shape.size());

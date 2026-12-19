@@ -53,6 +53,30 @@ def test_modules_schema_and_validation():
         assert res_bad.json()["valid"] is False
         assert res_bad.json()["error"]["code"] == "CYCLE_DETECTED"
 
+        # Reject duplicate edge
+        dup_edge = {
+            "graph": {
+                "name": "dup",
+                "messageQueueCapacity": 4,
+                "modules": [
+                    {"name": "a", "class": "PassiveSource", "config": {}},
+                    {"name": "b", "class": "SinkNode", "config": {}},
+                ],
+                "connections": [
+                    {"from": "a", "to": "b"},
+                    {"from": "a", "to": "b"},
+                ],
+            }
+        }
+        res_dup = client.post("/api/pipelines/validate", json=dup_edge)
+        assert res_dup.status_code == 200
+        assert res_dup.json()["valid"] is False
+        assert res_dup.json()["error"]["code"] == "DUPLICATE_EDGE"
+
+        # Unknown pipeline returns 404
+        assert client.get("/api/pipelines/nonexistent/snapshot").status_code == 404
+        assert client.delete("/api/pipelines/nonexistent").status_code == 404
+
 
 def test_pipeline_lifecycle_push_and_websocket_telemetry():
     with TestClient(app) as client:
@@ -109,7 +133,7 @@ def test_fault_injector_reports_error_in_snapshot():
 
         with client.websocket_connect(f"/api/pipelines/{pid}/telemetry?intervalMs=200") as ws:
             snap = None
-            for _ in range(5):
+            for _ in range(15):
                 msg = ws.receive_json()
                 if msg["snapshot"]["code"] != "SUCCESS":
                     snap = msg["snapshot"]

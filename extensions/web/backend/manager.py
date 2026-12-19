@@ -6,12 +6,14 @@ import json
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import nexusflow as nf
 
 VALID_QUEUE_POLICIES = {"block", "drop", "dropOldest"}
+MAX_EDGE_QUEUE_CAPACITY = 1_000_000
 
 
 def validate_graph_document(doc: Dict[str, Any]) -> Tuple[bool, Optional[Dict[str, Any]]]:
@@ -25,10 +27,10 @@ def validate_graph_document(doc: Dict[str, Any]) -> Tuple[bool, Optional[Dict[st
         return False, {"code": "INVALID_GRAPH", "message": "'graph.name' must be a non-empty string."}
 
     cap = g.get("messageQueueCapacity")
-    if not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0:
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0 or cap > MAX_EDGE_QUEUE_CAPACITY:
         return False, {
             "code": "INVALID_GRAPH",
-            "message": "'graph.messageQueueCapacity' must be a positive integer.",
+            "message": f"'graph.messageQueueCapacity' must be an integer in [1, {MAX_EDGE_QUEUE_CAPACITY}].",
         }
 
     policy = g.get("queueFullPolicy", "block")
@@ -64,6 +66,13 @@ def validate_graph_document(doc: Dict[str, Any]) -> Tuple[bool, Optional[Dict[st
                 "message": f"Unknown module class '{m_cls}' on node '{m_name}'.",
                 "nodeName": m_name,
             }
+        cfg = mod.get("config")
+        if cfg is not None and not isinstance(cfg, dict):
+            return False, {
+                "code": "INVALID_CONFIG",
+                "message": f"Module '{m_name}' config must be an object.",
+                "nodeName": m_name,
+            }
 
     connections = g.get("connections")
     if not isinstance(connections, list) or len(connections) == 0:
@@ -73,7 +82,9 @@ def validate_graph_document(doc: Dict[str, Any]) -> Tuple[bool, Optional[Dict[st
         }
 
     adj: Dict[str, List[str]] = {n: [] for n in seen_names}
+    in_deg: Dict[str, int] = {n: 0 for n in seen_names}
     degree: Dict[str, int] = {n: 0 for n in seen_names}
+    seen_edges = set()
     for conn in connections:
         if not isinstance(conn, dict):
             return False, {"code": "INVALID_EDGE", "message": "Each connection must be an object."}
@@ -90,7 +101,15 @@ def validate_graph_document(doc: Dict[str, Any]) -> Tuple[bool, Optional[Dict[st
                 "message": f"Self-loop detected on module '{src}'.",
                 "nodeName": src,
             }
+        edge_key = (src, dst)
+        if edge_key in seen_edges:
+            return False, {
+                "code": "DUPLICATE_EDGE",
+                "message": f"Duplicate connection '{src} -> {dst}'.",
+            }
+        seen_edges.add(edge_key)
         adj[src].append(dst)
+        in_deg[dst] += 1
         degree[src] += 1
         degree[dst] += 1
 
@@ -102,20 +121,19 @@ def validate_graph_document(doc: Dict[str, Any]) -> Tuple[bool, Optional[Dict[st
                 "nodeName": n,
             }
 
-    # Cycle detection (3-color DFS)
-    color: Dict[str, int] = {n: 0 for n in seen_names}
-
-    def has_cycle(u: str) -> bool:
-        color[u] = 1
+    # Iterative cycle detection (Kahn's algorithm) avoids recursion depth limits.
+    queue: Deque[str] = deque(n for n, d in in_deg.items() if d == 0)
+    visited = 0
+    while queue:
+        u = queue.popleft()
+        visited += 1
         for v in adj[u]:
-            if color[v] == 1 or (color[v] == 0 and has_cycle(v)):
-                return True
-        color[u] = 2
-        return False
+            in_deg[v] -= 1
+            if in_deg[v] == 0:
+                queue.append(v)
 
-    for n in seen_names:
-        if color[n] == 0 and has_cycle(n):
-            return False, {"code": "CYCLE_DETECTED", "message": "Graph contains a cycle (must be a DAG)."}
+    if visited != len(seen_names):
+        return False, {"code": "CYCLE_DETECTED", "message": "Graph contains a cycle (must be a DAG)."}
 
     return True, None
 
@@ -129,15 +147,15 @@ class ManagedPipeline:
     state: str = "created"  # created | running | stopped | failed
     initialized: bool = False
     created_at_ms: int = field(default_factory=lambda: int(time.time() * 1000))
-    events: List[Dict[str, Any]] = field(default_factory=list)
-    logs: List[Dict[str, Any]] = field(default_factory=list)
+    events: Deque[Dict[str, Any]] = field(default_factory=lambda: deque(maxlen=200))
+    logs: Deque[Dict[str, Any]] = field(default_factory=lambda: deque(maxlen=200))
+    lock: threading.Lock = field(default_factory=threading.Lock)
     _log_lock: threading.Lock = field(default_factory=threading.Lock)
     _log_seq: int = 0
+    _last_recorded_error: str = ""
 
     def add_event(self, level: str, message: str) -> None:
         self.events.append({"tsMs": int(time.time() * 1000), "level": level, "message": message})
-        if len(self.events) > 200:
-            self.events.pop(0)
 
     def append_cpp_log(self, record: Dict[str, Any]) -> None:
         level = record.get("level", "INFO")
@@ -153,12 +171,11 @@ class ManagedPipeline:
                     "message": record.get("message", ""),
                 }
             )
-            if len(self.logs) > 200:
-                self.logs.pop(0)
 
     def recent_logs(self, limit: int = 50) -> List[Dict[str, Any]]:
         with self._log_lock:
-            return list(self.logs[-limit:])
+            items = list(self.logs)
+        return items[-limit:]
 
 
 class PipelineManager:
@@ -176,7 +193,7 @@ class PipelineManager:
         json_text = json.dumps(graph_doc)
         name = graph_doc["graph"]["name"]
         pipe = nf.Pipeline.create_from_string(json_text, source_label=f"<web:{name}>")
-        if graph_doc["graph"].get("enableMessageMetrics"):
+        if graph_doc["graph"].get("enableMessageMetrics") and pipe.context is not None:
             pipe.context.enable_message_metrics(True)
 
         pid = uuid.uuid4().hex[:10]
@@ -191,16 +208,19 @@ class PipelineManager:
     def list_all(self) -> List[Dict[str, Any]]:
         with self._lock:
             items = list(self._pipelines.values())
-        return [
-            {
-                "pipelineId": m.pipeline_id,
-                "name": m.name,
-                "state": m.state,
-                "createdAtMs": m.created_at_ms,
-                "edgeCapacity": m.pipeline.edge_capacity,
-            }
-            for m in items
-        ]
+        result = []
+        for m in items:
+            with m.lock:
+                result.append(
+                    {
+                        "pipelineId": m.pipeline_id,
+                        "name": m.name,
+                        "state": m.state,
+                        "createdAtMs": m.created_at_ms,
+                        "edgeCapacity": m.pipeline.edge_capacity,
+                    }
+                )
+        return result
 
     def get(self, pipeline_id: str) -> Optional[ManagedPipeline]:
         with self._lock:
@@ -210,58 +230,68 @@ class PipelineManager:
         managed = self.get(pipeline_id)
         if managed is None:
             raise KeyError(pipeline_id)
-        if not managed.initialized:
-            code = managed.pipeline.init()
+        with managed.lock:
+            if not managed.initialized:
+                code = managed.pipeline.init()
+                if code != nf.ErrorCode.SUCCESS:
+                    managed.state = "failed"
+                    managed.add_event("ERROR", f"Init failed: {code}")
+                    raise RuntimeError(f"Pipeline.init() failed: {code}")
+                managed.initialized = True
+            code = managed.pipeline.start()
             if code != nf.ErrorCode.SUCCESS:
                 managed.state = "failed"
-                managed.add_event("ERROR", f"Init failed: {code}")
-                raise RuntimeError(f"Pipeline.init() failed: {code}")
-            managed.initialized = True
-        code = managed.pipeline.start()
-        if code != nf.ErrorCode.SUCCESS:
-            managed.state = "failed"
-            managed.add_event("ERROR", f"Start failed: {code}")
-            raise RuntimeError(f"Pipeline.start() failed: {code}")
-        managed.state = "running"
-        managed.add_event("INFO", "Pipeline started.")
-        return {"pipelineId": pipeline_id, "state": managed.state}
+                managed.add_event("ERROR", f"Start failed: {code}")
+                raise RuntimeError(f"Pipeline.start() failed: {code}")
+            managed.state = "running"
+            managed._last_recorded_error = ""
+            managed.add_event("INFO", "Pipeline started.")
+            return {"pipelineId": pipeline_id, "state": managed.state}
 
     def stop(self, pipeline_id: str) -> Dict[str, Any]:
         managed = self.get(pipeline_id)
         if managed is None:
             raise KeyError(pipeline_id)
-        code = managed.pipeline.stop()
-        managed.state = "stopped" if code == nf.ErrorCode.SUCCESS else "failed"
-        snap = managed.pipeline.get_snapshot().to_dict()
-        managed.add_event("INFO", f"Pipeline stopped in {snap['stopPipelineMs']} ms (result={snap['code']}).")
-        return {"pipelineId": pipeline_id, "state": managed.state, "snapshot": snap}
+        with managed.lock:
+            code = managed.pipeline.stop()
+            managed.state = "stopped" if code == nf.ErrorCode.SUCCESS else "failed"
+            snap = managed.pipeline.get_snapshot().to_dict()
+            managed.add_event("INFO", f"Pipeline stopped in {snap['stopPipelineMs']} ms (result={snap['code']}).")
+            return {"pipelineId": pipeline_id, "state": managed.state, "snapshot": snap}
 
     def push(self, pipeline_id: str, source_name: str, payload: Any) -> Dict[str, Any]:
         managed = self.get(pipeline_id)
         if managed is None:
             raise KeyError(pipeline_id)
         res = managed.pipeline.push(source_name, nf.Message(payload, source="web_push"))
-        managed.add_event("INFO", f"Pushed to '{source_name}' -> {res.name}")
+        with managed.lock:
+            managed.add_event("INFO", f"Pushed to '{source_name}' -> {res.name}")
         return {"pipelineId": pipeline_id, "sourceName": source_name, "result": res.name}
 
     def snapshot(self, pipeline_id: str) -> Dict[str, Any]:
         managed = self.get(pipeline_id)
         if managed is None:
             raise KeyError(pipeline_id)
-        snap = managed.pipeline.get_snapshot().to_dict()
-        ctx = managed.pipeline.context
-        metrics = ctx.metrics.to_dict() if ctx is not None else {"counters": {}, "summaries": {}}
-        if managed.state == "running" and snap["code"] != "SUCCESS":
-            managed.add_event("ERROR", f"Run error: {snap['msg']}")
+        with managed.lock:
+            snap = managed.pipeline.get_snapshot().to_dict()
+            ctx = managed.pipeline.context
+            metrics = ctx.metrics.to_dict() if ctx is not None else {"counters": {}, "summaries": {}}
+            if managed.state == "running" and snap["code"] != "SUCCESS":
+                err_msg = snap.get("msg") or snap["code"]
+                if err_msg != managed._last_recorded_error:
+                    managed._last_recorded_error = err_msg
+                    managed.add_event("ERROR", f"Run error: {err_msg}")
+            events = list(managed.events)[-20:]
+            state = managed.state
         return {
             "type": "snapshot",
             "tsMs": int(time.time() * 1000),
             "pipelineId": pipeline_id,
-            "state": managed.state,
+            "state": state,
             "snapshot": snap,
             "metrics": metrics,
             "logs": managed.recent_logs(50),
-            "events": list(managed.events[-20:]),
+            "events": events,
         }
 
     def delete(self, pipeline_id: str) -> None:
@@ -269,10 +299,11 @@ class PipelineManager:
             managed = self._pipelines.pop(pipeline_id, None)
         if managed is None:
             raise KeyError(pipeline_id)
-        managed.pipeline.stop()
-        if managed.pipeline.context is not None:
-            managed.pipeline.context.set_log_callback(None)
-        managed.pipeline.deinit()
+        with managed.lock:
+            managed.pipeline.stop()
+            if managed.pipeline.context is not None:
+                managed.pipeline.context.set_log_callback(None)
+            managed.pipeline.deinit()
 
     def shutdown_all(self) -> None:
         with self._lock:
@@ -280,7 +311,10 @@ class PipelineManager:
             self._pipelines.clear()
         for managed in items:
             try:
-                managed.pipeline.stop()
-                managed.pipeline.deinit()
+                with managed.lock:
+                    managed.pipeline.stop()
+                    if managed.pipeline.context is not None:
+                        managed.pipeline.context.set_log_callback(None)
+                    managed.pipeline.deinit()
             except Exception:
                 pass

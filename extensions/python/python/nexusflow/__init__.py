@@ -28,7 +28,30 @@ from ._nexusflow import (
     unregister_module_class,
 )
 from .decorators import list_modules_schema, module, unregister_module
-from .lifecycle import track_pipeline
+from .lifecycle import (
+    track_pipeline,
+    track_registered_module_class,
+    untrack_registered_module_class,
+)
+
+# Wrap direct factory registration so all Python-registered classes are cleaned
+# up before Py_Finalize().
+_orig_register_module_class = register_module_class
+_orig_unregister_module_class = unregister_module_class
+
+
+def _tracked_register_module_class(class_name: str, module_class: object) -> None:
+    _orig_register_module_class(class_name, module_class)
+    track_registered_module_class(class_name)
+
+
+def _tracked_unregister_module_class(class_name: str) -> bool:
+    untrack_registered_module_class(class_name)
+    return _orig_unregister_module_class(class_name)
+
+
+register_module_class = _tracked_register_module_class
+unregister_module_class = _tracked_unregister_module_class
 
 # Wrap Pipeline construction entry points so every created Pipeline is tracked
 # by the atexit guard (ensuring clean stop/deinit before CPython finalizes).

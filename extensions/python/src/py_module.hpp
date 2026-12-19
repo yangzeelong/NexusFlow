@@ -55,6 +55,7 @@ public:
 class PyModuleTrampoline : public PyModuleBase {
 public:
     NB_TRAMPOLINE(PyModuleBase, 8);
+    ~PyModuleTrampoline() override;
 
     ErrorCode Configure(const Config& config) override;
     ErrorCode Init() override;

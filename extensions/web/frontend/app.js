@@ -141,7 +141,14 @@ function renderPalette() {
     for (const s of items) {
       const card = document.createElement("div");
       card.className = "palette-item";
-      card.innerHTML = `<div class="mod-name">${s.type}</div><div class="mod-desc">${s.description || ""}</div>`;
+      const nameDiv = document.createElement("div");
+      nameDiv.className = "mod-name";
+      nameDiv.textContent = s.type;
+      const descDiv = document.createElement("div");
+      descDiv.className = "mod-desc";
+      descDiv.textContent = s.description || "";
+      card.appendChild(nameDiv);
+      card.appendChild(descDiv);
       card.onclick = () => addNodeFromSchema(s);
       container.appendChild(card);
     }
@@ -178,18 +185,39 @@ function renderNodes() {
       ? `ok:${tele.succeededTotal}${rateStr} err:${tele.failedTotal}`
       : "ready";
 
-    node.innerHTML = `
-      <div class="port port-in" data-port="in"></div>
-      <div class="node-header">
-        <div class="node-title">${mod.name}</div>
-        <div class="node-type">${mod.class}</div>
-      </div>
-      <div class="node-body">
-        <span>${Object.keys(mod.config).length} params</span>
-        <span class="node-metrics">${metricText}</span>
-      </div>
-      <div class="port port-out" data-port="out"></div>
-    `;
+    const portIn = document.createElement("div");
+    portIn.className = "port port-in";
+    portIn.dataset.port = "in";
+
+    const header = document.createElement("div");
+    header.className = "node-header";
+    const titleDiv = document.createElement("div");
+    titleDiv.className = "node-title";
+    titleDiv.textContent = mod.name;
+    const typeDiv = document.createElement("div");
+    typeDiv.className = "node-type";
+    typeDiv.textContent = mod.class;
+    header.appendChild(titleDiv);
+    header.appendChild(typeDiv);
+
+    const bodyDiv = document.createElement("div");
+    bodyDiv.className = "node-body";
+    const paramSpan = document.createElement("span");
+    paramSpan.textContent = `${Object.keys(mod.config).length} params`;
+    const metricsSpan = document.createElement("span");
+    metricsSpan.className = "node-metrics";
+    metricsSpan.textContent = metricText;
+    bodyDiv.appendChild(paramSpan);
+    bodyDiv.appendChild(metricsSpan);
+
+    const portOut = document.createElement("div");
+    portOut.className = "port port-out";
+    portOut.dataset.port = "out";
+
+    node.appendChild(portIn);
+    node.appendChild(header);
+    node.appendChild(bodyDiv);
+    node.appendChild(portOut);
 
     node.addEventListener("mousedown", (ev) => {
       if (ev.target.classList.contains("port")) return;
@@ -309,20 +337,48 @@ function renderInspector() {
   const mod = state.graph.modules.find((m) => m.name === state.selectedNodeName);
   if (!mod) {
     title.textContent = "Graph Settings";
-    body.innerHTML = `
-      <div class="field"><label>Graph Name</label><input id="gName" value="${state.graph.name}" /></div>
-      <div class="field"><label>Edge Queue Capacity</label><input id="gCap" type="number" min="1" value="${state.graph.messageQueueCapacity}" /></div>
-      <div class="field"><label>Queue Full Policy</label>
-        <select id="gPolicy">
-          <option value="block" ${state.graph.queueFullPolicy === "block" ? "selected" : ""}>block</option>
-          <option value="drop" ${state.graph.queueFullPolicy === "drop" ? "selected" : ""}>drop</option>
-          <option value="dropOldest" ${state.graph.queueFullPolicy === "dropOldest" ? "selected" : ""}>dropOldest</option>
-        </select>
-      </div>
-    `;
-    el("gName").oninput = (e) => (state.graph.name = e.target.value);
-    el("gCap").oninput = (e) => (state.graph.messageQueueCapacity = Math.max(1, parseInt(e.target.value || "1", 10)));
-    el("gPolicy").onchange = (e) => (state.graph.queueFullPolicy = e.target.value);
+
+    const fName = document.createElement("div");
+    fName.className = "field";
+    const lName = document.createElement("label");
+    lName.textContent = "Graph Name";
+    const iName = document.createElement("input");
+    iName.value = state.graph.name;
+    iName.oninput = (e) => (state.graph.name = e.target.value);
+    fName.appendChild(lName);
+    fName.appendChild(iName);
+
+    const fCap = document.createElement("div");
+    fCap.className = "field";
+    const lCap = document.createElement("label");
+    lCap.textContent = "Edge Queue Capacity";
+    const iCap = document.createElement("input");
+    iCap.type = "number";
+    iCap.min = "1";
+    iCap.value = String(state.graph.messageQueueCapacity);
+    iCap.oninput = (e) => (state.graph.messageQueueCapacity = Math.max(1, parseInt(e.target.value || "1", 10)));
+    fCap.appendChild(lCap);
+    fCap.appendChild(iCap);
+
+    const fPol = document.createElement("div");
+    fPol.className = "field";
+    const lPol = document.createElement("label");
+    lPol.textContent = "Queue Full Policy";
+    const sPol = document.createElement("select");
+    for (const optVal of ["block", "drop", "dropOldest"]) {
+      const opt = document.createElement("option");
+      opt.value = optVal;
+      opt.textContent = optVal;
+      opt.selected = state.graph.queueFullPolicy === optVal;
+      sPol.appendChild(opt);
+    }
+    sPol.onchange = (e) => (state.graph.queueFullPolicy = e.target.value);
+    fPol.appendChild(lPol);
+    fPol.appendChild(sPol);
+
+    body.appendChild(fName);
+    body.appendChild(fCap);
+    body.appendChild(fPol);
     return;
   }
 
@@ -331,9 +387,15 @@ function renderInspector() {
 
   const nameField = document.createElement("div");
   nameField.className = "field";
-  nameField.innerHTML = `<label>Instance Name</label><input id="nName" value="${mod.name}" ${state.running ? "disabled" : ""} />`;
+  const nameLabel = document.createElement("label");
+  nameLabel.textContent = "Instance Name";
+  const nameInput = document.createElement("input");
+  nameInput.value = mod.name;
+  nameInput.disabled = state.running;
+  nameField.appendChild(nameLabel);
+  nameField.appendChild(nameInput);
   body.appendChild(nameField);
-  el("nName").onchange = (e) => {
+  nameInput.onchange = (e) => {
     const newName = e.target.value.trim();
     if (!newName || state.graph.modules.some((m) => m.name === newName)) {
       e.target.value = mod.name;
@@ -353,14 +415,20 @@ function renderInspector() {
     const f = document.createElement("div");
     f.className = "field";
     const val = mod.config[p.name] !== undefined ? mod.config[p.name] : p.default ?? "";
-    const inputType = p.type === "int" || p.type === "float" ? "number" : "text";
-    f.innerHTML = `<label>${p.name} (${p.type})</label><input type="${inputType}" step="any" value="${val}" ${state.running ? "disabled" : ""} />`;
-    const inp = f.querySelector("input");
+    const lbl = document.createElement("label");
+    lbl.textContent = `${p.name} (${p.type})`;
+    const inp = document.createElement("input");
+    inp.type = p.type === "int" || p.type === "float" ? "number" : "text";
+    inp.step = "any";
+    inp.value = String(val);
+    inp.disabled = state.running;
     inp.oninput = (e) => {
       if (p.type === "int") mod.config[p.name] = parseInt(e.target.value || "0", 10);
       else if (p.type === "float") mod.config[p.name] = parseFloat(e.target.value || "0");
       else mod.config[p.name] = e.target.value;
     };
+    f.appendChild(lbl);
+    f.appendChild(inp);
     body.appendChild(f);
   }
 
@@ -449,23 +517,31 @@ function connectTelemetry(pipelineId) {
 
 async function handleStart() {
   showError(null);
+  let createdId = null;
   try {
     const created = await apiJson("/api/pipelines", {
       method: "POST",
       body: JSON.stringify(buildGraphDocument()),
     });
-    state.pipelineId = created.pipelineId;
+    createdId = created.pipelineId;
+    state.pipelineId = createdId;
     state.prevModuleTotals = {};
     state.prevSnapTsMs = 0;
     state.moduleRates = {};
     state.lastLogSeq = 0;
-    await apiJson(`/api/pipelines/${state.pipelineId}/start`, { method: "POST" });
+    await apiJson(`/api/pipelines/${createdId}/start`, { method: "POST" });
     state.running = true;
     setRunState("RUNNING", "running");
-    appendLog("INFO", `Started pipeline '${created.name}' (id=${created.pipelineId}).`);
-    connectTelemetry(state.pipelineId);
+    appendLog("INFO", `Started pipeline '${created.name}' (id=${createdId}).`);
+    connectTelemetry(createdId);
     renderInspector();
   } catch (err) {
+    if (createdId) {
+      try {
+        await apiJson(`/api/pipelines/${createdId}`, { method: "DELETE" });
+      } catch (_) {}
+      state.pipelineId = null;
+    }
     showError(err.message);
     appendLog("ERROR", err.message);
   }
@@ -546,23 +622,46 @@ async function bootstrap() {
 
   el("btnExport").onclick = () => {
     const blob = new Blob([JSON.stringify(buildGraphDocument(), null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `${state.graph.name || "pipeline"}.json`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  el("btnImport").onclick = () => el("fileInput").click();
+  el("btnImport").onclick = () => {
+    if (state.running) {
+      appendLog("ERROR", "Stop the running pipeline before importing JSON.");
+      return;
+    }
+    el("fileInput").click();
+  };
   el("fileInput").onchange = async (e) => {
     const file = e.target.files[0];
+    e.target.value = "";
     if (!file) return;
-    const text = await file.text();
-    const doc = JSON.parse(text);
-    if (doc.graph) {
+    try {
+      const text = await file.text();
+      const doc = JSON.parse(text);
+      if (!doc || !doc.graph || !Array.isArray(doc.graph.modules)) {
+        throw new Error("Invalid JSON graph: missing graph.modules array.");
+      }
+      doc.graph.modules = doc.graph.modules.map((m, i) => ({
+        name: String(m.name || `node_${i + 1}`),
+        class: String(m.class || ""),
+        config: m.config && typeof m.config === "object" ? m.config : {},
+        ui: m.ui && typeof m.ui === "object" ? m.ui : { x: 60 + i * 240, y: 120 },
+      }));
+      doc.graph.connections = Array.isArray(doc.graph.connections) ? doc.graph.connections : [];
       state.graph = doc.graph;
       state.selectedNodeName = null;
+      showError(null);
       renderAll();
       appendLog("INFO", `Imported graph '${doc.graph.name}'.`);
+    } catch (err) {
+      showError(err.message);
+      appendLog("ERROR", `Import failed: ${err.message}`);
     }
   };
 }

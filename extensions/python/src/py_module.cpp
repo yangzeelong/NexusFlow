@@ -147,7 +147,17 @@ Config PyDictToConfig(nb::handle obj) {
     return cfg;
 }
 
+PyModuleTrampoline::~PyModuleTrampoline() {
+    if (m_registeredCtx) {
+        UntrackPyModuleContext(m_registeredCtx);
+        m_registeredCtx = nullptr;
+    }
+}
+
 ErrorCode PyModuleTrampoline::Configure(const Config& config) {
+    if (!Py_IsInitialized()) {
+        return ErrorCode::SUCCESS;
+    }
     nb::gil_scoped_acquire gil;
     try {
         nb::object self = nb::find(static_cast<PyModuleBase*>(this));
@@ -168,6 +178,9 @@ ErrorCode PyModuleTrampoline::Configure(const Config& config) {
 }
 
 ErrorCode PyModuleTrampoline::Init() {
+    if (!Py_IsInitialized()) {
+        return ErrorCode::FAILURE;
+    }
     auto ctx = GetContext();
     if (ctx) {
         m_registeredCtx = ctx.get();
@@ -179,13 +192,18 @@ ErrorCode PyModuleTrampoline::Init() {
         if (!self.is_valid()) {
             return ErrorCode::SUCCESS;
         }
+        ErrorCode result = ErrorCode::SUCCESS;
         if (nb::hasattr(self, "init")) {
             nb::object ret = self.attr("init")();
             if (!ret.is_none() && nb::isinstance<ErrorCode>(ret)) {
-                return nb::cast<ErrorCode>(ret);
+                result = nb::cast<ErrorCode>(ret);
             }
         }
-        return ErrorCode::SUCCESS;
+        if (result != ErrorCode::SUCCESS && m_registeredCtx) {
+            UntrackPyModuleContext(m_registeredCtx);
+            m_registeredCtx = nullptr;
+        }
+        return result;
     } catch (const nb::python_error& err) {
         if (m_registeredCtx) {
             UntrackPyModuleContext(m_registeredCtx);
@@ -239,13 +257,18 @@ bool PyModuleTrampoline::IsPassiveSource() const {
 }
 
 void PyModuleTrampoline::Process(Message& inputMessage) {
+    if (!Py_IsInitialized()) {
+        return;
+    }
     nb::gil_scoped_acquire gil;
     try {
         nb::object self = nb::find(static_cast<PyModuleBase*>(this));
         if (!self.is_valid()) {
             throw std::runtime_error("Python Module instance is no longer valid");
         }
-        self.attr("process")(nb::cast(&inputMessage, nb::rv_policy::reference));
+        // Pass Message by value (copies only the internal shared_ptr control block,
+        // still zero-copy for the payload) so Python modules may safely retain `msg`.
+        self.attr("process")(nb::cast(inputMessage));
     } catch (const nb::python_error& err) {
         throw std::runtime_error(FormatPythonErrorLocked(err));
     }

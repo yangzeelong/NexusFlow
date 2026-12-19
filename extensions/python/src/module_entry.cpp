@@ -489,6 +489,9 @@ NB_MODULE(_nexusflow, m) {
                 if (callback.is_none()) {
                     self.SetSink(nullptr);
                 } else {
+                    if (!PyCallable_Check(callback.ptr())) {
+                        throw nb::type_error("set_log_callback expects a callable or None");
+                    }
                     self.SetSink(std::make_shared<PyCallbackLogSink>(std::move(callback)));
                 }
                 return self;
@@ -518,8 +521,9 @@ NB_MODULE(_nexusflow, m) {
     nb::class_<PyModuleBase, Module, PyModuleTrampoline>(m, "Module")
         .def(nb::init<std::string>(), nb::arg("name"))
         .def_prop_ro("name", &PyModuleBase::GetModuleName)
-        .def("broadcast", &PyModuleBase::PyBroadcast, nb::arg("msg"))
-        .def("send_to", &PyModuleBase::PySendTo, nb::arg("output_name"), nb::arg("msg"))
+        .def("broadcast", &PyModuleBase::PyBroadcast, nb::arg("msg"), nb::call_guard<nb::gil_scoped_release>())
+        .def("send_to", &PyModuleBase::PySendTo, nb::arg("output_name"), nb::arg("msg"),
+             nb::call_guard<nb::gil_scoped_release>())
         .def("report_blocked_wait_ended", &PyModuleBase::PyReportBlockedWaitEnded)
         .def("get_context", &PyModuleBase::GetContext);
 

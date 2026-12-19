@@ -138,10 +138,12 @@ async def telemetry_ws(websocket: WebSocket, pipeline_id: str, intervalMs: int =
         return
     try:
         while True:
-            if manager.get(pipeline_id) is None:
+            try:
+                payload = manager.snapshot(pipeline_id)
+            except KeyError:
                 await websocket.send_json({"type": "closed", "message": "Pipeline deleted"})
                 break
-            await websocket.send_json(manager.snapshot(pipeline_id))
+            await websocket.send_json(payload)
             await asyncio.sleep(intervalMs / 1000.0)
     except WebSocketDisconnect:
         pass

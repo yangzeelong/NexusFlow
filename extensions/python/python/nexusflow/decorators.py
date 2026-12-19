@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional, Type
 
 from . import _nexusflow as _nf
+from .lifecycle import track_registered_module_class, untrack_registered_module_class
 
 _SCHEMA_REGISTRY: Dict[str, Dict[str, Any]] = {}
 
@@ -20,6 +21,7 @@ def module(
     def decorator(cls: Type[_nf.Module]) -> Type[_nf.Module]:
         class_name = name or cls.__name__
         _nf.register_module_class(class_name, cls)
+        track_registered_module_class(class_name)
         _SCHEMA_REGISTRY[class_name] = {
             "type": class_name,
             "category": category,
@@ -35,6 +37,7 @@ def module(
 def unregister_module(class_name: str) -> bool:
     """Unregister a module class from both C++ ModuleFactory and Python schema registry."""
     _SCHEMA_REGISTRY.pop(class_name, None)
+    untrack_registered_module_class(class_name)
     return _nf.unregister_module_class(class_name)
 
 
