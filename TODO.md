@@ -2,7 +2,6 @@
 
 本文只放**长期路线图**：已完成结论、当前待办、改代码前的经验。
 
-- 下一版还差什么、按什么顺序做 → [`NEXT-VERSION.md`](NEXT-VERSION.md)
 - 基准数字、测量协议与测量机器 → [`benchmarks/README.md`](benchmarks/README.md)
 - 构建/测试命令、用例基线、硬规则 → [`AGENTS.md`](AGENTS.md)
 - 变更历史 → [`CHANGELOG.md`](CHANGELOG.md)
@@ -44,7 +43,7 @@ edge.poppedTotal + edge.size <= edge.pushedTotal <= edge.poppedTotal + edge.size
 - 现状：`ModuleRuntime::Start()` 默认创建专属线程；共享池只在显式调用
   `PipelineContext::WithThreadPoolSize()` 时启用。池化与模块固定槽位亲和已经实现（见
   [`docs/design/thread-pool.md`](docs/design/thread-pool.md)），尚未改变默认策略。
-- 剩余待做：按 P 核/E 核摆放、是否默认开启、join 模块是否入池的评估。
+- 剩余待做：v2.1 可评估按权重或显式槽位绑定（如避免 `kContiguous` 把两个计算 stage 合并到同一槽位）、按 P 核/E 核摆放、是否默认开启、join 模块是否入池的评估。
 - 约束：必须保住 `AGENTS.md` §5 的"每计数器单写者"前提，以及停机时关闭入口/队列、等待在飞
   Push 与已进入 `Process()` 的顺序。
 - 验收：同机、同 commit 的线程数/吞吐曲线；`ThreadPoolTest` / `WorkerBehaviorTest` /
@@ -64,16 +63,11 @@ edge.poppedTotal + edge.size <= edge.pushedTotal <= edge.poppedTotal + edge.size
 - 待做：空闲等待换成高精度可等待定时器（Windows）/ `eventfd`（Linux），正常唤醒走事件，超时只兜底。
 - 验收：100 msg/s 持续 30 s，p99 < 2 ms。
 
-### 2.4 错误上下文（`Result`）
+### 2.4 明确不做
 
-- 现状：`include/nexusflow/ErrorCode.hpp` 已是 10 值 `enum class` 且有 `ToString()`，三处工厂已支持可选
-  `ErrorCode* outCode`；`Init/Start/Stop/DeInit` 仍只返回 `ErrorCode`。
-- 待做：引入携带上下文的 `Result`。**破坏性变更**，走 major 版本，同步改 `PipelineBuilder`、
-  `examples/`、扩展与全部用例。
-- 未确认：是否仍用"源码内化 `yangzeelong/Containers`"的方案，见 [`NEXT-VERSION.md`](NEXT-VERSION.md) 决策节。
-
-### 2.5 明确不做
-
+- **错误上下文 `Result` 包装**：v2.0.0 明确不引入；沿用强类型 `enum class ErrorCode` + `ToString(ErrorCode)` + 三处工厂的可选 `ErrorCode* outCode`。
+- **边计数改名（`pushedTotal`/`poppedTotal` → `enqueuedTotal`/`dequeuedTotal`）**：v2.0.0 明确不改名，保持与队列 `push()`/`pop()` 动词一致。
+- **动态工作窃取线程池**：不引入会打破「模块固定单线程归属 / 单写者计数 / 无锁 SPSC」契约的动态迁移调度。
 - **仓库层清理**（大量本地分支、worktree 与 stash）：2026-12-18 决定整体跳过。
   全量 ref 已备份为 `tmp/backup/all-refs-20261218.bundle`（`tmp/` 不入库）。
 - **examples 2/3 号公共模块抽取**：11 个同名文件里只有 3 个真正相同，实现文件各不相同；
@@ -101,6 +95,6 @@ edge.poppedTotal + edge.size <= edge.pushedTotal <= edge.poppedTotal + edge.size
 
 写文档的坑：
 
-- 不要在 `TODO.md` / `NEXT-VERSION.md` 里贴具体行号：重构后必定失效，写"文件 + 符号名"。
+- 不要在 `TODO.md` 里贴具体行号：重构后必定失效，写"文件 + 符号名"。
 - `docs/` 已入库并受 `python tools/check_docs.py` 校验（相对链接必须指向存在的路径）。
 - 不要为了让测试通过而改测试语义（见 `AGENTS.md` §3 与 §6 第 4 条）。

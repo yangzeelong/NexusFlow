@@ -51,3 +51,36 @@ const double itemsPerSecond = (itemsNow - itemsThen) / wallS;
 `Metrics::Instance()` is the process-wide store used for code without a pipeline
 context (for example a standalone `ModuleRuntime`); framework per-module timers use
 the pipeline's `GetMetrics()` store.
+
+## Built-in module aggregate timers (`moduleMetrics`)
+
+To record aggregate processing and wait times for a module without adding manual timer
+calls inside `Process()`, enable `moduleMetrics` in that module's `config` block (off by
+default):
+
+```yaml
+modules:
+  - name: "detector"
+    class: "DetectorModule"
+    config:
+      moduleMetrics: true
+```
+
+When enabled, the framework records `<MODULE>_PROCESS` and `<MODULE>_WAIT` timers (and
+`<MODULE>_DROPPED` / `<MODULE>_FAILED` / `<MODULE>_JOIN_EXPIRED` counters) into the
+pipeline's `Metrics` store, where `<MODULE>` is normalized from the module name (e.g.
+`"detector"` → `"DETECTOR_PROCESS"`). `Pipeline::Init()` rejects graphs where two
+enabled modules normalize to the same label.
+
+## Per-message hop timing (`EnableMessageMetrics`)
+
+If you need per-message stage latencies attached to each `Message` (read via
+`msg.GetMeta().GetMessageTimings()`), opt in on `PipelineContext`:
+
+```cpp
+pipeline->GetContext()->EnableMessageMetrics(true);
+```
+
+This is **off by default** because copying the per-hop timing table on every message adds
+measurable overhead on high-throughput pipelines. It can be toggled while the pipeline is
+running; modules observe the change on their next message.

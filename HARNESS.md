@@ -241,7 +241,7 @@ PR 汇报必须包含 **Documentation Consistency**：
    - **变更对账**：比对 `CHANGELOG.md` 与 `docs/releases/<version>.md`，确认本版所有重要修复、性能改动与 ADR 编号一致无漏记、无笔误，且 `docs/releases/<version>.md` 已移除「草稿 / Draft」标注并更新为最终验证基线。
    - **设计文档与基准同步**：核查 `docs/design/`、`docs/platform/` 与 `benchmarks/` 是否与最终代码一致（无漂移的硬编码行号、无已废除 API/旧章节号引用、无残留的临时版本标签）。
    - **门面与用户指南一致**：核查 `README.md` 顶部速览数据、最新 Release 入口与安装产物清单，确认 `README.md` 导航表承诺的每一篇 `docs/guide/` 正文均已覆盖对应 API。
-   - **路线图与开工单清理**：清理 `TODO.md` 中已落地/已否决项，按 `NEXT-VERSION.md` 顶部约定在发版时清空重填。
+   - **路线图清理**：清理 `TODO.md` 中已落地/已否决项，确认其与当前版本一致。
 4. **校验**：在发布候选提交上运行
    `python3 tools/check_release.py --strict`（0 error、0 warning）与 `python3 tools/check_docs.py`；
    再按 §1.4 完成构建、`nexusflow_tests`、CI 全绿与必要的基准验证。发布相关的未合并提交必须先合入 `master`。

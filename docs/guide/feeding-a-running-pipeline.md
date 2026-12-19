@@ -43,6 +43,10 @@ Rules of the road:
 
 - **One producer thread** may call `Push`/`TryPush` at a time. The edges are single-producer
   queues, so a second caller would be a second producer; serialize it externally.
+- **Frozen at `Start()`**: both `IsPassiveSource()` and `QueueFullPolicy` are evaluated
+  once per `Pipeline::Start()` (after `Init()`) and cached for the run (see
+  [ADR-0013](../adr/0013-start-boundary-freeze-for-source-and-queue-policy.md)).
+  Changing either while the pipeline is running has no effect until the next `Start()`.
 - A fan-out passive source has several output edges. Push fan-out is not an atomic
   broadcast across edges: if a blocking `Push()` races with `Stop()`, some earlier edges
   may accept the message while a later edge is closed and refuses it. The call returns
