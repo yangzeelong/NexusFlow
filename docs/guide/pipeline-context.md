@@ -33,6 +33,19 @@ const auto metrics = context->GetMetrics().GetAllSummaries();
   already-entered `Process()` call to return, so modules do not poll shutdown state.
 - The per-pipeline store is isolated: two pipelines that use identical module
   names no longer merge their samples or counters.
+- **Run-level policy and runtime controls** (chainable setters, evaluated at `Start()`
+  unless noted):
+  - `WithQueueFullPolicy(QueueFullPolicy)` — selects `kBlock` (default), `kDropCurrent`,
+    or `kDropOldest` for all edges of the pipeline (frozen at `Start()`).
+  - `WithThreadPoolSize(std::size_t)` / `WithThreadPoolMapping(ThreadPoolMapping)` —
+    opts into a shared worker pool (`0` = default one thread per module; `kContiguous`
+    default or `kRoundRobin`; frozen at `Start()`).
+  - `EnableMessageMetrics(bool = true)` — turns on per-message hop timing in
+    `MessageMeta::GetMessageTimings()` (off by default; safe to toggle while running).
+  - `EnableStrictLifecycle(bool = true)` — enables preflight topology/policy
+    certification on `Start()`; returns `FAILED_STRICT_MODE_UNSUPPORTED` if the pipeline
+    uses a shared thread pool, multi-input join, fan-out, or non-blocking queue policy
+    (off by default; set before `Start()`).
 
 The context is created when the pipeline is built; `DeInit()` releases the pipeline's
 runtime resources and `GetContext()` returns null afterwards. Modules that never call

@@ -15,7 +15,7 @@ endif()
 # The default below is the repository source of truth; an explicit -D override
 # exists for packaging and for the preview/rc/final version matrix.
 if(NOT DEFINED NEXUSFLOW_RELEASE_VERSION)
-  set(NEXUSFLOW_RELEASE_VERSION "2.0.0-preview.1")
+  set(NEXUSFLOW_RELEASE_VERSION "2.0.0")
 endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ReleaseVersion.cmake")

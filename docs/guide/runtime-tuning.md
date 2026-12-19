@@ -31,6 +31,56 @@ auto pipeline = nexusflow::PipelineBuilder()
 
 `Pipeline::GetEdgeCapacity()` reports the depth the built pipeline used.
 
+## Queue full policy
+
+By default, every edge blocks the upstream producer when its queue is full
+(`QueueFullPolicy::kBlock`). Two non-blocking policies are also available at the
+pipeline level:
+
+- `kBlock` (YAML: `block`, default) — backpressure; upstream waits until space frees up.
+- `kDropCurrent` (YAML: `drop`) — refuses the incoming message and counts it in
+  `EdgeSnapshot::droppedTotal`.
+- `kDropOldest` (YAML: `dropOldest`) — evicts the oldest queued message in favor of the
+  newest one (useful for latest-frame workloads).
+
+Configure in YAML under `graph:` or on `PipelineContext` before `Start()`:
+
+```yaml
+graph:
+  name: "VideoAnalyticsPipeline"
+  messageQueueCapacity: 64
+  queueFullPolicy: dropOldest   # block (default) | drop | dropOldest
+```
+
+```cpp
+pipeline->GetContext()->WithQueueFullPolicy(nexusflow::QueueFullPolicy::kDropOldest);
+```
+
+The policy is frozen once at `Pipeline::Start()` and stays fixed for that run (see
+[ADR-0013](../adr/0013-start-boundary-freeze-for-source-and-queue-policy.md)).
+
+## Opt-in thread pool
+
+By default (`threadPoolSize == 0`), every module owns a dedicated worker thread. When a
+graph has more modules than physical cores, you can share a fixed pool of worker threads:
+
+```cpp
+pipeline->GetContext()
+    ->WithThreadPoolSize(4)
+    .WithThreadPoolMapping(nexusflow::ThreadPoolMapping::kContiguous);  // or kRoundRobin
+```
+
+- `kContiguous` (default) assigns consecutive topological stages to the same pool thread
+  so adjacent hops stay cache-local.
+- `kRoundRobin` distributes stage `i` to thread `i % threadCount`.
+- The module-to-thread assignment is fixed for the entire run, preserving single-writer
+  module counters. Join modules keep their own thread because they block on multiple
+  inputs.
+- Keep `threadPoolSize <= physical cores`; oversubscribing adds scheduler contention.
+  Must be set before `Start()`.
+
+## Runtime snapshots
+
 `Pipeline::GetSnapshot()` returns a snapshot of the runtime counters without
 stopping the pipeline:
 

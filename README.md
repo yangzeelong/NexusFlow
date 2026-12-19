@@ -11,13 +11,15 @@ The core idea of the framework is to decompose complex processing workflows into
 
 ## At a glance
 
-| Command | Result |
+Measured on the reference desktop (i7-14700KF, `--cpus 8`, 3 measured repeats; full tables and cross-framework comparisons in [`benchmarks/PERFORMANCE.md`](benchmarks/PERFORMANCE.md)):
+
+| Command | Result (v2.0.0) |
 | --- | --- |
-| `--topology inject --modules 3 --capacity 8`<br>(WSL2, 5 s × 3) | **2.98 M msg/s**, 0.99 µs CPU/msg (spread 2.3%) |
-| `--topology linear --modules 4 --capacity 16 --pool-size 0`<br>(Windows, 300 s) | **2.86 M msg/s**, p50 7.03 µs |
-| `--topology linear --modules 4 --capacity 16 --pool-size 4`<br>(Windows, 300 s) | **3.00 M msg/s** — 105% of the `--pool-size 0` row above |
-| `--topology linear --modules 16 --capacity 8 --pool-size 4`<br>(Windows, 5 s × 3) | **1.41 M msg/s**, +44% after the Windows timer fix |
-| `nexusflow_tests` | Windows MSVC + Linux GCC; the binary reports the current count |
+| `--topology linear --modules 6 --capacity 64`<br>(WSL2 `pool=0` / Windows `pool=4`, 10 s × 3) | **4.71 M msg/s** (p50 1.01 µs) / **3.72 M msg/s** (1.06 µs CPU/msg) |
+| `--topology linear --modules 18 --capacity 64 --pool-size 4`<br>(WSL2 / Windows, 5 s × 3) | **2.91 M** / **2.63 M msg/s** (WSL2 `pool=8`: **3.50 M msg/s**) |
+| `--topology inject --modules 3 --capacity 8 --push-mode block`<br>(WSL2 / Windows, 3 s × 3) | **5.18 M** / **4.32 M msg/s** (p50 1.01 µs) |
+| `--topology linear --modules 6 --capacity 64 --slow-stage 1 --slow-us 2000 --queue-full drop-oldest` | P99 **2.22 ms** (WSL2) / **3.82 ms** (Windows) — **87–124× lower** than `block` |
+| `nexusflow_tests` | Windows MSVC + Linux GCC + ASan/UBSan; the binary reports the current count |
 
 The benchmark rows are a snapshot for orientation; the authoritative numbers and
 measurement protocol live in [`benchmarks/PERFORMANCE.md`](benchmarks/PERFORMANCE.md)
@@ -53,10 +55,10 @@ read at the sink; CPU time comes from `GetProcessTimes` / `getrusage`, and
 policy is not delivered and therefore not counted.
 
 Two caveats that change how you read a row: pinning `2 × pool-size` logical CPUs
-matters because the mask is inherited by every thread, producer included; and on
-WSL2 the same configuration can land in a slow batch (0.7–0.9 M msg/s on the
-16-module deep chain versus 2.4–2.6 M), which shows up as a blown p99 rather than
-a worse p50. The full protocol lives in [`benchmarks/README.md`](benchmarks/README.md).
+matters because the mask is inherited by every thread, producer included; and
+when active modules exceed physical cores (especially on Windows), enabling
+`--pool-size N` (`N ≤ physical cores`) avoids oversubscription collapse. The full
+protocol lives in [`benchmarks/README.md`](benchmarks/README.md).
 
 ```mermaid
 flowchart LR
@@ -101,10 +103,9 @@ for the full tables.
 | File | What it covers |
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | Rules for anyone (human or agent) changing this repo: build, tests, counter conventions, hard rules. |
-| [`TODO.md`](TODO.md) | Long-term roadmap: finished work, open items, known pitfalls. |
-| [`NEXT-VERSION.md`](NEXT-VERSION.md) | The next release's work order: items, decisions to settle first, acceptance criteria. |
+| [`TODO.md`](TODO.md) | Roadmap, open items, non-goals, and known pitfalls. |
 | [`CHANGELOG.md`](CHANGELOG.md) | What each release changed. v1.0.0 is the first stable release. |
-| [`docs/releases/`](docs/releases/README.md) | Per-release notes for users; latest: [2.0.0-preview.1](docs/releases/2.0.0-preview.1.md); `CHANGELOG.md` stays the full record. |
+| [`docs/releases/`](docs/releases/README.md) | Per-release notes for users; latest: [2.0.0](docs/releases/2.0.0.md); `CHANGELOG.md` stays the full record. |
 | [`docs/guide/`](docs/guide/quick-start.md) | User guide: quick start, runtime tuning, stop/feed semantics, message, custom modules. |
 | [`benchmarks/README.md`](benchmarks/README.md) | Benchmark numbers, measurement protocol, and the machine they were taken on. |
 | [`extensions/README.md`](extensions/README.md) | Extension layout and how to add a new one. |
@@ -198,7 +199,7 @@ The install rule publishes:
 
 - `lib/libnexusflow.a` (or the MSVC `.lib`) — the framework library;
 - `include/nexusflow/**` — public headers, including the header-only utilities in
-  `include/nexusflow/common/` (`Any`, `ConcurrentQueue`, `Optional`, `ViewPtr`);
+  `include/nexusflow/common/` (`Any`, `ConcurrentQueue`, `Optional`, `SpscQueue`, `ViewPtr`);
 - `lib/cmake/Nexusflow/` — `NexusflowConfig.cmake`,
   `NexusflowConfigVersion.cmake` and `nexusflowTargets.cmake` (namespace
   `Nexusflow::`).
@@ -216,7 +217,7 @@ target_link_libraries(my_app PRIVATE Nexusflow::nexusflow)
 `Nexusflow::nexusflow_common` is the header-only INTERFACE target for the
 containers and utilities and is exported as well. The exported targets link
 `spdlog::spdlog` and `yaml-cpp::yaml-cpp`, so a consumer must be able to resolve
-those targets; `nexusflowConfig.cmake` calls `find_dependency` when they are
+those targets; `NexusflowConfig.cmake` calls `find_dependency` when they are
 missing.
 
 #### Version information

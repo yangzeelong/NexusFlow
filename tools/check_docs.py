@@ -30,7 +30,6 @@ REQUIRED_DOCUMENTS = [
     "HARNESS.md",
     "CHANGELOG.md",
     "TODO.md",
-    "NEXT-VERSION.md",
     "examples/README.md",
     "benchmarks/README.md",
     "vendor/README.md",
