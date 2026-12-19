@@ -1,0 +1,33 @@
+=== Windows Microbenchmarks ===
+2026-12-19T16:57:59+08:00
+Running C:\Code\Nexusflow\build\benchmarks\Release\nexusflow_benchmarks.exe
+Run on (28 X 3418 MHz CPU s)
+CPU Caches:
+  L1 Data 48 KiB (x14)
+  L1 Instruction 32 KiB (x14)
+  L2 Unified 2048 KiB (x14)
+  L3 Unified 33792 KiB (x1)
+------------------------------------------------------------------------
+Benchmark                              Time             CPU   Iterations
+------------------------------------------------------------------------
+BM_Inheritance_Create               29.3 ns         29.2 ns     23578947
+BM_TypeErasure_Create               30.2 ns         29.8 ns     23578947
+BM_Inheritance_Broadcast             100 ns          100 ns      7466667
+BM_TypeErasure_Broadcast             103 ns          103 ns      6400000
+BM_Inheritance_Process              27.5 ns         27.3 ns     26352941
+BM_TypeErasure_Process              7.46 ns         7.32 ns     89600000
+BM_MessageCopy/64                   10.4 ns         10.3 ns     64000000 items_per_second=97.5238M/s
+BM_MessageCopy/1024                 10.3 ns         10.3 ns     64000000 items_per_second=97.5238M/s
+BM_MessageCopy/1048576              10.3 ns         10.3 ns     64000000 items_per_second=97.5238M/s
+BM_MessageBorrow/64                 2.79 ns         2.73 ns    280000000
+BM_MessageBorrow/1024               2.65 ns         2.56 ns    298666667
+BM_MessageBorrow/1048576            2.98 ns         2.91 ns    263529412
+BM_MessageMut/64                    2.52 ns         2.55 ns    263529412
+BM_MessageMut/1024                  2.47 ns         2.46 ns    280000000
+BM_MessageMut/1048576               2.51 ns         2.51 ns    280000000
+BM_MessageClone/64                  58.5 ns         58.6 ns     11200000 bytes_per_second=1041.67M/s
+BM_MessageClone/1024                66.1 ns         67.0 ns     11200000 bytes_per_second=-1.75846G/s
+BM_MessageClone/1048576           247062 ns       245536 ns         2800 bytes_per_second=-1.84091G/s
+BM_MessageCloneCustom/64            58.7 ns         59.4 ns     10000000 bytes_per_second=1027.96M/s
+BM_MessageCloneCustom/1024          66.6 ns         66.3 ns      8960000 bytes_per_second=939.789M/s
+BM_MessageCloneCustom/1048576     227592 ns       230164 ns         2987 bytes_per_second=-1.57528G/s

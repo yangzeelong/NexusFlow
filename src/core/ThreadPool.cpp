@@ -171,6 +171,11 @@ ThreadPoolStats ThreadPool::Snapshot() const {
 void ThreadPool::Loop(std::size_t index) {
     std::vector<std::shared_ptr<ModuleRuntime>>& mine = m_workers[index];
     IdleBackoff idle;
+    // A blocked slot normally unblocks within a few hundred cycles, so spin
+    // first; only yield if the consumer appears preempted (e.g. SMT or full-core
+    // saturation on Windows where spinning burns the entire quantum).
+    static constexpr unsigned kBlockedSpinRounds = 4096;
+    unsigned blockedStreak = 0;
     std::uint64_t rounds = 0;
     std::uint64_t turns = 0;
     std::uint64_t blockedRounds = 0;
@@ -208,19 +213,26 @@ void ThreadPool::Loop(std::size_t index) {
         }
         if (didWork) {
             idle.Reset();
+            blockedStreak = 0;
             continue;
         }
         if (blocked) {
             ++blockedRounds;
             idle.Reset();
-            // Pause, do not yield(): a blocked slot unblocks within a few
-            // hundred cycles once the consumer drains one slot, while a
-            // blocking wait measured 40% lower throughput at every timeout
-            // tried (20 us and 200 us), because the handoff then pays a
-            // full park/wake round trip.
-            Pause();
+            // Spin first: a blocked slot normally unblocks within a few hundred
+            // cycles once the consumer drains one slot. If it stays blocked for
+            // thousands of rounds, the consumer is likely preempted on an
+            // oversubscribed/SMT core, so yield the time slice instead of
+            // starving it for a full OS quantum.
+            if (blockedStreak < kBlockedSpinRounds) {
+                ++blockedStreak;
+                Pause();
+            } else {
+                std::this_thread::yield();
+            }
             continue;
         }
+        blockedStreak = 0;
         ++idleRounds;
         idle.Wait();
     }

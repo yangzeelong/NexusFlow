@@ -1,0 +1,476 @@
+=== empty-raw ===
+cmp,raw,-,4,64,0,10.000,132649298,41.672,0.3142,9.00,17.00,38.00,4,-1,0.0,0,0,0,0,0,0
+rss,5.8
+rsspeak,5.8
+cmp,raw,-,4,64,0,10.000,137708780,41.156,0.2989,8.00,14.00,29.00,4,-1,0.0,0,0,0,0,0,0
+rss,5.8
+rsspeak,5.8
+cmp,raw,-,4,64,0,10.000,132596671,41.891,0.3159,9.00,17.00,39.00,4,-1,0.0,0,0,0,0,0,0
+rss,5.8
+rsspeak,5.8
+=== empty-tbb-flow ===
+cmp,tbb-flow,-,4,64,0,10.001,11232813,29.625,2.6374,6.00,61.00,66.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.9
+rsspeak,6.9
+cmp,tbb-flow,-,4,64,0,10.000,11153506,29.641,2.6575,1.00,56.00,61.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.9
+rsspeak,6.9
+cmp,tbb-flow,-,4,64,0,10.000,11544721,29.719,2.5742,1.00,55.00,59.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.8
+rsspeak,6.8
+=== empty-tbb-pipe ===
+cmp,tbb-pipeline,-,4,64,0,10.000,21338777,39.547,1.8533,0.00,35.00,38.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.8
+rsspeak,6.8
+cmp,tbb-pipeline,-,4,64,0,10.000,21370869,39.578,1.8520,0.00,35.00,38.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.8
+rsspeak,6.8
+cmp,tbb-pipeline,-,4,64,0,10.000,21617036,39.578,1.8309,0.00,34.00,37.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.8
+rsspeak,6.8
+=== empty-taskflow ===
+cmp,taskflow,-,4,64,0,10.000,35645798,38.234,1.0726,0.00,1.00,1.00,4,-1,0.0,0,0,0,0,0,0
+rss,5.9
+rsspeak,5.9
+cmp,taskflow,-,4,64,0,10.000,35916190,38.812,1.0806,0.00,1.00,1.00,4,-1,0.0,0,0,0,0,0,0
+rss,5.9
+rsspeak,5.9
+cmp,taskflow,-,4,64,0,10.001,34864640,38.859,1.1146,0.00,1.00,1.00,4,-1,0.0,0,0,0,0,0,0
+rss,5.9
+rsspeak,5.9
+=== win-empty-block ===
+tsc               : 3.4176 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=6  edges=5  sync_inputs=no
+baseline: framework  observe=full
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 10s (+1 warm-up)
+warm-up: 3194828 msg/s (discarded)
+csv,win-empty-block,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,10,1,28270311,2823593,55.2188,5.51516,38.2858,15.0625,69.5,532,0.6,14473,8,0,none,0,block,0,0,5.71484,5.85938,5.74219,64,0.3095,6675.41,0,block,-1,0
+cov,win-empty-block,framework,6,0,64,1,141351946,141351753,196,0,28270311,28270311,141351753,0,0,0,0,0,0,1
+csv,win-empty-block,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,10,2,29253034,2922377,55.6719,5.56162,32.3499,4.03125,57.25,506,0.7,15987.8,8,0,none,0,block,0,0,5.71484,5.86719,5.71875,64,0.328,6504.09,0,block,-1,0
+cov,win-empty-block,framework,6,0,64,2,146265300,146265238,63,0,29253034,29253034,146265238,1,0,0,0,0,0,1
+csv,win-empty-block,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,10,3,29191576,2915197,55.2812,5.52063,30.9771,1.00781,62.25,450,0.6,15507.9,8,0,none,0,block,0,0,5.68359,5.83594,5.71875,64,0.1974,6472.05,0,block,-1,0
+cov,win-empty-block,framework,6,0,64,3,145958487,145958329,159,0,29191576,29191576,145958329,0,0,0,0,0,0,1
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 2915197  [2823593 .. 2922377]   spread 3.38858%
+cores             : 5.52063  [5.51516 .. 5.56162]   spread 0.841536%
+cpu per msg  us   : 1.90311  [1.89374 .. 1.95324]   spread 3.12655%
+cycles per msg    : 6504.09  [6472.05 .. 6675.41]   spread 3.12655%
+latency p50  us   : 4.03125  [1.00781 .. 15.0625]   spread 348.643%
+latency p95  us   : 62.25  [57.25 .. 69.5]   spread 19.6787%
+latency p99  us   : 506  [450 .. 532]   spread 16.2055%
+coverage          : ok
+-------------------------------
+stat,win-empty-block,windows-msvc,framework,1,1,linear,6,0,5,64,none,0,0,3,2915197,2823593,2922377,3.38858,5.52063,5.51516,5.56162,4.03125,62.25,506,1.90311,0
+=== win-empty-drop-oldest ===
+tsc               : 3.41762 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=6  edges=5  sync_inputs=no
+baseline: framework  observe=full
+queue full policy: drop-oldest on full output queues
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 10s (+1 warm-up)
+warm-up: 1437396 msg/s (discarded)
+csv,win-empty-drop-oldest,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,10,1,24776713,2477372,57.0156,5.70088,26.9778,29.125,52.25,67.5,0.9,12849.6,8,0,none,0,block,0,0,5.70703,5.88281,5.76562,64,0.1119,7864.55,0,drop-oldest,-1,0
+cov,win-empty-drop-oldest,framework,6,0,64,1,156054089,140710583,23,0,24776713,24776713,140710583,15343484,0,0,15343484,0,0,1
+csv,win-empty-drop-oldest,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,10,2,11530016,1151699,49.9531,4.98967,25.5323,20.125,51.25,85.5,0.8,15908.5,8,0,none,0,block,0,0,5.73438,5.89062,5.74609,64,0.1281,14806.6,0,drop-oldest,-1,0
+cov,win-empty-drop-oldest,framework,6,0,64,2,105698743,87470353,163,0,11530016,11530016,87470353,18228228,0,0,18228224,0,0,1
+csv,win-empty-drop-oldest,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,10,3,17705891,1765178,53.5938,5.343,21.8935,18.125,51.25,68.5,0.8,15634.8,8,0,none,0,block,0,0,5.74609,5.86328,5.74609,64,0.1355,10344.7,0,drop-oldest,-1,0
+cov,win-empty-drop-oldest,framework,6,0,64,3,127137185,111667322,84,0,17705891,17705891,111667322,15469780,0,0,15469772,0,0,1
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 1765178  [1151699 .. 2477372]   spread 75.1014%
+cores             : 5.343  [4.98967 .. 5.70088]   spread 13.3109%
+cpu per msg  us   : 3.02689  [2.30118 .. 4.33244]   spread 67.1073%
+cycles per msg    : 10344.7  [7864.55 .. 14806.6]   spread 67.1073%
+latency p50  us   : 20.125  [18.125 .. 29.125]   spread 54.6584%
+latency p95  us   : 51.25  [51.25 .. 52.25]   spread 1.95122%
+latency p99  us   : 68.5  [67.5 .. 85.5]   spread 26.2774%
+coverage          : ok
+-------------------------------
+stat,win-empty-drop-oldest,windows-msvc,framework,1,1,linear,6,0,5,64,none,0,0,3,1765178,1151699,2477372,75.1014,5.343,4.98967,5.70088,20.125,51.25,68.5,3.02689,1
+UNSTABLE: spread 75.1014% > --max-spread 10%: rerun before trusting this point
+=== compute-raw ===
+cmp,raw,-,4,64,500,15.000,10448560,61.781,5.9129,217.00,384.00,523.00,4,-1,0.0,0,0,0,0,0,0
+rss,5.8
+rsspeak,5.8
+cmp,raw,-,4,64,500,15.000,9894680,63.672,6.4350,221.00,455.00,573.00,4,-1,0.0,0,0,0,0,0,0
+rss,5.8
+rsspeak,5.8
+cmp,raw,-,4,64,500,15.000,10069314,63.078,6.2644,230.00,442.00,564.00,4,-1,0.0,0,0,0,0,0,0
+rss,5.8
+rsspeak,5.8
+=== compute-tbb-flow ===
+cmp,tbb-flow,-,4,64,500,15.000,5022924,44.141,8.7878,179.00,248.00,303.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.9
+rsspeak,6.9
+cmp,tbb-flow,-,4,64,500,15.001,5056352,44.484,8.7977,176.00,249.00,303.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.8
+rsspeak,6.8
+cmp,tbb-flow,-,4,64,500,15.001,5056292,44.375,8.7762,175.00,247.00,303.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.9
+rsspeak,6.9
+=== compute-tbb-pipe ===
+cmp,tbb-pipeline,-,4,64,500,15.000,7065339,59.328,8.3971,137.00,164.00,211.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.8
+rsspeak,6.8
+cmp,tbb-pipeline,-,4,64,500,15.000,7163546,58.672,8.1903,136.00,164.00,209.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.8
+rsspeak,6.8
+cmp,tbb-pipeline,-,4,64,500,15.000,7104692,59.031,8.3088,136.00,177.00,214.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.8
+rsspeak,6.8
+=== compute-taskflow ===
+cmp,taskflow,-,4,64,500,15.000,7674689,58.516,7.6245,6.00,10.00,12.00,4,-1,0.0,0,0,0,0,0,0
+rss,6.0
+rsspeak,6.0
+cmp,taskflow,-,4,64,500,15.000,7936288,57.672,7.2669,6.00,10.00,12.00,4,-1,0.0,0,0,0,0,0,0
+rss,5.9
+rsspeak,5.9
+cmp,taskflow,-,4,64,500,15.000,7857199,56.031,7.1312,6.00,10.00,12.00,4,-1,0.0,0,0,0,0,0,0
+rss,5.9
+rsspeak,5.9
+=== win-compute-block ===
+tsc               : 3.41762 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=6  edges=5  sync_inputs=no
+baseline: framework  observe=full
+workload: compute (parameter 500) on every intermediate stage
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 15s (+1 warm-up)
+warm-up: 375393 msg/s (discarded)
+csv,win-compute-block,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,15,1,5163327,343991,83.8594,5.58688,454.722,322,644,4192,6.6,15525,8,0,compute,500,block,0,0,5.73047,5.89844,5.75,64,0.1633,55506.7,0,block,-1,0
+cov,win-compute-block,framework,6,0,64,1,25817051,25816862,194,0,5163327,5163327,25816862,0,0,0,0,0,0,1
+csv,win-compute-block,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,15,2,4962847,330470,83.2344,5.54249,461.236,318,676,4704,6.3,16314.2,8,0,compute,500,block,0,0,5.73047,5.875,5.75781,64,0.1262,57318.6,0,block,-1,0
+cov,win-compute-block,framework,6,0,64,2,24814633,24814440,197,0,4962847,4962847,24814440,0,0,0,0,0,0,1
+csv,win-compute-block,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,15,3,5322930,354851,84.9375,5.66234,427.878,318,620,4080,6.5,16281.8,8,0,compute,500,block,0,0,5.75,5.88672,5.75391,64,0.2128,54534.6,0,block,-1,0
+cov,win-compute-block,framework,6,0,64,3,26614744,26614670,79,0,5322930,5322930,26614670,0,0,0,0,0,0,1
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 343991  [330470 .. 354851]   spread 7.0878%
+cores             : 5.58688  [5.54249 .. 5.66234]   spread 2.14527%
+cpu per msg  us   : 16.2413  [15.9569 .. 16.7715]   spread 5.01553%
+cycles per msg    : 55506.7  [54534.6 .. 57318.6]   spread 5.01553%
+latency p50  us   : 318  [318 .. 322]   spread 1.25786%
+latency p95  us   : 644  [620 .. 676]   spread 8.69565%
+latency p99  us   : 4192  [4080 .. 4704]   spread 14.8855%
+coverage          : ok
+-------------------------------
+stat,win-compute-block,windows-msvc,framework,1,1,linear,6,0,5,64,none,0,0,3,343991,330470,354851,7.0878,5.58688,5.54249,5.66234,318,644,4192,16.2413,0
+=== win-compute-drop-oldest ===
+tsc               : 3.41761 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=6  edges=5  sync_inputs=no
+baseline: framework  observe=full
+workload: compute (parameter 500) on every intermediate stage
+queue full policy: drop-oldest on full output queues
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 15s (+1 warm-up)
+warm-up: 315357 msg/s (discarded)
+csv,win-compute-drop-oldest,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,15,1,3494925,232550,79,5.25662,134.595,116.5,318,398,6.7,13962.4,8,0,compute,500,block,0,0,5.73438,5.87891,5.73047,64,0.1814,77252.4,0,drop-oldest,-1,0
+cov,win-compute-drop-oldest,framework,6,0,64,1,95511875,23705615,65,0,3494925,3494925,23705615,71806196,0,0,71806183,0,0,1
+csv,win-compute-drop-oldest,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,15,2,3159029,210422,77.2031,5.14249,128.147,113.5,306,402,6.6,19959,8,0,compute,500,block,0,0,5.70312,5.84766,5.73047,64,0.3043,83522.6,0,drop-oldest,-1,0
+cov,win-compute-drop-oldest,framework,6,0,64,2,87471335,22558785,141,0,3159029,3159029,22558785,64912413,0,0,64912403,0,0,1
+csv,win-compute-drop-oldest,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,15,3,3674160,244476,80.0625,5.32731,135.407,114.5,314,402,6.7,16047.7,8,0,compute,500,block,0,0,5.74609,5.86719,5.73438,64,0.3592,74472.1,0,drop-oldest,-1,0
+cov,win-compute-drop-oldest,framework,6,0,64,3,93475894,24120637,254,0,3674160,3674160,24120637,69355006,0,0,69354989,0,0,1
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 232550  [210422 .. 244476]   spread 14.6436%
+cores             : 5.25662  [5.14249 .. 5.32731]   spread 3.51592%
+cpu per msg  us   : 22.6042  [21.7907 .. 24.4389]   spread 11.7154%
+cycles per msg    : 77252.4  [74472.1 .. 83522.6]   spread 11.7154%
+latency p50  us   : 114.5  [113.5 .. 116.5]   spread 2.62009%
+latency p95  us   : 314  [306 .. 318]   spread 3.82166%
+latency p99  us   : 402  [398 .. 402]   spread 0.995025%
+coverage          : ok
+-------------------------------
+stat,win-compute-drop-oldest,windows-msvc,framework,1,1,linear,6,0,5,64,none,0,0,3,232550,210422,244476,14.6436,5.25662,5.14249,5.32731,114.5,314,402,22.6042,1
+UNSTABLE: spread 14.6436% > --max-spread 10%: rerun before trusting this point
+=== C1-s16-raw ===
+cmp,raw,-,4,64,0,5.000,23617516,29.250,1.2385,112.00,142.00,161.00,16,-1,0.0,0,0,0,0,0,0
+rss,5.9
+rsspeak,6.2
+cmp,raw,-,4,64,0,5.000,23869985,29.203,1.2234,110.00,140.00,159.00,16,-1,0.0,0,0,0,0,0,0
+rss,5.9
+rsspeak,6.2
+cmp,raw,-,4,64,0,5.000,23376624,28.734,1.2292,113.00,143.00,161.00,16,-1,0.0,0,0,0,0,0,0
+rss,5.9
+rsspeak,6.2
+=== C1-s16-tbb-flow ===
+cmp,tbb-flow,-,4,64,0,5.000,2259721,14.781,6.5412,115.00,163.00,180.00,16,-1,0.0,0,0,0,0,0,0
+rss,7.1
+rsspeak,7.1
+cmp,tbb-flow,-,4,64,0,5.001,2304384,14.844,6.4415,121.00,167.00,190.00,16,-1,0.0,0,0,0,0,0,0
+rss,7.1
+rsspeak,7.1
+cmp,tbb-flow,-,4,64,0,5.000,2055707,14.734,7.1675,122.00,179.00,208.00,16,-1,0.0,0,0,0,0,0,0
+rss,7.1
+rsspeak,7.1
+=== C1-s16-tbb-pipe ===
+cmp,tbb-pipeline,-,4,64,0,5.000,6382484,19.766,3.0969,46.00,58.00,74.00,16,-1,0.0,0,0,0,0,0,0
+rss,6.8
+rsspeak,6.8
+cmp,tbb-pipeline,-,4,64,0,5.000,6217946,19.484,3.1336,47.00,60.00,80.00,16,-1,0.0,0,0,0,0,0,0
+rss,6.8
+rsspeak,6.8
+cmp,tbb-pipeline,-,4,64,0,5.000,6380946,19.203,3.0094,46.00,58.00,75.00,16,-1,0.0,0,0,0,0,0,0
+rss,6.8
+rsspeak,6.8
+=== C1-s16-taskflow ===
+cmp,taskflow,-,4,64,0,5.001,8999580,18.938,2.1043,2.00,2.00,3.00,16,-1,0.0,0,0,0,0,0,0
+rss,5.9
+rsspeak,5.9
+cmp,taskflow,-,4,64,0,5.001,8781700,19.328,2.2010,2.00,2.00,3.00,16,-1,0.0,0,0,0,0,0,0
+rss,5.9
+rsspeak,5.9
+cmp,taskflow,-,4,64,0,5.000,8497220,19.312,2.2728,2.00,2.00,3.00,16,-1,0.0,0,0,0,0,0,0
+rss,5.9
+rsspeak,5.9
+=== win-C1-s16-pool0 ===
+tsc               : 3.41762 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=18  edges=17  sync_inputs=no
+baseline: framework  observe=full
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 5s (+1 warm-up)
+warm-up: 22074 msg/s (discarded)
+csv,win-C1-s16-pool0,windows-msvc,framework,1,1,linear,18,0,64,none,0,0,5,1,161639,32270,22.9062,4.57318,17810.8,11968,56064,70144,120.4,80690.9,8,0,none,0,block,0,0,6.05859,6.5625,6.14062,64,0.2745,484319,0,block,-1,0
+cov,win-C1-s16-pool0,framework,18,0,64,1,2752930,2752162,779,0,161639,161639,2752162,1,0,0,0,0,0,1
+csv,win-C1-s16-pool0,windows-msvc,framework,1,1,linear,18,0,64,none,0,0,5,2,106025,21155,22.5156,4.49265,26619.8,23936,62208,75264,105.2,94412.8,8,0,none,0,block,0,0,6.08984,6.57422,6.10547,64,0.3345,725770,0,block,-1,0
+cov,win-C1-s16-pool0,framework,18,0,64,2,1803068,1802814,257,0,106025,106025,1802814,0,0,0,0,0,0,1
+csv,win-C1-s16-pool0,windows-msvc,framework,1,1,linear,18,0,64,none,0,0,5,3,109305,21794,22.4375,4.47388,28628.9,26240,62720,76288,100.1,89051.1,8,0,none,0,block,0,0,6.06641,6.58984,6.11719,64,0.3121,701549,0,block,-1,0
+cov,win-C1-s16-pool0,framework,18,0,64,3,1864087,1863255,845,0,109305,109305,1863255,0,0,0,0,0,0,1
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 21794  [21155 .. 32270]   spread 50.9993%
+cores             : 4.49265  [4.47388 .. 4.57318]   spread 2.21016%
+cpu per msg  us   : 205.274  [141.712 .. 212.361]   spread 34.4169%
+cycles per msg    : 701549  [484319 .. 725770]   spread 34.4169%
+latency p50  us   : 23936  [11968 .. 26240]   spread 59.6257%
+latency p95  us   : 62208  [56064 .. 62720]   spread 10.6996%
+latency p99  us   : 75264  [70144 .. 76288]   spread 8.16327%
+coverage          : ok
+-------------------------------
+stat,win-C1-s16-pool0,windows-msvc,framework,1,1,linear,18,0,17,64,none,0,0,3,21794,21155,32270,50.9993,4.49265,4.47388,4.57318,23936,62208,75264,205.274,1
+UNSTABLE: spread 50.9993% > --max-spread 10%: rerun before trusting this point
+=== win-C1-s16-pool4 ===
+tsc               : 3.41762 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=18  edges=17  sync_inputs=no
+baseline: framework  observe=full
+thread pool: 4 threads (contiguous map) for all non-join modules
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 5s (+1 warm-up)
+warm-up: 2636635 msg/s (discarded)
+csv,win-C1-s16-pool4,windows-msvc,framework,1,1,linear,18,0,64,none,0,0,5,1,13545176,2698774,19.7031,3.9257,172.291,143,294,390,72.9,3015.3,8,0,none,0,block,0,0,6.00781,6.17969,6.03906,64,0.114,4971.36,4,block,-1,0
+cov,win-C1-s16-pool4,framework,18,0,64,1,230272427,230271787,640,0,13545176,13545176,230271787,0,0,0,0,0,0,1
+poolstats,win-C1-s16-pool4,1,37564608,19523576,9721692,24225559
+csv,win-C1-s16-pool4,windows-msvc,framework,1,1,linear,18,0,64,none,0,0,5,2,13070424,2608182,19.7188,3.93485,198.557,185,318,442,91.8,3152,8,0,none,0,block,0,0,6.02344,6.18359,6.03516,64,0.1435,5156.01,4,block,-1,0
+cov,win-C1-s16-pool4,framework,18,0,64,2,222203275,222202508,767,0,13070424,13070424,222202508,1,0,0,0,0,0,1
+poolstats,win-C1-s16-pool4,2,35462080,17764851,10565958,22297688
+csv,win-C1-s16-pool4,windows-msvc,framework,1,1,linear,18,0,64,none,0,0,5,3,13162777,2625718,19.5156,3.89299,222.878,221,314,446,91.9,2800.8,8,0,none,0,block,0,0,6.03906,6.22656,6.0625,64,0.122,5067.1,4,block,-1,0
+cov,win-C1-s16-pool4,framework,18,0,64,3,223772206,223771503,703,0,13162777,13162777,223771503,1,0,0,0,0,0,1
+poolstats,win-C1-s16-pool4,3,33545280,18082435,13712780,17489639
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 2625718  [2608182 .. 2698774]   spread 3.45016%
+cores             : 3.9257  [3.89299 .. 3.93485]   spread 1.06625%
+cpu per msg  us   : 1.48264  [1.45462 .. 1.50865]   spread 3.64426%
+cycles per msg    : 5067.1  [4971.36 .. 5156.01]   spread 3.64426%
+latency p50  us   : 185  [143 .. 221]   spread 42.1622%
+latency p95  us   : 314  [294 .. 318]   spread 7.64331%
+latency p99  us   : 442  [390 .. 446]   spread 12.6697%
+coverage          : ok
+-------------------------------
+stat,win-C1-s16-pool4,windows-msvc,framework,1,1,linear,18,0,17,64,none,0,0,3,2625718,2608182,2698774,3.45016,3.9257,3.89299,3.93485,185,314,442,1.48264,0
+=== win-C1-s16-pool8 ===
+tsc               : 3.41761 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=18  edges=17  sync_inputs=no
+baseline: framework  observe=full
+thread pool: 8 threads (contiguous map) for all non-join modules
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 5s (+1 warm-up)
+warm-up: 310720 msg/s (discarded)
+csv,win-C1-s16-pool8,windows-msvc,framework,1,1,linear,18,0,64,none,0,0,5,1,7121132,1423889,36.0156,7.20142,281.729,151,1080,1160,37.6,6735.4,8,0,none,0,block,0,0,5.98828,6.27344,6.05859,64,0.5196,17284.8,8,block,-1,0
+cov,win-C1-s16-pool8,framework,18,0,64,1,121060728,121060329,400,0,7121132,7121132,121060329,0,0,0,0,0,0,1
+poolstats,win-C1-s16-pool8,1,252478528,12380179,116758080,131970548
+csv,win-C1-s16-pool8,windows-msvc,framework,1,1,linear,18,0,64,none,0,0,5,2,6956465,1385575,35.875,7.14551,292.63,171,1112,1176,38.1,6789.1,8,0,none,0,block,0,0,6.05859,6.27344,6.0625,64,0.2136,17624.9,8,block,-1,0
+cov,win-C1-s16-pool8,framework,18,0,64,2,118267585,118266625,960,0,6956465,6956465,118266625,0,0,0,0,0,0,1
+poolstats,win-C1-s16-pool8,2,255174400,12764079,123772974,127539394
+csv,win-C1-s16-pool8,windows-msvc,framework,1,1,linear,18,0,64,none,0,0,5,3,8794109,1749194,36.375,7.23518,258.479,187,668,1256,42,10670.2,8,0,none,0,block,0,0,6.06641,6.27734,6.12109,64,0.4631,14136.2,8,block,-1,0
+cov,win-C1-s16-pool8,framework,18,0,64,3,149501645,149501197,448,0,8794109,8794109,149501197,0,0,0,0,0,0,1
+poolstats,win-C1-s16-pool8,3,218559872,15650786,105781126,109211105
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 1423889  [1385575 .. 1749194]   spread 25.537%
+cores             : 7.20142  [7.14551 .. 7.23518]   spread 1.24509%
+cpu per msg  us   : 5.05757  [4.13629 .. 5.15707]   spread 20.1832%
+cycles per msg    : 17284.8  [14136.2 .. 17624.9]   spread 20.1832%
+latency p50  us   : 171  [151 .. 187]   spread 21.0526%
+latency p95  us   : 1080  [668 .. 1112]   spread 41.1111%
+latency p99  us   : 1176  [1160 .. 1256]   spread 8.16327%
+coverage          : ok
+-------------------------------
+stat,win-C1-s16-pool8,windows-msvc,framework,1,1,linear,18,0,17,64,none,0,0,3,1423889,1385575,1749194,25.537,7.20142,7.14551,7.23518,171,1080,1176,5.05757,1
+UNSTABLE: spread 25.537% > --max-spread 10%: rerun before trusting this point
+=== win-diamond-join ===
+tsc               : 3.41761 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: diamond  modules=4  edges=4  branches=2  sync_inputs=yes
+baseline: framework  observe=full
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 10s (+1 warm-up)
+warm-up: 1424811 msg/s (discarded)
+csv,win-diamond-join,windows-msvc,framework,1,1,diamond,4,2,64,none,0,1,10,1,11911235,1189211,39.4375,3.93742,107.303,106.5,139,175,1,5070,8,0,none,0,block,0,0,5.72656,5.83594,5.75781,64,0.1065,11315.5,0,block,-1,0
+cov,win-diamond-join,framework,4,2,64,1,47645399,47645201,210,0,23822536,11911235,47645201,66,0,0,0,0,0,1
+csv,win-diamond-join,windows-msvc,framework,1,1,diamond,4,2,64,none,0,1,10,2,13480181,1345070,39.4375,3.93513,94.5752,94.5,121.5,167,0.7,2155.6,8,0,none,0,block,0,0,5.73047,5.84375,5.73438,64,0.099,9998.54,0,block,-1,0
+cov,win-diamond-join,framework,4,2,64,2,53921023,53920918,107,0,26960413,13480181,53920918,51,0,0,0,0,0,1
+csv,win-diamond-join,windows-msvc,framework,1,1,diamond,4,2,64,none,0,1,10,3,14188987,1417921,39.3281,3.9301,89.6228,87.5,119.5,161,0.9,2206.3,8,0,none,0,block,0,0,5.73438,5.82031,5.74219,64,0.1393,9472.72,0,block,-1,0
+cov,win-diamond-join,framework,4,2,64,3,56756396,56756204,194,0,28378038,14188987,56756204,64,0,0,0,0,0,1
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 1345070  [1189211 .. 1417921]   spread 17.0036%
+cores             : 3.93513  [3.9301 .. 3.93742]   spread 0.185898%
+cpu per msg  us   : 2.92559  [2.77174 .. 3.31095]   spread 18.4309%
+cycles per msg    : 9998.54  [9472.72 .. 11315.5]   spread 18.4309%
+latency p50  us   : 94.5  [87.5 .. 106.5]   spread 20.1058%
+latency p95  us   : 121.5  [119.5 .. 139]   spread 16.0494%
+latency p99  us   : 167  [161 .. 175]   spread 8.38323%
+coverage          : ok
+-------------------------------
+stat,win-diamond-join,windows-msvc,framework,1,1,diamond,4,2,4,64,none,0,1,3,1345070,1189211,1417921,17.0036,3.93513,3.9301,3.93742,94.5,121.5,167,2.92559,1
+UNSTABLE: spread 17.0036% > --max-spread 10%: rerun before trusting this point
+=== win-overload-block ===
+tsc               : 3.41763 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=6  edges=5  sync_inputs=no
+baseline: framework  observe=full
+slow stage: stage_1 delays 2000 us per message (single-stage bottleneck)
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 5s (+1 warm-up)
+warm-up: 404 msg/s (discarded)
+csv,win-overload-block,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,5,1,2027,404,0.265625,0.0530697,313147,325632,329728,333824,3310.4,333775,8,0,none,0,block,0,0,5.69922,5.86719,5.75391,64,2.7831,447857,0,block,1,2000
+cov,win-overload-block,framework,6,0,64,1,10329,10201,130,0,2027,2027,10201,0,0,0,0,0,2,1
+csv,win-overload-block,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,5,2,2020,403,0.234375,0.0467863,314260,325632,329728,337920,2647.2,339428,8,0,none,0,block,0,0,5.75391,5.875,5.76172,64,2.4629,396538,0,block,1,2000
+cov,win-overload-block,framework,6,0,64,2,10295,10167,131,0,2020,2020,10167,0,0,0,0,0,2,1
+csv,win-overload-block,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,5,3,2040,406,0.359375,0.0716011,311919,321536,329728,329728,2314.2,331027,8,0,none,0,block,0,0,5.76172,5.88281,5.76562,64,1.5279,602063,0,block,1,2000
+cov,win-overload-block,framework,6,0,64,3,10395,10267,131,0,2040,2040,10267,0,0,0,0,0,1,1
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 404  [403 .. 406]   spread 0.79259%
+cores             : 0.0530697  [0.0467863 .. 0.0716011]   spread 46.7589%
+cpu per msg  us   : 131.043  [116.027 .. 176.164]   spread 45.8909%
+cycles per msg    : 447857  [396538 .. 602063]   spread 45.8909%
+latency p50  us   : 325632  [321536 .. 325632]   spread 1.25786%
+latency p95  us   : 329728  [329728 .. 329728]   spread 0%
+latency p99  us   : 333824  [329728 .. 337920]   spread 2.45399%
+coverage          : ok
+-------------------------------
+stat,win-overload-block,windows-msvc,framework,1,1,linear,6,0,5,64,none,0,0,3,404,403,406,0.79259,0.0530697,0.0467863,0.0716011,325632,329728,333824,131.043,0
+=== win-overload-drop ===
+tsc               : 3.41762 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=6  edges=5  sync_inputs=no
+baseline: framework  observe=full
+slow stage: stage_1 delays 2000 us per message (single-stage bottleneck)
+queue full policy: drop on full output queues
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 5s (+1 warm-up)
+warm-up: 404 msg/s (discarded)
+csv,win-overload-drop,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,5,1,2029,404,10.1875,2.03158,158252,160768,168960,171008,2651.1,172895,8,0,none,0,block,0,0,5.71094,5.85547,5.73828,64,1.0238,1.71597e+07,0,drop,1,2000
+cov,win-overload-drop,framework,6,0,64,1,20470772,20470707,66,0,2029,2029,20470707,21141038,0,0,21141026,0,1,1
+csv,win-overload-drop,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,5,2,1980,395,9.98438,1.99471,161615,162816,171008,185344,2478.3,185685,8,0,none,0,block,0,0,5.71484,5.85547,5.73828,64,0.1242,1.72337e+07,0,drop,1,2000
+cov,win-overload-drop,framework,6,0,64,2,22046600,22046484,118,0,1980,1980,22046484,22776057,0,0,22776057,0,0,1
+csv,win-overload-drop,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,5,3,1996,398,10.0938,2.01422,160575,162816,168960,175104,2561,175707,8,0,none,0,block,0,0,5.72266,5.85547,5.73828,64,1.5885,1.72829e+07,0,drop,1,2000
+cov,win-overload-drop,framework,6,0,64,3,22018734,22018669,66,0,1996,1996,22018669,22761241,0,0,22761232,0,1,1
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 398  [395 .. 404]   spread 2.2724%
+cores             : 2.01422  [1.99471 .. 2.03158]   spread 1.83068%
+cpu per msg  us   : 5042.61  [5020.95 .. 5056.99]   spread 0.714762%
+cycles per msg    : 1.72337e+07  [1.71597e+07 .. 1.72829e+07]   spread 0.714762%
+latency p50  us   : 162816  [160768 .. 162816]   spread 1.25786%
+latency p95  us   : 168960  [168960 .. 171008]   spread 1.21212%
+latency p99  us   : 175104  [171008 .. 185344]   spread 8.18713%
+coverage          : ok
+-------------------------------
+stat,win-overload-drop,windows-msvc,framework,1,1,linear,6,0,5,64,none,0,0,3,398,395,404,2.2724,2.01422,1.99471,2.03158,162816,168960,175104,5042.61,0
+=== win-overload-drop-oldest ===
+tsc               : 3.41763 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=6  edges=5  sync_inputs=no
+baseline: framework  observe=full
+slow stage: stage_1 delays 2000 us per message (single-stage bottleneck)
+queue full policy: drop-oldest on full output queues
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 5s (+1 warm-up)
+warm-up: 405 msg/s (discarded)
+csv,win-overload-drop-oldest,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,5,1,2006,400,10.0938,2.01562,2535.72,2544,2800,3824,2037.6,13316.8,8,0,none,0,block,0,0,5.70312,5.83984,5.72656,64,2.5412,1.71967e+07,0,drop-oldest,1,2000
+cov,win-overload-drop-oldest,framework,6,0,64,1,50735412,25150348,112,0,2006,2006,25150348,25584955,0,0,25584955,0,2,1
+csv,win-overload-drop-oldest,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,5,2,2065,410,10.25,2.04005,2467.03,2544,2704,3216,2040.7,7392,8,0,none,0,block,0,0,5.70703,5.84766,5.73047,64,0.1323,1.6964e+07,0,drop-oldest,1,2000
+cov,win-overload-drop-oldest,framework,6,0,64,2,43898032,21660765,66,0,2065,2065,21660765,22237203,0,0,22237197,0,0,1
+csv,win-overload-drop-oldest,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,5,3,1983,395,9.9375,1.98165,2569.94,2544,2928,4128,2042.5,16661.2,8,0,none,0,block,0,0,5.73438,5.85156,5.73438,64,0.9466,1.71269e+07,0,drop-oldest,1,2000
+cov,win-overload-drop-oldest,framework,6,0,64,3,43063721,21202655,68,0,1983,1983,21202655,21861000,0,0,21860993,0,0,1
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 400  [395 .. 410]   spread 3.88504%
+cores             : 2.01562  [1.98165 .. 2.04005]   spread 2.89732%
+cpu per msg  us   : 5011.35  [4963.68 .. 5031.78]   spread 1.3589%
+cycles per msg    : 1.71269e+07  [1.6964e+07 .. 1.71967e+07]   spread 1.3589%
+latency p50  us   : 2544  [2544 .. 2544]   spread 0%
+latency p95  us   : 2800  [2704 .. 2928]   spread 8%
+latency p99  us   : 3824  [3216 .. 4128]   spread 23.8494%
+coverage          : ok
+-------------------------------
+stat,win-overload-drop-oldest,windows-msvc,framework,1,1,linear,6,0,5,64,none,0,0,3,400,395,410,3.88504,2.01562,1.98165,2.04005,2544,2800,3824,5011.35,0
+=== win-empty-pool4 ===
+tsc               : 3.41763 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=6  edges=5  sync_inputs=no
+baseline: framework  observe=full
+thread pool: 4 threads (contiguous map) for all non-join modules
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 10s (+1 warm-up)
+warm-up: 3750950 msg/s (discarded)
+csv,win-empty-pool4,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,10,1,37353157,3734182,39.0938,3.90819,21.9687,15.0625,41.25,93.5,6,3002.5,8,0,none,0,block,0,0,5.72656,5.82422,5.74609,64,0.1163,3576.88,4,block,-1,0
+cov,win-empty-pool4,framework,6,0,64,1,186766258,186766117,141,0,37353158,37353157,186766117,1,0,0,0,0,0,1
+poolstats,win-empty-pool4,1,179973824,21014778,26881711,146163521
+csv,win-empty-pool4,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,10,2,37259429,3722848,39.3281,3.92955,17.2751,13.0625,34.25,83.5,5.8,1708.1,8,0,none,0,block,0,0,5.74609,5.82812,5.71875,64,0.1044,3607.38,4,block,-1,0
+cov,win-empty-pool4,framework,6,0,64,2,186297214,186297151,63,0,37259429,37259429,186297151,1,0,0,0,0,0,1
+poolstats,win-empty-pool4,2,183386240,18890887,15984491,160973803
+csv,win-empty-pool4,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,10,3,35936699,3591842,38.9062,3.88865,17.8608,13.0625,43.25,85.5,5.6,5727.1,8,0,none,0,block,0,0,5.71875,5.80078,5.72266,64,0.1946,3700.03,4,block,-1,0
+cov,win-empty-pool4,framework,6,0,64,3,179683559,179683495,64,0,35936699,35936699,179683495,0,0,0,0,0,0,1
+poolstats,win-empty-pool4,3,168026816,20258980,15757585,144217741
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 3722848  [3591842 .. 3734182]   spread 3.8234%
+cores             : 3.90819  [3.88865 .. 3.92955]   spread 1.0465%
+cpu per msg  us   : 1.05552  [1.0466 .. 1.08263]   spread 3.41391%
+cycles per msg    : 3607.38  [3576.88 .. 3700.03]   spread 3.41391%
+latency p50  us   : 13.0625  [13.0625 .. 15.0625]   spread 15.311%
+latency p95  us   : 41.25  [34.25 .. 43.25]   spread 21.8182%
+latency p99  us   : 85.5  [83.5 .. 93.5]   spread 11.6959%
+coverage          : ok
+-------------------------------
+stat,win-empty-pool4,windows-msvc,framework,1,1,linear,6,0,5,64,none,0,0,3,3722848,3591842,3734182,3.8234,3.90819,3.88865,3.92955,13.0625,41.25,85.5,1.05552,0
+=== win-compute-pool4 ===
+tsc               : 3.41762 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=6  edges=5  sync_inputs=no
+baseline: framework  observe=full
+workload: compute (parameter 500) on every intermediate stage
+thread pool: 4 threads (contiguous map) for all non-join modules
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 15s (+1 warm-up)
+warm-up: 378143 msg/s (discarded)
+csv,win-compute-pool4,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,15,1,5590559,372459,58.9531,3.92763,571.688,556,716,940,20,4608,8,0,compute,500,block,0,0,5.71094,5.82422,5.71484,64,0.125,36039.2,4,block,-1,0
+cov,win-compute-pool4,framework,6,0,64,1,27953297,27953086,214,0,5590559,5590559,27953086,0,0,0,0,0,0,1
+poolstats,win-compute-pool4,1,553148544,14014610,266445294,280114641
+csv,win-compute-pool4,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,15,2,5722872,380716,58.9062,3.91877,559.792,556,628,852,15.6,4078.2,8,0,compute,500,block,0,0,5.69531,5.79297,5.71484,64,0.1077,35178,4,block,-1,0
+cov,win-compute-pool4,framework,6,0,64,2,28614820,28614610,211,0,5722872,5722872,28614610,0,0,0,0,0,0,1
+poolstats,win-compute-pool4,2,556904704,14253662,268088476,282308578
+csv,win-compute-pool4,windows-msvc,framework,1,1,linear,6,0,64,none,0,0,15,3,5615973,374341,58.1562,3.87649,566.689,556,668,932,12.8,6309.4,8,0,compute,500,block,0,0,5.71484,5.79297,5.69922,64,0.1563,35391.2,4,block,-1,0
+cov,win-compute-pool4,framework,6,0,64,3,28080453,28080211,243,0,5615973,5615973,28080211,0,0,0,0,0,0,1
+poolstats,win-compute-pool4,3,546417344,13929219,258889341,280927932
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 374341  [372459 .. 380716]   spread 2.20591%
+cores             : 3.91877  [3.87649 .. 3.92763]   spread 1.3049%
+cpu per msg  us   : 10.3555  [10.2931 .. 10.5451]   spread 2.43343%
+cycles per msg    : 35391.2  [35178 .. 36039.2]   spread 2.43343%
+latency p50  us   : 556  [556 .. 556]   spread 0%
+latency p95  us   : 668  [628 .. 716]   spread 13.1737%
+latency p99  us   : 932  [852 .. 940]   spread 9.44206%
+coverage          : ok
+-------------------------------
+stat,win-compute-pool4,windows-msvc,framework,1,1,linear,6,0,5,64,none,0,0,3,374341,372459,380716,2.20591,3.91877,3.87649,3.92763,556,668,932,10.3555,0

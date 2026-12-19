@@ -44,5 +44,5 @@ cyclesPerMsg = cpuPerMsgUs × tscGhz × 1000
 
 - `benchmarks/README.md`：CSV 41 个数据列的 schema；
 - `benchmarks/README.md` 的「测量协议」§4：四条定义、三条恒等式、GB 口径的坑；
-- `benchmarks/PERFORMANCE.zh-CN.md`（第二部分 §1.2）：cycles/消息的读数示例；
+- `benchmarks/PERFORMANCE.zh-CN.md`（§2–§3）：v2.0.0 双平台吞吐与每消息 CPU 读数（早期 `cycles/消息` 归档见 `benchmarks/archive/2026-11-12-pre-2.0.zh-CN.md`）；
 - `benchmarks/harness/ProcessCpuTime.hpp` / `ProcessMemory.hpp` / `TscClock.hpp`：实现。
