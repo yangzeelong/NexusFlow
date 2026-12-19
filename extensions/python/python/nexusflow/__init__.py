@@ -1,0 +1,87 @@
+"""NexusFlow Python SDK (nanobind extension)."""
+
+from ._nexusflow import (
+    CounterSnapshot,
+    CppTensorScaleModule,
+    DropInfo,
+    DropReason,
+    EdgeSnapshot,
+    ErrorCode,
+    Message,
+    Metrics,
+    Module,
+    ModuleError,
+    ModuleSnapshot,
+    Pipeline,
+    PipelineBuilder,
+    PipelineContext,
+    PipelineSnapshot,
+    PushResult,
+    QueueFullPolicy,
+    SendResult,
+    Summary,
+    ThreadPoolMapping,
+    ThreadPoolSnapshot,
+    __version__,
+    list_registered_modules,
+    register_module_class,
+    unregister_module_class,
+)
+from .decorators import list_modules_schema, module, unregister_module
+from .lifecycle import track_pipeline
+
+# Wrap Pipeline construction entry points so every created Pipeline is tracked
+# by the atexit guard (ensuring clean stop/deinit before CPython finalizes).
+_orig_create_from_yaml = Pipeline.create_from_yaml
+_orig_create_from_string = Pipeline.create_from_string
+_orig_builder_build = PipelineBuilder.build
+
+
+@staticmethod
+def _tracked_create_from_yaml(config_path: str) -> Pipeline:
+    return track_pipeline(_orig_create_from_yaml(config_path))
+
+
+@staticmethod
+def _tracked_create_from_string(content: str, source_label: str = "<memory>") -> Pipeline:
+    return track_pipeline(_orig_create_from_string(content, source_label))
+
+
+def _tracked_builder_build(self: PipelineBuilder, edge_queue_capacity: int) -> Pipeline:
+    return track_pipeline(_orig_builder_build(self, edge_queue_capacity))
+
+
+Pipeline.create_from_yaml = _tracked_create_from_yaml
+Pipeline.create_from_string = _tracked_create_from_string
+PipelineBuilder.build = _tracked_builder_build
+
+__all__ = [
+    "__version__",
+    "CounterSnapshot",
+    "CppTensorScaleModule",
+    "DropInfo",
+    "DropReason",
+    "EdgeSnapshot",
+    "ErrorCode",
+    "Message",
+    "Metrics",
+    "Module",
+    "ModuleError",
+    "ModuleSnapshot",
+    "Pipeline",
+    "PipelineBuilder",
+    "PipelineContext",
+    "PipelineSnapshot",
+    "PushResult",
+    "QueueFullPolicy",
+    "SendResult",
+    "Summary",
+    "ThreadPoolMapping",
+    "ThreadPoolSnapshot",
+    "list_modules_schema",
+    "list_registered_modules",
+    "module",
+    "register_module_class",
+    "unregister_module",
+    "unregister_module_class",
+]
