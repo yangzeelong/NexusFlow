@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexusFlow Web Editor</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>NexusFlow</span>
+      <span class="badge" id="versionBadge">v2.0</span>
+    </div>
+    <div class="toolbar">
+      <button id="btnDemo" class="btn">Load Demo</button>
+      <button id="btnImport" class="btn">Import JSON</button>
+      <button id="btnExport" class="btn">Export JSON</button>
+      <button id="btnValidate" class="btn">Validate</button>
+      <span class="sep"></span>
+      <button id="btnStart" class="btn btn-primary">▶ Start</button>
+      <button id="btnStop" class="btn btn-danger" disabled>■ Stop</button>
+      <span class="sep"></span>
+      <input id="pushPayload" class="push-input" type="text" value="[1, 2, 3, 4]" title="JSON payload to push" />
+      <button id="btnPush" class="btn btn-accent" disabled>Push</button>
+    </div>
+    <div class="status-pill" id="runStatePill">IDLE</div>
+  </header>
+
+  <main class="workspace">
+    <aside class="panel panel-left">
+      <div class="panel-title">Modules</div>
+      <div id="modulePalette" class="palette"></div>
+      <div class="hint">
+        Click a module to add it.<br />
+        Drag from <b>● out</b> to <b>● in</b> to connect.<br />
+        Click an edge to delete it.
+      </div>
+    </aside>
+
+    <section class="canvas-wrap" id="canvasWrap">
+      <div id="errorBanner" class="error-banner hidden"></div>
+      <svg id="edgeLayer" class="edge-layer"></svg>
+      <div id="nodeLayer" class="node-layer"></div>
+    </section>
+
+    <aside class="panel panel-right">
+      <div class="panel-title" id="inspectorTitle">Graph Settings</div>
+      <div id="inspectorBody" class="inspector-body"></div>
+    </aside>
+  </main>
+
+  <footer class="drawer">
+    <div class="drawer-header">
+      <span>Events &amp; Telemetry</span>
+      <span id="telemetryMeta" class="meta">Disconnected</span>
+    </div>
+    <div id="eventLog" class="event-log"></div>
+  </footer>
+
+  <input type="file" id="fileInput" accept=".json,application/json" class="hidden" />
+  <script src="/static/app.js"></script>
+</body>
+</html>
