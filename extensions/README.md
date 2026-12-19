@@ -12,8 +12,14 @@ cmake --build build --parallel 16
 多个扩展用分号分隔：`-DNEXUSFLOW_EXTENSIONS="myext;other"`。名字写错时
 配置阶段直接 `FATAL_ERROR`，不会静默跳过。
 
-本仓库目前不内置具体扩展；扩展可以作为独立项目放在 `extensions/<name>/`
-下接入，也可以维护在自己的仓库中。
+本仓库内置以下两个可选扩展（均默认关闭，只有显式启用或运行对应工具时才参与）：
+
+| 目录 | 启用方式 | 说明 |
+| --- | --- | --- |
+| `extensions/python/` | `-DNEXUSFLOW_EXTENSIONS=python` | 基于 `nanobind` 的 Python SDK 与 `PyModule` 执行桥接（支持 NumPy / DLPack 零拷贝、`Metrics`、`LogSink`、`pyproject.toml`） |
+| `extensions/web/` | 依赖 `extensions/python`，独立启动 FastAPI 服务 | 基于 FastAPI + WebSocket 的 JSON 图编排后端与零构建交互式 DAG Web Editor |
+
+第三方业务扩展依然可以作为独立项目放在 `extensions/<name>/` 下接入，也可以维护在自己的仓库中。
 
 ## 写一个新扩展
 

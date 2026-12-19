@@ -16,10 +16,10 @@
 （每个订阅者各拿一份 Message 拷贝；Message 拷贝只是 shared_ptr 引用计数）、
 `Metrics`（`nexusflow::Metrics`，命名计数器 + 样本统计 + p95/p99 滑窗）。
 
-可选功能（算法流水线、硬件适配等）放在 `extensions/<name>/`，通过
-`-DNEXUSFLOW_EXTENSIONS=<name>` 启用；仓库不内置具体扩展，`extensions/` 只提供机制
-与文档。**框架核心不得依赖任何扩展**：核心
-CMake、`cmake/include.cmake`、`examples/`、`benchmarks/` 里不出现具体扩展名。
+可选功能（语言绑定、Web 编排、算法流水线、硬件适配等）放在 `extensions/<name>/`，通过
+`-DNEXUSFLOW_EXTENSIONS=<name>` 按需启用（内置可选扩展清单见 [`extensions/README.md`](extensions/README.md)）。
+**框架核心不得依赖任何扩展**：核心 CMake、`cmake/include.cmake`、`examples/`、`benchmarks/`
+里不出现具体扩展名；`-DNEXUSFLOW_EXTENSIONS` 为空时核心构建与单测不感知任何扩展。
 
 | 路径 | 作用 |
 | --- | --- |
