@@ -513,8 +513,8 @@ because its five hops each hold up to 64 frames.
    setting spends 5.8–5.9 cores on less work.
 4. **Thread pool**: `--pool-size 4` matches the other frameworks' worker count
    but costs 14–20% of the throughput on the empty shape and 32–45% on the
-   compute-heavy one (see `PERFORMANCE.md` Part II §14.6 for the same trade in
-   the pure-throughput case).
+   compute-heavy one (see `archive/2026-11-12-pre-2.0.md` Part II §14.6 for the same historical trade in
+   the pure-throughput case, and `PERFORMANCE.md` §2.3 / §2.5 for the v2.0.0 pooled results).
 
 ## Where the cost comes from
 

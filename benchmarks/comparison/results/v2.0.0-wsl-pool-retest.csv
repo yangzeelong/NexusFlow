@@ -1,0 +1,145 @@
+=== wsl-C1-s16-pool4 ===
+tsc               : 3.41761 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=18  edges=17  sync_inputs=no
+baseline: framework  observe=full
+thread pool: 4 threads (contiguous map) for all non-join modules
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 5s (+1 warm-up)
+warm-up: 2815240 msg/s (discarded)
+csv,wsl-C1-s16-pool4,linux-gcc,framework,1,1,linear,18,0,64,none,0,0,5,1,14197305,2825995,20.0875,3.99845,119.635,109.5,199,270,76.7,2761.69,8,0,none,0,block,0,0,5.05859,5.05859,5.05859,64,0.073412,4835.5,4,block,-1,0
+cov,wsl-C1-s16-pool4,framework,18,0,64,1,241356974,241356542,432,0,14197305,14197305,241356542,1,0,0,0,0,0,1
+poolstats,wsl-C1-s16-pool4,1,38062912,19075167,2157378,31659187
+csv,wsl-C1-s16-pool4,linux-gcc,framework,1,1,linear,18,0,64,none,0,0,5,2,14609695,2908054,20.09,3.99891,115.08,102.5,211,290,77.504,1762.02,8,0,none,0,block,0,0,5.0625,5.12891,5.12891,64,0.058589,4699.6,4,block,-1,0
+cov,wsl-C1-s16-pool4,framework,18,0,64,2,248366237,248365939,298,0,14609695,14609695,248365939,0,0,0,0,0,0,1
+poolstats,wsl-C1-s16-pool4,2,40916992,21600389,2538655,33055793
+csv,wsl-C1-s16-pool4,linux-gcc,framework,1,1,linear,18,0,64,none,0,0,5,3,14650332,2916050,20.0895,3.99868,134.683,107.5,239,326,77.381,2175.17,8,0,none,0,block,0,0,5.12891,5.19922,5.19922,64,0.054627,4686.44,4,block,-1,0
+cov,wsl-C1-s16-pool4,framework,18,0,64,3,249057076,249056774,302,0,14650332,14650332,249056774,1,0,0,0,0,0,1
+poolstats,wsl-C1-s16-pool4,3,38471808,21194477,5671088,28275261
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 2908054  [2825995 .. 2916050]   spread 3.09674%
+cores             : 3.99868  [3.99845 .. 3.99891]   spread 0.0116702%
+cpu per msg  us   : 1.37512  [1.37126 .. 1.41488]   spread 3.17177%
+cycles per msg    : 4699.6  [4686.44 .. 4835.5]   spread 3.17177%
+latency p50  us   : 107.5  [102.5 .. 109.5]   spread 6.51163%
+latency p95  us   : 211  [199 .. 239]   spread 18.9573%
+latency p99  us   : 290  [270 .. 326]   spread 19.3103%
+coverage          : ok
+-------------------------------
+stat,wsl-C1-s16-pool4,linux-gcc,framework,1,1,linear,18,0,17,64,none,0,0,3,2908054,2825995,2916050,3.09674,3.99868,3.99845,3.99891,107.5,211,290,1.37512,0
+=== wsl-C1-s16-pool8 ===
+tsc               : 3.41761 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=18  edges=17  sync_inputs=no
+baseline: framework  observe=full
+thread pool: 8 threads (contiguous map) for all non-join modules
+payload: none (0 bytes/frame, one buffer reused)  capacity=64  streams=3 x 5s (+1 warm-up)
+warm-up: 3563819 msg/s (discarded)
+csv,wsl-C1-s16-pool8,linux-gcc,framework,1,1,linear,18,0,64,none,0,0,5,1,17568736,3509942,40.0131,7.99396,110.947,93.5,219,270,31.085,3696.49,8,0,none,0,block,0,0,5.18359,5.28516,5.25391,64,0.167383,7783.66,8,block,-1,0
+cov,wsl-C1-s16-pool8,framework,18,0,64,1,298674886,298674225,661,0,17568736,17568736,298674225,1,0,0,0,0,0,1
+poolstats,wsl-C1-s16-pool8,1,140811904,33387811,42681260,87881482
+csv,wsl-C1-s16-pool8,linux-gcc,framework,1,1,linear,18,0,64,none,0,0,5,2,16609019,3316295,40.0287,7.99247,99.8846,75.5,207,258,28.898,2911.74,8,0,none,0,block,0,0,5.25781,5.35938,5.32812,64,0.107512,8236.64,8,block,-1,0
+cov,wsl-C1-s16-pool8,framework,18,0,64,2,282357002,282356640,362,0,16609019,16609019,282356640,0,0,0,0,0,0,1
+poolstats,wsl-C1-s16-pool8,2,152415744,31131091,33450591,108737865
+csv,wsl-C1-s16-pool8,linux-gcc,framework,1,1,linear,18,0,64,none,0,0,5,3,17502722,3497241,39.9816,7.98878,99.5033,78.5,207,262,32.578,4690.1,8,0,none,0,block,0,0,5.32812,5.42969,5.39844,64,1.50683,7806.87,8,block,-1,0
+cov,wsl-C1-s16-pool8,framework,18,0,64,3,297551103,297550641,462,0,17502722,17502722,297550641,1,0,0,0,0,1,1
+poolstats,wsl-C1-s16-pool8,3,149198656,33326205,37462294,100294616
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 3497241  [3316295 .. 3509942]   spread 5.53714%
+cores             : 7.99247  [7.98878 .. 7.99396]   spread 0.0647936%
+cpu per msg  us   : 2.28431  [2.27752 .. 2.41006]   spread 5.80228%
+cycles per msg    : 7806.87  [7783.66 .. 8236.64]   spread 5.80228%
+latency p50  us   : 78.5  [75.5 .. 93.5]   spread 22.9299%
+latency p95  us   : 207  [207 .. 219]   spread 5.7971%
+latency p99  us   : 262  [258 .. 270]   spread 4.58015%
+coverage          : ok
+-------------------------------
+stat,wsl-C1-s16-pool8,linux-gcc,framework,1,1,linear,18,0,17,64,none,0,0,3,3497241,3316295,3509942,5.53714,7.99247,7.98878,7.99396,78.5,207,262,2.28431,0
+=== wsl-pool-l4-p4 ===
+tsc               : 3.41761 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=4  edges=3  sync_inputs=no
+baseline: framework  observe=full
+thread pool: 4 threads (contiguous map) for all non-join modules
+payload: none (0 bytes/frame, one buffer reused)  capacity=16  streams=3 x 3s (+1 warm-up)
+warm-up: 5172174 msg/s (discarded)
+csv,wsl-pool-l4-p4,linux-gcc,framework,1,1,linear,4,0,16,none,0,0,3,1,14933705,4953106,12.0557,3.99857,1.24553,1.00781,3.01562,9.0625,0.319,2427.67,8,0,none,0,block,0,0,4.88672,4.88672,4.88672,16,0.064018,2758.98,4,block,-1,0
+cov,wsl-pool-l4-p4,framework,4,0,16,1,44801115,44801115,1,0,14933705,14933705,44801115,0,0,0,0,0,0,1
+poolstats,wsl-pool-l4-p4,1,32433856,9600379,4156357,21413787
+csv,wsl-pool-l4-p4,linux-gcc,framework,1,1,linear,4,0,16,none,0,0,3,2,15414781,5113256,12.0469,3.9961,1.44869,1.00781,4.03125,8.0625,0.437,2412.52,8,0,none,0,block,0,0,4.88672,4.89453,4.89453,16,0.049184,2670.92,4,block,-1,0
+cov,wsl-pool-l4-p4,framework,4,0,16,2,46244359,46244343,16,0,15414781,15414781,46244343,0,0,0,0,0,0,1
+poolstats,wsl-pool-l4-p4,2,29399296,9495804,4431673,19014173
+csv,wsl-pool-l4-p4,linux-gcc,framework,1,1,linear,4,0,16,none,0,0,3,3,14740961,4889969,12.0455,3.9958,1.257,1.00781,3.01562,8.0625,0.41,2432.06,8,0,none,0,block,0,0,4.89453,4.89844,4.89844,16,0.0514,2792.67,4,block,-1,0
+cov,wsl-pool-l4-p4,framework,4,0,16,3,44222887,44222886,1,0,14740962,14740961,44222886,1,0,0,0,0,0,1
+poolstats,wsl-pool-l4-p4,3,33197248,9425518,4416536,22012678
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 4953106  [4889969 .. 5113256]   spread 4.50802%
+cores             : 3.9961  [3.9958 .. 3.99857]   spread 0.0691669%
+cpu per msg  us   : 0.807285  [0.781517 .. 0.817143]   spread 4.41304%
+cycles per msg    : 2758.98  [2670.92 .. 2792.67]   spread 4.41304%
+latency p50  us   : 1.00781  [1.00781 .. 1.00781]   spread 0%
+latency p95  us   : 3.01562  [3.01562 .. 4.03125]   spread 33.6788%
+latency p99  us   : 8.0625  [8.0625 .. 9.0625]   spread 12.4031%
+coverage          : ok
+-------------------------------
+stat,wsl-pool-l4-p4,linux-gcc,framework,1,1,linear,4,0,3,16,none,0,0,3,4953106,4889969,5113256,4.50802,3.9961,3.9958,3.99857,1.00781,3.01562,8.0625,0.807285,0
+=== wsl-pool-l16-p4 ===
+tsc               : 3.41761 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=16  edges=15  sync_inputs=no
+baseline: framework  observe=full
+thread pool: 4 threads (contiguous map) for all non-join modules
+payload: none (0 bytes/frame, one buffer reused)  capacity=8  streams=3 x 3s (+1 warm-up)
+warm-up: 3215577 msg/s (discarded)
+csv,wsl-pool-l16-p4,linux-gcc,framework,1,1,linear,16,0,8,none,0,0,3,1,9756259,3236426,12.0578,3.99991,15.5732,12.0625,26.125,40.25,8.752,486.364,8,0,none,0,block,0,0,4.90234,4.90234,4.90234,8,0.162007,4223.82,4,block,-1,0
+cov,wsl-pool-l16-p4,framework,16,0,8,1,146344373,146344303,71,0,9756259,9756259,146344303,2,0,0,0,0,0,1
+poolstats,wsl-pool-l16-p4,1,20353856,25852506,3627977,4455999
+csv,wsl-pool-l16-p4,linux-gcc,framework,1,1,linear,16,0,8,none,0,0,3,2,9142519,3031948,12.0577,3.99872,18.5751,17.125,33.25,52.25,8.803,2613.05,8,0,none,0,block,0,0,4.90625,4.91406,4.91406,8,0.044474,4507.35,4,block,-1,0
+cov,wsl-pool-l16-p4,framework,16,0,8,2,137137967,137137935,32,0,9142519,9142519,137137935,0,0,0,0,0,0,1
+poolstats,wsl-pool-l16-p4,2,23777280,25358953,6380149,6111412
+csv,wsl-pool-l16-p4,linux-gcc,framework,1,1,linear,16,0,8,none,0,0,3,3,9104383,3019616,12.0628,4.00083,13.7045,11.0625,24.125,43.25,8.747,310.218,8,0,none,0,block,0,0,4.91406,4.92188,4.92188,8,0.105926,4528.15,4,block,-1,0
+cov,wsl-pool-l16-p4,framework,16,0,8,3,136566485,136566381,104,0,9104383,9104383,136566381,0,0,0,0,0,0,1
+poolstats,wsl-pool-l16-p4,3,23336576,24099153,3519812,6296871
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 3031948  [3019616 .. 3236426]   spread 7.15084%
+cores             : 3.99991  [3.99872 .. 4.00083]   spread 0.052716%
+cpu per msg  us   : 1.31886  [1.2359 .. 1.32495]   spread 6.75167%
+cycles per msg    : 4507.35  [4223.82 .. 4528.15]   spread 6.75167%
+latency p50  us   : 12.0625  [11.0625 .. 17.125]   spread 50.2591%
+latency p95  us   : 26.125  [24.125 .. 33.25]   spread 34.9282%
+latency p99  us   : 43.25  [40.25 .. 52.25]   spread 27.7457%
+coverage          : ok
+-------------------------------
+stat,wsl-pool-l16-p4,linux-gcc,framework,1,1,linear,16,0,15,8,none,0,0,3,3031948,3019616,3236426,7.15084,3.99991,3.99872,4.00083,12.0625,26.125,43.25,1.31886,0
+=== wsl-pool-l16-p8 ===
+tsc               : 3.41761 GHz (cycles/msg enabled)
+--- NexusFlow pipeline benchmark ---
+affinity: first 8 of 28 logical CPUs
+topology: linear  modules=16  edges=15  sync_inputs=no
+baseline: framework  observe=full
+thread pool: 8 threads (contiguous map) for all non-join modules
+payload: none (0 bytes/frame, one buffer reused)  capacity=8  streams=3 x 3s (+1 warm-up)
+warm-up: 3148518 msg/s (discarded)
+csv,wsl-pool-l16-p8,linux-gcc,framework,1,1,linear,16,0,8,none,0,0,3,1,9462524,3133206,24.1445,7.99465,16.7031,14.0625,27.125,79.5,3.297,1345.19,8,0,none,0,block,0,0,4.94141,4.98438,4.95312,8,0.16333,8720.32,8,block,-1,0
+cov,wsl-pool-l16-p8,framework,16,0,8,1,141938700,141938588,112,0,9462524,9462524,141938588,0,0,0,0,0,0,1
+poolstats,wsl-pool-l16-p8,1,97243456,44222002,41869688,35733544
+csv,wsl-pool-l16-p8,linux-gcc,framework,1,1,linear,16,0,8,none,0,0,3,2,9687239,3208170,24.135,7.9929,16.9499,14.0625,28.125,82.5,3.491,1731.28,8,0,none,0,block,0,0,4.95703,5,4.96875,8,0.09909,8514.69,8,block,-1,0
+cov,wsl-pool-l16-p8,framework,16,0,8,2,145308753,145308705,48,0,9687239,9687239,145308705,0,0,0,0,0,0,1
+poolstats,wsl-pool-l16-p8,2,97929728,43022730,44590607,35203895
+csv,wsl-pool-l16-p8,linux-gcc,framework,1,1,linear,16,0,8,none,0,0,3,3,9414634,3118775,24.1211,7.99055,16.9828,14.0625,28.125,78.5,3.394,4603.91,8,0,none,0,block,0,0,4.96875,5.01172,4.98047,8,0.099449,8756.18,8,block,-1,0
+cov,wsl-pool-l16-p8,framework,16,0,8,3,141219720,141219666,54,0,9414634,9414634,141219666,0,0,0,0,0,0,1
+poolstats,wsl-pool-l16-p8,3,98614912,41891413,42224388,38168547
+----- 3 runs: median [min .. max] -----
+throughput  msg/s : 3133206  [3118775 .. 3208170]   spread 2.85314%
+cores             : 7.9929  [7.99055 .. 7.99465]   spread 0.0512846%
+cpu per msg  us   : 2.55159  [2.49142 .. 2.56208]   spread 2.76925%
+cycles per msg    : 8720.32  [8514.69 .. 8756.18]   spread 2.76925%
+latency p50  us   : 14.0625  [14.0625 .. 14.0625]   spread 0%
+latency p95  us   : 28.125  [27.125 .. 28.125]   spread 3.55556%
+latency p99  us   : 79.5  [78.5 .. 82.5]   spread 5.03145%
+coverage          : ok
+-------------------------------
+stat,wsl-pool-l16-p8,linux-gcc,framework,1,1,linear,16,0,15,8,none,0,0,3,3133206,3118775,3208170,2.85314,7.9929,7.99055,7.99465,14.0625,28.125,79.5,2.55159,0

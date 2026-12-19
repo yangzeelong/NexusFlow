@@ -1,0 +1,25 @@
+=== WSL2 Microbenchmarks ===
+------------------------------------------------------------------------
+Benchmark                              Time             CPU   Iterations
+------------------------------------------------------------------------
+BM_Inheritance_Create               8.20 ns         8.20 ns     85671833
+BM_TypeErasure_Create               9.64 ns         9.64 ns     73257004
+BM_Inheritance_Broadcast            2.80 ns         2.80 ns    249329930
+BM_TypeErasure_Broadcast            9.88 ns         9.88 ns     70570805
+BM_Inheritance_Process              14.1 ns         14.1 ns     50028098
+BM_TypeErasure_Process              5.11 ns         5.11 ns    138537540
+BM_MessageCopy/64                  0.630 ns        0.630 ns   1000000000 items_per_second=1.58794G/s
+BM_MessageCopy/1024                0.629 ns        0.629 ns   1000000000 items_per_second=1.59013G/s
+BM_MessageCopy/1048576             0.634 ns        0.634 ns   1000000000 items_per_second=1.57791G/s
+BM_MessageBorrow/64                 1.04 ns         1.04 ns    674051920
+BM_MessageBorrow/1024               1.03 ns         1.03 ns    678642865
+BM_MessageBorrow/1048576            1.04 ns         1.04 ns    684223202
+BM_MessageMut/64                    1.21 ns         1.21 ns    594050525
+BM_MessageMut/1024                  1.21 ns         1.21 ns    571463274
+BM_MessageMut/1048576               1.19 ns         1.19 ns    592913170
+BM_MessageClone/64                  18.3 ns         18.3 ns     38215262 bytes_per_second=3.26545G/s
+BM_MessageClone/1024                22.2 ns         22.2 ns     31576685 bytes_per_second=42.9986G/s
+BM_MessageClone/1048576            19525 ns        19525 ns        35247 bytes_per_second=50.0157G/s
+BM_MessageCloneCustom/64            18.5 ns         18.5 ns     37834756 bytes_per_second=3.22355G/s
+BM_MessageCloneCustom/1024          21.6 ns         21.6 ns     32432182 bytes_per_second=44.2168G/s
+BM_MessageCloneCustom/1048576      19778 ns        19778 ns        34968 bytes_per_second=49.3763G/s

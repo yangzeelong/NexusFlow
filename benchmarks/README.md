@@ -128,7 +128,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 ### 1. 怎么读表
 
-真数据（基准台式机 i7-14700KF，`--topology linear --payload none --capacity 8 --duration 5 --repeat 3 --batch 1`，2026-11-18、commit `31b4420`，完整表见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §1）：
+历史读表示例（基准台式机 i7-14700KF，`--topology linear --payload none --capacity 8 --duration 5 --repeat 3 --batch 1`，2026-11-18、commit `31b4420`，完整历史表见 [`archive/2026-11-12-pre-2.0.zh-CN.md`](archive/2026-11-12-pre-2.0.zh-CN.md)）：
 
 | 模块数 | 吞吐（M msg/s） | CPU/消息（µs） | 比上一档多花（µs） |
 | --- | --- | --- | --- |
@@ -157,7 +157,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 | 观测 | `--observe` | none,full | **none** |
 
 批大小不再是维度：2.0 起一次 `Process()` 只处理一条消息，`--batch` 参数已删除；历史 batch 数据
-见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) 第二部分 §5（1.0 口径）。
+见 [`archive/2026-11-12-pre-2.0.zh-CN.md`](archive/2026-11-12-pre-2.0.zh-CN.md)（1.0 口径）。
 
 ### 3. 两条基线
 
@@ -189,17 +189,16 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 常见坑：Google Benchmark 的 `items_per_second` 是 `items / cpu_time`，属 CPU 归一口径。
 直接拿它和墙钟吞吐对比会差出数倍，必须先换算到同一口径（本文件用"每交付一条"）。
 
-另外两个不在上表里的数字：**延迟 p50/p99** 是 source 造消息 → sink 处理（含 sink 攒批等待，
-不是纯处理时延）；**观测开销** 是关掉观测的同一配置之差，回答"这些数字里有多少是测量本身"。
+另外两个不在上表里的数字：**延迟 p50/p99** 是 source 造消息 → sink 处理的端到端排队与处理总时延；**观测开销** 是关掉观测的同一配置之差，回答"这些数字里有多少是测量本身"。
 
 ### 5. 报告落点与基准机
 
 | 文件 | 内容 |
 | --- | --- |
-| `PERFORMANCE.md` / `PERFORMANCE.zh-CN.md` | 基准机（i7-14700KF，8 P + 12 E，28 逻辑核）：第一部分跨框架横评（raw / TBB ×2 / Taskflow / FastFlow / NexusFlow），第二部分 NexusFlow 自身参数扫描 |
+| `PERFORMANCE.md` / `PERFORMANCE.zh-CN.md` | 基准机（i7-14700KF，8 P + 12 E，28 逻辑核）v2.0.0 正式报告：§1 核心总览、§2 跨框架横评、§3 NexusFlow 参数扫描 |
 | `comparison/CASES.md` | 横评的 C1–C8 用例定义、每个实现的支持矩阵与完整命令；结果里的每个数都必须来自这里的某条命令 |
 
-基准机固定为这台台式机；换机器就新开一份 `PERFORMANCE-<machine>.md`，跨机器**只比趋势**，不比绝对值。台式机数据的方向（细节见 PERFORMANCE 第二部分）：深度阶梯在模块线程数接近 P 核线程容量（16→18）时出现拐点，之后成本跳升；队列容量在个位数饱和，再大只买到尾部延迟。2.0 去掉攒批后同口径重测（§0.0）：3 模块 2.81 M msg/s、16 模块 2.20 M，CPU/消息比 1.0 batch1 低 32%。
+基准机固定为这台台式机；换机器就新开一份 `PERFORMANCE-<machine>.md`，跨机器**只比趋势**，不比绝对值。台式机 v2.0.0 完整数据见 [`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md)（历史 v1.x / preview 对比归档在 [`archive/README.md`](archive/README.md)）。
 
 ---
 
@@ -223,7 +222,7 @@ cmake --build build --config Release --target pipeline_benchmark --parallel 16
 
 报告按机器分文件：
 
-- 台式机（i7-14700KF，基准测试机）：[`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) / [`PERFORMANCE.md`](PERFORMANCE.md)（第一部分横评、第二部分参数扫描）
+- 台式机（i7-14700KF，基准测试机）：[`PERFORMANCE.zh-CN.md`](PERFORMANCE.zh-CN.md) / [`PERFORMANCE.md`](PERFORMANCE.md)（v2.0.0 跨框架横评与参数扫描；历史归档见 [`archive/README.md`](archive/README.md)）
 
 #### 2.1 优化批次 A/B（2026-12-18，master `a7a6049` → `10e4919`）
 
