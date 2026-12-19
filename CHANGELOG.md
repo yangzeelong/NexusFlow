@@ -5,7 +5,7 @@
 [Semantic Versioning](https://semver.org/)。v1.0.0 起，公开头文件
 (`include/nexusflow/`) 中的 API 按 semver 承诺。
 
-## [Unreleased]
+## [2.0.0] - 2026-12-19
 
 Pipeline 生命周期收敛为单一同步、立即停止语义（ADR-0012）：删除 `Cancel()`、Graceful
 Drain、`OnStop` 模块回调与 `PipelineContext` 停止 token，统计快照改用 `code`/`msg` 表达
@@ -98,7 +98,7 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   一次；后者在同一 pipeline 上执行 `Start -> Stop -> Start`，演示停止报告按 run 重置、
   `*Total` 跨重启不回退、`ResetWatermarks()` 只清 water mark。
 - 新增示例 `12-strict-lifecycle`、`13-stop-waits-for-process`（初建为 `13-stop-token`，后按
-  ADR-006 重写）、`14-try-push`、`15-observability`、`16-error-paths`：分别演示严格生命周期
+  ADR-0012 重写）、`14-try-push`、`15-observability`、`16-error-paths`：分别演示严格生命周期
   认证与拒绝、同步 `Stop()` 等待已进入 `Process()` 并丢弃 backlog、`TryPush` 非阻塞注入与
   `Push` 背压、per-pipeline 日志 sink 与 `GetMetrics()` 的 p95/p99、以及 `Init` 回滚/`Start`
   拒绝/缺失与环路 YAML。
@@ -134,8 +134,8 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   `waitAndPop` / `waitAndPopFor` / `tryPop` 不再弹出 backlog，未消费消息保留至 `clear()`
   计入 `discardedTotal`；阻塞中的 Push/Pull 仍会被唤醒。
 - （ADR-0012）`Stop()`/`Start()`/`DeInit()` 由同一把非递归 `controlMutex` 完整串行化；
-  `ModuleActor::Stop()` 在 ThreadPool 模式下等待 Worker 退出状态而不 join 池线程；
-  Worker 观察到停止标记或负责队列关闭后统一退出。
+  `ModuleRuntime::Stop()`（原 `ModuleActor::Stop()`）在 ThreadPool 模式下等待退出状态而不 join 池线程；
+  执行循环观察到停止标记或负责队列关闭后统一退出。
 - （ADR-0012）示例 `13-stop-token` 重命名为 `13-stop-waits-for-process` 并重写；
   `4-lifecycle-hooks`、`10-payload-lifetime`、`11-restart-semantics`、`12-strict-lifecycle`、
   `14-try-push` 与 README/示例文档同步迁移。
@@ -200,10 +200,10 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - **breaking**：`kDropCurrent` 改为逐边独立发送：满边只拒收该边这一份并记该边 `droppedTotal`，其余边
   正常收到消息；不再「任一满边即整条丢弃」。扇出到 Join 时允许出现不完整输入组，由现有
   Join timeout 清理，不增加 Join 专用例外。
-- **breaking**（ADR-0013）：`Module::IsPassiveSource()` 的判定从「每次 `Pipeline::Push()` 求值」改为
-  「`Pipeline::Start()` 求值一次并缓存」。`Start()` 在全部 `Module::Init()` 之后运行，因此
-  依赖 `Init()` 中写入状态的重写仍然正确；运行期再翻转该判定不再生效。若某个模块需要动态
-  切换，必须改为在 `Init()` 之前确定。
+- **breaking**（ADR-0013）：`Module::IsPassiveSource()` 与 `QueueFullPolicy` 的判定从运行期重复读取
+  改为「`Pipeline::Start()` 在全部 `Module::Init()` 之后、任何 worker 启动之前统一求值并冻结」。
+  依赖 `Init()` 中写入状态的重写仍然正确；运行期再翻转 `IsPassiveSource()` 或调用
+  `PipelineContext::WithQueueFullPolicy()` 只对下一次 `Start()` 生效，不再生效于当前 run。
 - `SpscQueue` 构造函数在分配 payload 块前检查 `slotCount * stride + alignment - 1` 是否溢出
   `size_t`，溢出时抛 `std::length_error`。触发条件是 32 位构建 + 64 字节步长 + 大容量
   （容量超过 2^26 量级）的组合。与之前的行为差异：乘积回绕后分配的块过小，而 `ElementAt()`
@@ -252,9 +252,18 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
 - `Dispatcher::GetOutputQueues()` 改为返回 const 引用，边列表在装配期填好；此前
   `Pipeline::Push()` 每条消息重建一次 `std::vector`。实测 inject / `block` +33%、
   inject / `try` +19%。
+- `ThreadPool::Loop()` 的 `blocked`（输出边满）分支改为「前 4096 轮 `Pause()`，超过后
+  `std::this_thread::yield()`」，避免 Windows 满核/SMT 争抢下上游自旋饿死被抢占的下游消费者。
+  实测（Windows 11 / i7-14700KF / MSVC Release，18 模块 `C1-s16` / `--cpus 8` / `--pool-size 8`）：
+  吞吐由 `65.9 k` 恢复至 `1.42–1.83 M msg/s`（+27.8×），P99 由 `104.9 ms` 降至 `1.18 ms`；
+  WSL2 两侧无回归且 P99 略降（详见 `benchmarks/PERFORMANCE.zh-CN.md` §2.3）。
 
 ### Fixed
 
+- 修复 `SpscQueue(0)` 无界回退路径的 `waitForRoom()` / `Full()` 误判队列已满的问题。
+- 修复 `ModuleRuntime::~ModuleRuntime()` 未解绑 `Module` 反向指针导致 `Pipeline::DeInit()` 后悬空访问的问题（仅在 `m_module->m_runtime == this` 时解绑，避免旧 runtime 延迟析构误清新绑定）。
+- 修复逐消息计时在 `Process()` 替换或清空输入消息时可能解引用已释放 timing map 的 UAF（改为持有 `shared_ptr` 共享快照）。
+- 修复 `benchmarks/pipeline_benchmark.cpp` 覆盖率对账未按 `drop-oldest` 计入边 `droppedTotal` 导致误报 `COVERAGE MISMATCH` 的问题。
 - Quick Start 的 YAML 示例补上必填的 `graph.messageQueueCapacity`，`PipelineBuilder`
   示例改用 `Build(64)`。
 - 仅初始化、未启动的 pipeline 在析构时不再误报 `Worker ... is still running` WARN；
@@ -569,6 +578,7 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   见 `benchmarks/PERFORMANCE.zh-CN.md` 第二部分 §7。
 - 三维以上（深度、扇出、容量、batch、payload）的完整矩阵与 soak 测试尚未进入 CI。
 
+[2.0.0]: https://github.com/yangzeelong/Nexusflow/compare/v2.0.0-preview.1...v2.0.0
 [2.0.0-preview.1]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.2...v2.0.0-preview.1
 [1.0.2]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.0...v1.0.1
