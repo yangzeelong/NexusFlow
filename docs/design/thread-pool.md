@@ -1,4 +1,4 @@
-# 线程池设计（`--pool-size N`，v1.1 §3.1 L2）
+# 线程池设计（`--pool-size N`）
 
 > 目标：**用更少的线程跑出同样的吞吐**，不是提高吞吐上限。默认关闭（`pool = 0` 时
 > 每模块一条线程，行为与 v1.0.x 完全一致）。
@@ -50,7 +50,9 @@ stage     → room = OutputRoom(); room == 0 时本轮 RunStep 直接返回 bloc
 `SIZE_MAX`）。因为每条边只有一个生产者、每次调用最多发一条，room 只增不减，
 所以按 room 单步执行精确且**零溢出、零丢弃**。
 
-## 4. 空闲退避阶梯（2026-11-21 修复）
+## 4. 退避策略（空闲与阻塞）
+
+- **空闲退避阶梯**（`IdleBackoff::Wait()`，本槽无活可干且无背压）：
 
 ```cpp
 if (m_rounds < 4096)                  { ++m_rounds; Pause(); }    // PAUSE，~50-70 us
@@ -58,10 +60,18 @@ else if (m_rounds < 4096 + 64)        { ++m_rounds; yield(); }
 else                                  { sleep_for(1ms); }
 ```
 
+- **阻塞背压退避**（`ThreadPool::Loop()` `blocked` 分支，输出边满）：
+
+```cpp
+if (blockedStreak < 4096)             { ++blockedStreak; Pause(); }
+else                                  { std::this_thread::yield(); }
+```
+
+- **为什么阻塞分支不能无限 `Pause()`**：正常情况下下游几百周期内会取走一条，前 4096 轮 `Pause()` 保持零热路径开销；但在 Windows 满占核/SMT 争抢场景下（如 `--cpus 8` 配 `--pool-size 8`），若下游消费者被 OS 抢占，无限 `Pause()` 会把整个时间片耗死在自旋上（实测 18 模块 `C1-s16 --pool-size 8` 跌至 `65.9 k msg/s`、P99 `105 ms`）。超过 4096 轮后 `yield()` 可立刻把 CPU 让给下游消费者（恢复至 **1.42–1.83 M msg/s**，P99 降至 **1.18 ms**）。
 - **为什么不用微秒**：Windows 上 `sleep_for(10µs)` 等于一次 1.9 ms 的 tick 停泊，
   而池线程没有唤醒源（`push` 不唤醒池线程），每次停泊就是这一级流水线停 2 ms。
   修复前后：MSVC L4cap16-p4 2.221 M → 3.019 M（**+36%**），p4/p0 68% → **93.6%**。
-- **为什么 4096 轮 PAUSE + 64 轮 yield**：整链 3 M msg/s、每消息过 3 条边 → 单边到达间隔 ≈ 0.33 µs；burst 间隙在亚微秒到几微秒。4096 轮 PAUSE（≈50–70 µs）覆盖稳态间隙，随后仅短暂 yield 64 轮就停泊，避免长时间占用调度带宽（2026-12-18 从 4096 yield 收到 64，见 `CHANGELOG.md` 的 Performance）。
+- **为什么 4096 轮 PAUSE + 64 轮 yield**：整链 3 M msg/s、每消息过 3 条边 → 单边到达间隔 ≈ 0.33 µs；burst 间隙在亚微秒到几微秒。4096 轮 PAUSE（≈50–70 µs）覆盖稳态间隙，随后仅短暂 yield 64 轮就停泊，避免长时间占用调度带宽（2026-12-18 从 4096 yield 收敛至 64，见 [`benchmarks/README.md`](../../benchmarks/README.md) §2.1）。
 - **为什么不用条件变量**：池里一次交接间隔几十纳秒到几微秒，挂起/唤醒的内核
   往返比自旋贵；实测 cv 版本吞吐腰斩（2.03 M → 1.087 M）。
 
@@ -83,15 +93,16 @@ else                                  { sleep_for(1ms); }
 
 ## 6. 现状与边界
 
-| 场景（5 s × 3） | pool 0 | pool 4 | 比值 |
-|---|---|---|---|
-| L4cap16（MSVC） | 3.267 M | 3.019 M | 92–94% |
-| L16cap8（MSVC） | 2.221 M | 1.411 M | 64% |
-| L4/L16（WSL2） | — | — | ≈100% / 反超 |
+v2.0.0 双平台（`--cpus 8`）实测摘要（完整数据见 [`benchmarks/PERFORMANCE.zh-CN.md`](../../benchmarks/PERFORMANCE.zh-CN.md) §2.3 与 §3.8）：
 
-- 残余 6–8% 是轮询设计本身：每秒约 4 M 次空 `RunStep`，且每批只拿约 2.4 条
-  （pre-2.0 攒批口径的 p0 等满 4 条；2.0 已改为单消息调用）。要补上需要唤醒协议，属于重新设计。
-- **非目标**：提高吞吐上限；替代多进程/无锁队列。
+| 场景（`--cpus 8`） | `pool=0` | `pool=4` | 结论 |
+|---|---|---|---|
+| `L4 cap 16`（Windows / WSL2） | 3.70 M* / 5.00 M | 3.66 M / 4.95 M | 99.0% / 99.0% |
+| `L16 cap 8`（Windows / WSL2） | 14.5 k* / 47.6 k | **2.66 M** / **3.03 M** | 彻底消除 8 核过订阅雪崩 |
+| 18 模块 `C1-s16`（Windows / WSL2） | 21.8 k* / 264.3 k | **2.63 M** / **2.91 M** | 反超 Taskflow 与 oneTBB `parallel_pipeline` |
+
+- **静态连续映射的边界**：`kContiguous` 保证单写者计数与同槽零屏障本地队列，但在计算密集且模块数略大于池线程数（如 6 模块配 `pool=4`）时可能把两个计算 stage 分到同一槽位；核数充裕的计算密集流水线优先使用默认 `pool=0`，或改用 `ThreadPoolMapping::kRoundRobin`。
+- **非目标**：替代动态工作窃取任务图；打破单线程模块归属契约。
 
 ## 7. 所有权与生命周期（开发计划 Q8 验证记录）
 
@@ -114,8 +125,8 @@ ModuleRuntime ──▶ Module
   的 `m_pool`，由 `AttachThreadPool()` 赋值），不参与 pool 的所有权。
 - `Module` 与 `PipelineContext` 都不回指 Pipeline、Impl 或 ThreadPool：`PipelineContext` 的成员
   只有日志 sink 与 `Metrics`（`include/nexusflow/PipelineContext.hpp`）。
-- `ThreadPool` 的两个 `shared_ptr` 容器只用于本轮运行；`StopAndJoin()` 先 join 线程，再依次
-  清空 `m_threads`、`m_workers[*]`、`m_registered`（`src/core/ThreadPool.cpp:142-155`）。
+- `ThreadPool` 的两个 `shared_ptr` 容器只用于本轮运行；`ThreadPool::StopAndJoin()` 先 join 线程，再依次
+  清空 `m_threads`、`m_workers[*]`、`m_registered`（`src/core/ThreadPool.cpp`）。
 
 结论：所有权图是 DAG，从 `ModuleRuntime` 出发没有任何路径回到 `Pipeline::Impl` 或
 `ThreadPool`，因此不存在强引用环。`Stop()` 的顺序（先按 Source→Sink 停每个 runtime 并等它的
