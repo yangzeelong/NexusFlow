@@ -237,15 +237,20 @@ PR 汇报必须包含 **Documentation Consistency**：
 2. **准备正文**：按 [`docs/releases/README.md`](docs/releases/README.md) 的结构写
    `docs/releases/<version>.md`。GitHub 的 “Generate release notes” 结果（按
    `.github/release.yml` 分类）只作为查漏输入，必须人工重写。
-3. **校验**：在发布候选提交上运行
-   `python3 tools/check_release.py` 与 `python3 tools/check_docs.py`；再按 §1.4 完成构建、
-   `nexusflow_tests` 与必要的基准 smoke。发布相关的未合并提交必须先合入 `master`。
-4. **打 tag**：确认 tag 指向已验证的 `master` 提交后，由用户确认再创建 annotated tag
+3. **发版前全仓文档与门面审计**（落版 PR 必须逐项核对，不依赖自动脚本兜底）：
+   - **变更对账**：比对 `CHANGELOG.md` 与 `docs/releases/<version>.md`，确认本版所有重要修复、性能改动与 ADR 编号一致无漏记、无笔误，且 `docs/releases/<version>.md` 已移除「草稿 / Draft」标注并更新为最终验证基线。
+   - **设计文档与基准同步**：核查 `docs/design/`、`docs/platform/` 与 `benchmarks/` 是否与最终代码一致（无漂移的硬编码行号、无已废除 API/旧章节号引用、无残留的临时版本标签）。
+   - **门面与用户指南一致**：核查 `README.md` 顶部速览数据、最新 Release 入口与安装产物清单，确认 `README.md` 导航表承诺的每一篇 `docs/guide/` 正文均已覆盖对应 API。
+   - **路线图与开工单清理**：清理 `TODO.md` 中已落地/已否决项，按 `NEXT-VERSION.md` 顶部约定在发版时清空重填。
+4. **校验**：在发布候选提交上运行
+   `python3 tools/check_release.py --strict`（0 error、0 warning）与 `python3 tools/check_docs.py`；
+   再按 §1.4 完成构建、`nexusflow_tests`、CI 全绿与必要的基准验证。发布相关的未合并提交必须先合入 `master`。
+5. **打 tag**：确认 tag 指向已验证的 `master` 提交后，由用户确认再创建 annotated tag
    `vX.Y.Z` 或预发布 `vX.Y.Z-<suffix>`。Agent 不得自行创建或推送 tag。
-5. **发布**：由维护者人工审核 `docs/releases/<version>.md` 后，把正文发布为 GitHub Release；
+6. **发布**：由维护者人工审核 `docs/releases/<version>.md` 后，把正文发布为 GitHub Release；
    预发布必须勾选 **This is a pre-release**，不直接使用自动生成结果。
-6. **发布后核对**：确认 tag 能在 `CHANGELOG.md` 找到、README 的 Release 入口解析到该版本、
-   `docs/releases/<version>.md` 与发布页正文一致；若发布页有更正，同步回写存档。
+7. **发布后核对**：确认 tag 能在 `CHANGELOG.md` 找到、README 的 Release 入口解析到该版本、
+   `docs/releases/<version>.md` 与发布页正文一致；并同步检查 GitHub 仓库的 About 描述与 Topics 是否仍停留在旧版本数字或定位；若发布页有更正，同步回写存档。
 
 ### 6.6 PR 合并策略
 
