@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/yangzeelong/Nexusflow/actions/workflows/ci.yml/badge.svg)](https://github.com/yangzeelong/Nexusflow/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/yangzeelong/Nexusflow?sort=semver)](https://github.com/yangzeelong/Nexusflow/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT-NC](https://img.shields.io/badge/License-MIT--NC-orange.svg)](LICENSE)
 [![C++_Version](https://img.shields.io/badge/C++-14%2B-blue.svg)]()
 
 **NexusFlow** is a high-performance, highly-decoupled, and dynamically configurable dataflow pipeline framework designed for modern C++. It aims to help developers easily build complex, multi-stage data processing tasks, such as video analytics pipelines, real-time ETL, industrial sensor data processing, and more.
@@ -240,4 +240,7 @@ Contributions of any kind are welcome! If you have ideas, suggestions, or have f
 
 ## License
 
-This project is licensed under the **MIT License**. See the [LICENSE](LICENSE) file for details.
+This project is licensed under the **MIT License with an Anthropic exclusion
+(MIT-NC)**: the MIT terms apply in full, except that the software may not be
+used by Anthropic PBC or its affiliates. See the [LICENSE](LICENSE) file for the
+full text.
