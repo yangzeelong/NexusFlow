@@ -25,9 +25,9 @@ PYTHONPATH=/tmp/nf-prefix python3 -c "import nexusflow; print(nexusflow.__versio
 ```
 
 Do **not** narrow that command to `--component nexusflow_python`: that component
-holds only the compiled module. The `.py` files live in a separate component
-(`nexusflow_python_files`), and `--component` takes a single value, so filtering
-needs two commands instead of one:
+holds the compiled module and its type stub, but not the `.py` files. Those live
+in a separate component (`nexusflow_python_files`), and `--component` takes a
+single value, so filtering needs two commands instead of one:
 
 ```bash
 cmake --install build --prefix /tmp/nf-prefix --component nexusflow_python
@@ -42,6 +42,26 @@ same file twice. Their file sets are not symmetric, though: the CMake directory
 rule excludes `__pycache__`, `.pytest_cache` and `*.pyc`
 (`extensions/python/CMakeLists.txt`), while `wheel.packages` has no filter list of
 its own.
+
+## Type Stubs
+
+The build generates a PEP 561 stub for the compiled module
+(`_nexusflow.pyi`) next to it in the build tree, and both the wheel and
+`cmake --install` ship it together with the `py.typed` marker, so type checkers
+pick it up for `import nexusflow` without extra configuration. The stub is
+generated from the live bindings on every relink of `_nexusflow`; it is not
+checked in, so it cannot drift from the C++ surface.
+
+The stub covers the C++ binding surface: `Message`, `Pipeline`,
+`PipelineBuilder`, `PipelineContext`, the snapshot types, `Metrics` and the
+enums. It does **not** cover the Python-side `Module` hooks (`process`,
+`configure`, `init`, ...): those are duck-typed and invisible to the stub
+generator, so a `Module` subclass still needs the hook signatures from
+`## Module Hooks` below.
+
+Type checking needs `numpy` installed, because the stub imports
+`numpy.typing.NDArray` for the `Message.as_numpy()` return type while numpy is an
+optional dependency of this package (`pip install "nexusflow[numpy]"`).
 
 ## Payload Sharing
 
@@ -140,18 +160,70 @@ Payload sharing semantics are described in `## Payload Sharing` above.
 
 ## Benchmark
 
+The Python benchmark and the native baseline share one measurement protocol, so
+their rows can be read side by side:
+
 ```bash
-PYTHONPATH=build/extensions/python/python python3 extensions/python/benchmarks/bench_python_sdk.py --repeats 3
+# Python SDK
+PYTHONPATH=build/extensions/python/python python3 extensions/python/benchmarks/bench_python_sdk.py --repeats 5 --duration 5
+
+# Native baseline (same protocol, no Python in the loop)
+cmake --build build --target nexusflow_python_native_baseline
+./build/extensions/python/Release/nexusflow_python_native_baseline.exe --repeats 5 --duration 5
 ```
 
+`--repeats N` (default 5) is the number of measured repetitions per scenario,
+counted after one discarded warmup; `--duration S` (default 5) is the push window
+in whole seconds; `--help` prints the usage. Both values must be >= 1.
+
+One measurement builds a fresh pipeline, `init()`/`start()`, pushes messages from
+the driver thread for a fixed `--duration` wall-clock window (so the window
+follows throughput instead of a fixed message count), waits until the sink has
+counted every pushed message, then samples wall time and process CPU time and
+stops the pipeline. The warmup measurement is thrown away so the reported
+repeats never sit on a cold pipeline (first-touch page faults, thread start,
+cold caches).
+
+Per measurement: `throughput = pushed / wall`, `cpu us/msg = process CPU time /
+pushed`, `cores = process CPU time / wall`. The row reports the **median** over
+the measured repeats, the `[min .. max]` range and
+`spread = (max - min) / median * 100`; a spread above 10% appends `UNSTABLE`,
+meaning the machine was too noisy for that row to be quoted as a number.
+
+`cpu us/msg` and `cores` answer a different question than throughput: wall time
+says how fast messages are delivered, CPU time says how much machine is burned
+to deliver them. A pipeline that spins while waiting looks fine in `us/msg` and
+expensive in `cpu us/msg`. `cores` is the CPU-time/wall-time ratio, so ~1.0 means
+one core busy and ~3.0 means the source, the middle module and the sink are all
+running concurrently.
+
 Benchmark scopes are not directly comparable. Scenario 2
-(`3-stage PyNumpyScale`) builds messages with `nf.Message(numpy_array)`, i.e. the
-`PyPayload` path where the payload stays a Python object manipulated under the
-GIL; scenario 3 (`CppTensorScale zero-copy`) builds them with
+(`2. 3-stage PyNumpyScale (64x64 f32)`) builds messages with
+`nf.Message(numpy_array)`, i.e. the `PyPayload` path where the payload stays a
+Python object manipulated under the GIL; scenario 3
+(`3. 3-stage CppTensorScale (64x64, zc in)`) builds them with
 `nf.Message.from_array(numpy_array)`, i.e. the `TensorPayload` path where the C++
-module reads the NumPy buffer without the GIL. The two scenarios measure
-different payload paths, so their difference must **not** be read as a "C++
-speedup ratio".
+module reads the NumPy buffer without the GIL. `zc in` means **zero-copy ingest
+only**: the NumPy buffer is handed to C++ without a copy, but
+`CppTensorScaleModule` still allocates a fresh output buffer per message. The two
+scenarios measure different payload paths, so their difference must **not** be
+read as a "C++ speedup ratio".
+
+To measure what the binding layer itself costs, build the native baseline. It
+mirrors the Python protocol exactly — same topology, same edge capacity, same
+"push for a fixed window then wait for the sink" timing, same warmup / repeat /
+median / spread statistics — so the two results differ only by the Python
+binding. Payloads are semantically equivalent but not representationally
+identical (Python carries `PyPayload`/`TensorPayload`, the baseline carries
+`int`/`shared_ptr<vector<float>>`), and the message counts differ because the
+window is time-based; read the two as end-to-end SDK cost versus end-to-end
+native cost, not as pure call overhead.
+
+The baseline reports three scenarios: pass-through with an `int` payload
+(mirrors Python scenario 1), pass-through with a 64x64 float32 payload (no
+Python counterpart — it isolates the payload cost), and scaling that payload
+(mirrors Python scenarios 2 and 3). Python scenarios 2 and 3 collapse into the
+last one here, because a pure C++ baseline has no NumPy-versus-C++ split.
 
 ## Build (Windows MSVC)
 

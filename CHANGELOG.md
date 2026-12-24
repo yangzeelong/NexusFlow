@@ -22,9 +22,12 @@
   （`Message.from_array()` 的 `TensorPayload` 路径，该入口只接受 CPU 数组，非 CPU 数组抛
   `ValueError`）、`Metrics` 与 `LogSink`，以及
   `@nf.module` schema 注册（`list_modules_schema()`）；提供 `cmake --install`
-  （Python 包文件与二进制模块）与 `scikit-build-core` 两条安装路径。
+  （Python 包文件与二进制模块）与 `scikit-build-core` 两条安装路径；构建时生成并随产物
+  分发 PEP 561 类型存根（`_nexusflow.pyi` + `py.typed`），覆盖 C++ 绑定面。
 - 新增可选扩展 `extensions/web`：依赖上述 Python SDK 的 FastAPI + WebSocket JSON 图编排
   后端（校验、创建、启停、注入、快照与遥测推送）与零构建交互式 DAG Web Editor。
+- CI 增加 Python/Web 扩展的 Linux 与 Windows job：编译 `_nexusflow`、跑两套 pytest、
+  校验类型存根，并对组件安装与 wheel 做冒烟检查。
 
 ## [2.0.0] - 2026-12-19
 
