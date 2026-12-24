@@ -274,9 +274,14 @@ def test_on_dropped_hook_exception_is_contained():
     # raises the drop notice the sink cannot drain yet.
     pipe.context.with_queue_full_policy(nf.QueueFullPolicy.DROP_CURRENT)
 
-    with pipe:
-        assert drop_event.wait(timeout=10.0), "on_dropped was never invoked"
-        gate.set()
+    # Explicit init()/start()/stop() instead of `with pipe:`: __exit__ discards the
+    # Stop() result, so a failing stop would go unnoticed here.
+    assert pipe.init() == nf.ErrorCode.SUCCESS
+    assert pipe.start() == nf.ErrorCode.SUCCESS
+    assert drop_event.wait(timeout=10.0), "on_dropped was never invoked"
+    gate.set()
+    # The hook raised above; Stop() must still report success instead of surfacing it.
+    assert pipe.stop() == nf.ErrorCode.SUCCESS
 
     snap = pipe.get_snapshot()
     assert snap.code == nf.ErrorCode.SUCCESS
@@ -353,6 +358,54 @@ def test_python_module_init_failure_aborts_pipeline_init():
     assert pipe.start() == nf.ErrorCode.UNINITIALIZED_ERROR
     # DeInit() on a pipeline that never completed Init() is a no-op.
     assert pipe.deinit() == nf.ErrorCode.SUCCESS
+
+
+def test_python_module_init_exception_is_retryable():
+    # Pipeline::Init() has no try/catch, so a module whose init() raises lets the
+    # exception escape with the modules initialized before it still registered and
+    # never DeInit'ed. Retrying init() must stay safe: same error, no crash, deinit()
+    # still succeeds and the pipeline is still destructible.
+    #
+    # NOTE: this case does NOT distinguish whether PyModuleTrampoline::Init() guards
+    # its context registration with `m_registeredCtx == nullptr`. The ref count is
+    # only ever read as "> 0" (ContextHasPyModule), so 1 and N are indistinguishable
+    # through the public API; the guard itself is established by code review.
+    init_calls = []
+    deinit_calls = []
+
+    class RaisingInitSink(nf.Module):
+        def init(self) -> nf.ErrorCode:
+            init_calls.append(self.name)
+            raise RuntimeError("intentional init boom")
+
+        def deinit(self) -> nf.ErrorCode:
+            deinit_calls.append(self.name)
+            return nf.ErrorCode.SUCCESS
+
+        def process(self, msg: nf.Message) -> None:
+            pass
+
+    src = PassiveSource("src")
+    sink = RaisingInitSink("sink")
+    builder = nf.PipelineBuilder()
+    builder.add_module(src).add_module(sink).connect(src, sink)
+    pipe = builder.build(edge_queue_capacity=4)
+
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="intentional init boom"):
+            pipe.init()
+        # The failure is repeatable: the pipeline stays uninitialized, so Start() is refused.
+        assert pipe.start() == nf.ErrorCode.UNINITIALIZED_ERROR
+        # DeInit() on a pipeline that never completed Init() is a no-op.
+        assert pipe.deinit() == nf.ErrorCode.SUCCESS
+
+    assert init_calls == ["sink", "sink"]
+    # "src" was initialized before the failure and is never rolled back (the exception
+    # bypasses Pipeline::Init()'s rollback loop), so it is never deinitialized either.
+    assert deinit_calls == []
+
+    # Still destructible after the repeated failures.
+    del pipe
 
 
 def test_python_configure_failure_aborts_pipeline_build():

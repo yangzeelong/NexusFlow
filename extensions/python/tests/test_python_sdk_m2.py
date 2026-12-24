@@ -1,4 +1,5 @@
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -63,13 +64,14 @@ def test_cpp_tensor_scale_rejects_non_contiguous():
     non_contig = np.arange(6, dtype=np.float32)[::-1]
     with pipe:
         assert pipe.push("src", nf.Message.from_array(non_contig)) == nf.PushResult.OK
-        for _ in range(50):
-            if pipe.get_snapshot().code != nf.ErrorCode.SUCCESS:
-                break
-            threading.Event().wait(0.02)
+        # The rejection happens on the worker thread, so poll the snapshot against a
+        # deadline instead of assuming it lands within a fixed number of sleeps.
+        deadline = time.monotonic() + 5.0
+        while pipe.get_snapshot().code == nf.ErrorCode.SUCCESS and time.monotonic() < deadline:
+            time.sleep(0.01)
 
     snap = pipe.get_snapshot()
-    assert snap.code == nf.ErrorCode.FAILURE
+    assert snap.code == nf.ErrorCode.FAILURE, f"pipeline never rejected the non-contiguous tensor: {snap.to_dict()}"
     assert "C-contiguous" in snap.msg
 
 
@@ -85,13 +87,14 @@ def test_cpp_tensor_scale_rejects_non_float32_dtype():
     wrong_dtype = np.arange(6, dtype=np.float64)
     with pipe:
         assert pipe.push("src", nf.Message.from_array(wrong_dtype)) == nf.PushResult.OK
-        for _ in range(50):
-            if pipe.get_snapshot().code != nf.ErrorCode.SUCCESS:
-                break
-            threading.Event().wait(0.02)
+        # Same deadline-based poll as the non-contiguous case: no fixed "1 second is
+        # enough" assumption.
+        deadline = time.monotonic() + 5.0
+        while pipe.get_snapshot().code == nf.ErrorCode.SUCCESS and time.monotonic() < deadline:
+            time.sleep(0.01)
 
     snap = pipe.get_snapshot()
-    assert snap.code == nf.ErrorCode.FAILURE
+    assert snap.code == nf.ErrorCode.FAILURE, f"pipeline never rejected the float64 tensor: {snap.to_dict()}"
     assert "float32" in snap.msg
 
 
