@@ -51,6 +51,13 @@ bool ContextHasPyModule(const PipelineContext* ctx) {
     return it != g_pyContextRefCounts.end() && it->second > 0;
 }
 
+int PyContextRefCount(const PipelineContext* ctx) {
+    if (!ctx) return 0;
+    std::lock_guard<std::mutex> lock(g_pyContextMutex);
+    auto it = g_pyContextRefCounts.find(ctx);
+    return it == g_pyContextRefCounts.end() ? 0 : it->second;
+}
+
 nb::object AnyToPyObject(const Any& value) {
     if (!value.hasValue()) {
         return nb::none();
@@ -222,6 +229,11 @@ ErrorCode PyModuleTrampoline::Init() {
             // the old context must release its count before the new one is registered.
             if (m_registeredCtx) {
                 UntrackPyModuleContext(m_registeredCtx);
+                // Clear before tracking the new context: if the map insertion below throws
+                // bad_alloc, a stale m_registeredCtx would still point at the context that
+                // was just untracked, and the later DeInit()/destructor would decrement a
+                // count this trampoline no longer owns.
+                m_registeredCtx = nullptr;
             }
             // Track before publishing the pointer: if the map insertion throws, a stale
             // m_registeredCtx would later make an untrack remove someone else's count.

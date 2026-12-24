@@ -7,6 +7,11 @@ import pytest
 
 import nexusflow as nf
 
+# Internal test hook: the per-context PyModule registration count. Deliberately not
+# re-exported from the package -- it exists only so tests can tell an idempotent
+# Init() from one that leaks a count (ContextHasPyModule only reports "> 0").
+from nexusflow._nexusflow import _debug_py_context_refcount
+
 
 class PassiveSource(nf.Module):
     def is_passive_source(self) -> bool:
@@ -367,9 +372,12 @@ def test_python_module_init_exception_is_retryable():
     # still succeeds and the pipeline is still destructible.
     #
     # NOTE: this case does NOT distinguish whether PyModuleTrampoline::Init() guards
-    # its context registration with `m_registeredCtx == nullptr`. The ref count is
-    # only ever read as "> 0" (ContextHasPyModule), so 1 and N are indistinguishable
-    # through the public API; the guard itself is established by code review.
+    # its context registration. The guard fires when `ctx && m_registeredCtx !=
+    # ctx.get()`, i.e. on a retry it first untracks the context left over from the
+    # previous attempt and then tracks the current one; the ref count is only ever
+    # read as "> 0" (ContextHasPyModule) here, so 1 and N are indistinguishable
+    # through this API. The guard itself is covered by
+    # test_python_module_context_registration_is_idempotent.
     init_calls = []
     deinit_calls = []
 
@@ -406,6 +414,51 @@ def test_python_module_init_exception_is_retryable():
 
     # Still destructible after the repeated failures.
     del pipe
+
+
+def test_python_module_context_registration_is_idempotent():
+    # Direct evidence that a retried init() does not accumulate context ref counts.
+    # Pipeline::Init() has no try/catch, so a module whose init() raises leaves the
+    # modules initialized before it registered and never DeInit'ed. A retried init()
+    # re-enters those trampolines with the same context; without the
+    # untrack-then-track pair (and the guard that skips it when the context is
+    # unchanged) every retry would add a count that no DeInit() ever balances,
+    # keeping ContextHasPyModule() true for the pipeline's life.
+    #
+    # The count is read through the internal _debug_py_context_refcount hook: it is
+    # the only way to distinguish 1 from 2, since the public API only exposes "> 0".
+    class RaisingInitSink(nf.Module):
+        def init(self) -> nf.ErrorCode:
+            raise RuntimeError("intentional init boom")
+
+        def process(self, msg: nf.Message) -> None:
+            pass
+
+    src = PassiveSource("src")
+    sink = RaisingInitSink("sink")
+    builder = nf.PipelineBuilder()
+    builder.add_module(src).add_module(sink).connect(src, sink)
+    pipe = builder.build(edge_queue_capacity=4)
+
+    ctx = pipe.context
+    assert _debug_py_context_refcount(ctx) == 0
+
+    with pytest.raises(RuntimeError, match="intentional init boom"):
+        pipe.init()
+    # "src" registered before the failure and is never rolled back, so exactly one
+    # module is registered under this context.
+    assert _debug_py_context_refcount(ctx) == 1
+
+    with pytest.raises(RuntimeError, match="intentional init boom"):
+        pipe.init()
+    # The retry re-enters "src"'s trampoline with the same context. Registration is
+    # balanced, so the count stays at 1; without the balancing it would read 2.
+    assert _debug_py_context_refcount(ctx) == 1
+
+    # DeInit() on a pipeline that never completed Init() is a no-op, so the count
+    # is still 1 here; the trampoline destructor releases it with the pipeline.
+    assert pipe.deinit() == nf.ErrorCode.SUCCESS
+    assert _debug_py_context_refcount(ctx) == 1
 
 
 def test_python_configure_failure_aborts_pipeline_build():

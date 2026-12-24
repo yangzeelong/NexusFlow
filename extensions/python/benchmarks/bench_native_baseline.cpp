@@ -19,15 +19,11 @@
 // no such split, so this program reports the scale case once and adds a
 // pass-through case with the same payload to isolate the payload cost.
 
-#include <nexusflow/ErrorCode.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-
 // This target does not inherit the NOMINMAX / WIN32_LEAN_AND_MEAN definitions
-// the _nexusflow target gets, so set them here before <windows.h> can define the
-// min/max macros.
+// the _nexusflow target gets, so set them before any header can pull in
+// <windows.h> and define the min/max macros. They must stay above every
+// #include: a nexusflow header that starts including <windows.h> transitively
+// would otherwise win the race.
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -35,6 +31,15 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#endif
+
+#include <nexusflow/ErrorCode.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Module.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
+
+#if defined(_WIN32)
 #include <windows.h>
 #else
 #include <sys/resource.h>
@@ -42,7 +47,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdio>
@@ -156,11 +163,11 @@ public:
             if (Clock::now() >= deadline) {
                 return false;
             }
-            // The 5 ms slice is a safety net, not the normal path: a message
+            // The 1 ms slice is a safety net, not the normal path: a message
             // that increments the count right after the waiter checked it can
-            // miss the notify. The slice bounds that to 5 ms instead of the
-            // whole timeout.
-            m_done.wait_for(lock, std::chrono::milliseconds(5));
+            // miss the notify. The slice bounds that to 1 ms instead of the
+            // whole timeout, and matches the Python side's DRAIN_POLL_S.
+            m_done.wait_for(lock, std::chrono::milliseconds(1));
         }
         return true;
     }
@@ -234,6 +241,9 @@ bool MeasureOnce(const char* name, int durationSeconds, const BuildFn& build, co
     }
     if (pipeline.Start() != nexusflow::ErrorCode::SUCCESS) {
         std::fprintf(stderr, "%s: Start failed\n", name);
+        // Mirror the Python side, which calls deinit() before raising: a failed
+        // Start() must not leave the modules initialized.
+        pipeline.DeInit();
         return false;
     }
 
@@ -336,8 +346,14 @@ bool RunScenario(const char* name, int repeats, int durationSeconds, BuildFn bui
 
 bool ParsePositiveInt(const char* text, int* out) {
     char* end = nullptr;
+    errno = 0;
     const long value = std::strtol(text, &end, 10);
-    if (end == text || *end != '\0' || value < 1 || value > 1000000) {
+    // `long` is 32-bit on Windows and 64-bit on LP64, so both failure modes have to
+    // be rejected: ERANGE catches the saturation on Windows (where LONG_MAX equals
+    // INT_MAX and the narrowing cast looks harmless), and the INT_MAX bound catches
+    // the wrap on LP64. Either one would otherwise turn a huge --duration into a
+    // window that measures nothing.
+    if (end == text || *end != '\0' || errno == ERANGE || value < 1 || value > INT_MAX) {
         return false;
     }
     *out = static_cast<int>(value);
@@ -391,8 +407,9 @@ int main(int argc, char** argv) {
 
     std::printf("NexusFlow native baseline for the Python SDK benchmark | repeats=%d | duration=%ds\n", repeats,
                 durationSeconds);
-    std::printf("----------------------------------------------------------------------------------------------------"
-                "--------\n");
+    // Same 172-character rule as bench_python_sdk.py's `print("-" * 172)`, so the
+    // two reports line up when pasted side by side.
+    std::printf("%s\n", std::string(172, '-').c_str());
 
     const FloatBuffer buffer = std::make_shared<std::vector<float>>(64 * 64, 1.0f);
 
