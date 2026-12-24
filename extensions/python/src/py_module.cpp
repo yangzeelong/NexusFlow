@@ -211,7 +211,18 @@ ErrorCode PyModuleTrampoline::Init() {
         // no Python callback can ever execute. Registration still happens before the
         // Python init() call, so the failure paths below stay symmetric.
         auto ctx = GetContext();
-        if (ctx) {
+        if (ctx && m_registeredCtx != ctx.get()) {
+            // Idempotent registration: Pipeline::Init() has no try/catch, so a module whose
+            // init() throws lets the exception escape with the modules initialized before it
+            // still registered and never DeInit'ed. A retried Init() reaches this trampoline
+            // again, and a second TrackPyModuleContext() would leave a count that no DeInit()
+            // ever balances (the entry then outlives the pipeline).
+            // A module may also be attached to a new pipeline after the previous one was
+            // destroyed (ModuleRuntime supports re-attachment), so a pointer left over from
+            // the old context must release its count before the new one is registered.
+            if (m_registeredCtx) {
+                UntrackPyModuleContext(m_registeredCtx);
+            }
             // Track before publishing the pointer: if the map insertion throws, a stale
             // m_registeredCtx would later make an untrack remove someone else's count.
             TrackPyModuleContext(ctx.get());
