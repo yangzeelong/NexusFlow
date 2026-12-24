@@ -361,6 +361,20 @@ NB_MODULE(_nexusflow, m) {
             "from_array",
             [](nb::object obj, std::string source) {
                 auto arr = nb::cast<nb::ndarray<>>(obj);
+                // The CPU-only gate lives here, in the binding layer: TensorPayload keeps
+                // its deviceType/deviceId fields and TensorPayloadFromNdArray keeps
+                // recording them, so the payload stays ready for non-CPU buffers while the
+                // payload-level CPU checks remain a second line of defence for C++ callers.
+                // Deleting this `if` is all it takes to let non-CPU arrays through.
+                // Not covered by tests: building a non-CPU ndarray needs torch/cupy or a
+                // hand-written DLPack capsule, and this repository depends on neither.
+                if (arr.device_type() != nb::device::cpu::value) {
+                    std::string reason =
+                        "Message.from_array() currently supports CPU arrays only (got DLPack device_type=";
+                    reason += std::to_string(arr.device_type());
+                    reason += "); move the array to host memory first (for example .cpu() on a device tensor)";
+                    throw nb::value_error(reason.c_str());
+                }
                 return Message(TensorPayloadFromNdArray(arr, obj), std::move(source));
             },
             nb::arg("array"), nb::arg("source") = "")

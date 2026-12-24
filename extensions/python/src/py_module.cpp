@@ -2,6 +2,8 @@
 
 #include <nanobind/stl/string.h>
 
+#include <nexusflow/Logging.hpp>
+
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -162,6 +164,13 @@ ErrorCode PyModuleTrampoline::Configure(const Config& config) {
     try {
         nb::object self = nb::find(static_cast<PyModuleBase*>(this));
         if (!self.is_valid()) {
+            // Defensive branch: it only holds when the C++ side constructed this
+            // trampoline without a live Python instance behind it. A module created
+            // through ModuleFactory (YAML/JSON graph or a registered creator) always
+            // owns its Python object, so that path does not reach here.
+            LOG_WARN("PyModule '{}' has no live Python instance; configure() is skipped and the module "
+                     "will not run any Python callbacks; every Process() call on it will fail",
+                     GetModuleName());
             return ErrorCode::SUCCESS;
         }
         if (nb::hasattr(self, "configure")) {
@@ -181,16 +190,32 @@ ErrorCode PyModuleTrampoline::Init() {
     if (!Py_IsInitialized()) {
         return ErrorCode::FAILURE;
     }
-    auto ctx = GetContext();
-    if (ctx) {
-        m_registeredCtx = ctx.get();
-        TrackPyModuleContext(m_registeredCtx);
-    }
     nb::gil_scoped_acquire gil;
     try {
         nb::object self = nb::find(static_cast<PyModuleBase*>(this));
         if (!self.is_valid()) {
+            // Defensive branch: it only holds when the C++ side constructed this
+            // trampoline without a live Python instance behind it. A module created
+            // through ModuleFactory (YAML/JSON graph or a registered creator) always
+            // owns its Python object, so that path does not reach here.
+            // No context registration happens below, so there is nothing to undo.
+            LOG_WARN("PyModule '{}' has no live Python instance; init() is skipped and the module "
+                     "will not run any Python callbacks; every Process() call on it will fail",
+                     GetModuleName());
             return ErrorCode::SUCCESS;
+        }
+        // Register the context only once a live Python instance is known to exist, so no
+        // ref count is taken for a trampoline that has none: a stray increment keeps
+        // ContextHasPyModule() true for the rest of the pipeline's life, which makes
+        // PyPipeline::Start() reject the run with the ThreadPool-mode error even though
+        // no Python callback can ever execute. Registration still happens before the
+        // Python init() call, so the failure paths below stay symmetric.
+        auto ctx = GetContext();
+        if (ctx) {
+            // Track before publishing the pointer: if the map insertion throws, a stale
+            // m_registeredCtx would later make an untrack remove someone else's count.
+            TrackPyModuleContext(ctx.get());
+            m_registeredCtx = ctx.get();
         }
         ErrorCode result = ErrorCode::SUCCESS;
         if (nb::hasattr(self, "init")) {
