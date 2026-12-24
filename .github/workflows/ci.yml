@@ -331,29 +331,39 @@ jobs:
           cmake --install build --prefix "$PWD/_pyinstall" --component nexusflow_python_files
           PYTHONPATH="$PWD/_pyinstall" python -c "import nexusflow; print(nexusflow.__version__)"
 
-      - name: Wheel smoke test
+      - name: Build and check wheel
         # Neither pytest nor the cmake install path exercises scikit-build-core,
         # so a wheel missing the .py files or the compiled module would only
-        # surface for `pip install` users. Build one and check what is inside.
-        # Main version only: this validates the scikit-build-core packaging path,
-        # which does not vary by minor version.
-        if: matrix.python-version == '3.12'
+        # surface for `pip install` users. Build one per matrix entry -- the
+        # bindings are linked rather than abi3, so each interpreter needs its own
+        # wheel -- then check what is inside and keep it as an artifact.
+        #
+        # The artifact is tagged for this runner (linux_x86_64), not manylinux:
+        # it installs on a matching platform but is not PyPI-distributable. The
+        # manylinux build belongs to the release job.
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          python -m pip wheel extensions/python -w /tmp/wheels --no-deps
-          wheel=$(ls /tmp/wheels/nexusflow-*.whl | head -n 1)
+          python -m pip wheel extensions/python -w dist --no-deps
+          wheel=$(ls dist/nexusflow-*.whl | head -n 1)
+          echo "wheel: $wheel"
           python -m zipfile -l "$wheel" > /tmp/wheel-listing.txt
           grep -q 'nexusflow/__init__.py' /tmp/wheel-listing.txt
           # Assert the extension suffix, not just the name: a wheel that lost the
           # compiled module but kept the stub would still match a bare
-          # 'nexusflow/_nexusflow'. Linux wheels carry
-          # _nexusflow.cpython-312-x86_64-linux-gnu.so.
+          # 'nexusflow/_nexusflow'.
           grep -qE 'nexusflow/_nexusflow[^/]*\.so' /tmp/wheel-listing.txt
           grep -q 'nexusflow/_nexusflow.pyi' /tmp/wheel-listing.txt
           # install.components and wheel.packages must not both contribute the
           # same path; a zip allows duplicate entries, so assert uniqueness.
-          python -c "import collections,glob,sys,zipfile; n=zipfile.ZipFile(glob.glob('/tmp/wheels/nexusflow-*.whl')[0]).namelist(); d=[k for k,v in collections.Counter(n).items() if v>1]; sys.exit('duplicate wheel entries: %s' % d if d else 0)"
+          python -c "import collections,glob,sys,zipfile; n=zipfile.ZipFile(glob.glob('dist/nexusflow-*.whl')[0]).namelist(); d=[k for k,v in collections.Counter(n).items() if v>1]; sys.exit('duplicate wheel entries: %s' % d if d else 0)"
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexusflow-wheel-cp${{ matrix.python-version }}
+          path: dist/nexusflow-*.whl
+          if-no-files-found: error
 
   windows-python-extensions:
     name: Windows / Python + Web Extensions
