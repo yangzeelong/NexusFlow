@@ -233,6 +233,45 @@ jobs:
           PYTHONPATH="$PWD/build/extensions/python/python:$PWD/extensions/web" \
             pytest extensions/python/tests extensions/web/tests -v
 
+      - name: Type stubs
+        # The stub is produced by the _nexusflow POST_BUILD step, so this also
+        # guards that the generation ran at all. Parsing it catches the failure
+        # mode a type checker would hit later: a stub naming an undefined base
+        # class (the private _CppModule) is still valid Python, so only the AST
+        # check below sees it. mypy then has to accept a minimal real use.
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          stub=build/extensions/python/python/nexusflow/_nexusflow.pyi
+          test -f "$stub"
+          python - "$stub" <<'EOF'
+          import ast, sys
+          tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
+          defined = {n.name for n in ast.walk(tree)
+                     if isinstance(n, (ast.ClassDef, ast.FunctionDef))}
+          defined |= {a.asname or a.name for n in ast.walk(tree)
+                      if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+          defined |= {"object", "type"}  # builtin bases a stub may legitimately name
+          undefined = sorted({b.id for n in ast.walk(tree)
+                              if isinstance(n, ast.ClassDef)
+                              for b in n.bases
+                              if isinstance(b, ast.Name) and b.id not in defined})
+          if undefined:
+              sys.exit("undefined stub bases: %s" % undefined)
+          print("stub OK: %d classes, undefined bases: %s"
+                % (sum(isinstance(n, ast.ClassDef) for n in ast.walk(tree)),
+                   undefined))
+          EOF
+          python -m pip install mypy
+          PYTHONPATH="$PWD/build/extensions/python/python" \
+            python -m mypy --strict -c "import nexusflow as nf; p: nf.Pipeline = nf.Pipeline.create_from_string('x'); reveal_type(p)"
+          # The hand-written package modules must stay clean under --strict too:
+          # they are what users import, and the stub alone does not cover them.
+          PYTHONPATH="$PWD/build/extensions/python/python" \
+            python -m mypy --strict extensions/python/python/nexusflow/__init__.py \
+              extensions/python/python/nexusflow/lifecycle.py \
+              extensions/python/python/nexusflow/decorators.py
+
       - name: Install smoke test
         # Guards the `cmake --install` path: the .py package lives in its own
         # component (nexusflow_python_files) while the binary module stays in
@@ -260,6 +299,79 @@ jobs:
           # install.components and wheel.packages must not both contribute the
           # same path; a zip allows duplicate entries, so assert uniqueness.
           python -c "import collections,glob,sys,zipfile; n=zipfile.ZipFile(glob.glob('/tmp/wheels/nexusflow-*.whl')[0]).namelist(); d=[k for k,v in collections.Counter(n).items() if v>1]; sys.exit('duplicate wheel entries: %s' % d if d else 0)"
+
+  windows-python-extensions:
+    name: Windows / Python + Web Extensions
+    # The Linux python-extensions job is the only place the opt-in bindings are
+    # compiled today, while the development environment is MSVC: a Windows-only
+    # breakage (a missing NOMINMAX, a staging path that only works on POSIX)
+    # would reach users before CI noticed. This job covers build, pytest and the
+    # component install; the stub and wheel checks stay on Linux only, where the
+    # packaging path is already exercised.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        # Same interpreter as the Linux job (3.12, nanobind 3.x);
+        # extensions/python/CMakeLists.txt asks for >=3.10.
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        # nanobind must live in the interpreter that setup-python put first on
+        # PATH: extensions/python/CMakeLists.txt locates it with
+        # `${Python_EXECUTABLE} -m nanobind --cmake_dir`. The web/backend/test
+        # dependencies come from extensions/web/requirements.txt.
+        run: python -m pip install "nanobind>=2.0" -r extensions/web/requirements.txt
+
+      - name: Configure
+        # Only the bindings target is built, so the test/example/benchmark tree
+        # is switched off. CMAKE_POLICY_VERSION_MINIMUM is the same workaround
+        # as the other jobs (yaml-cpp 0.8.0 still declares 3.4).
+        # Python_EXECUTABLE is pinned so find_package(Python) cannot resolve to
+        # an interpreter other than the one nanobind was installed into. The
+        # value is captured into a variable first: in PowerShell `$(...)` is a
+        # subexpression, so the bash-style inline form is not portable here.
+        shell: pwsh
+        run: |
+          $python = (python -c 'import sys;print(sys.executable)')
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DWITH_TESTING=OFF -DWITH_BENCHMARK=OFF -DWITH_EXAMPLES=OFF -DNEXUSFLOW_EXTENSIONS=python -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "-DPython_EXECUTABLE=$python"
+
+      - name: Build _nexusflow
+        # The target's POST_BUILD step stages the pure-Python package into
+        # build/extensions/python/python/nexusflow next to the compiled module,
+        # which is what PYTHONPATH points at below.
+        run: cmake --build build --config Release --target _nexusflow --parallel 16
+
+      - name: Pytest
+        # `;` is the Windows PYTHONPATH separator. extensions/web goes on the
+        # path so the FastAPI tests can import `backend`; the SDK tests import
+        # `numpy`/`nexusflow`.
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$PWD\build\extensions\python\python;$PWD\extensions\web"
+          pytest extensions/python/tests extensions/web/tests -q
+
+      - name: Install smoke test
+        # Guards the `cmake --install` path on Windows too: the .py package and
+        # the compiled module live in two different components, and --component
+        # takes a single value, so both are installed separately. --config is
+        # required because the Visual Studio generator is multi-config.
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          cmake --install build --prefix "$PWD\_pyinstall" --config Release --component nexusflow_python
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build --prefix "$PWD\_pyinstall" --config Release --component nexusflow_python_files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PYTHONPATH = "$PWD\_pyinstall"
+          python -c "import nexusflow; print(nexusflow.__version__)"
+          # The stub is a POST_BUILD product, not a declared install input, so a
+          # missing one would only surface here.
+          if (-not (Test-Path "$PWD\_pyinstall\nexusflow\_nexusflow.pyi")) { throw "type stub missing from install tree" }
 
   docs:
     name: Documentation
