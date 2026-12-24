@@ -17,6 +17,14 @@
   扩展在运行期动态注册/查询模块工厂。
 - 为 `nexusflow` 与静态依赖 `spdlog` 启用 `POSITION_INDEPENDENT_CODE ON`，支持在 Linux 平台
   链接进共享库或语言扩展模块。
+- 新增可选扩展 `extensions/python`（`-DNEXUSFLOW_EXTENSIONS=python`）：基于 `nanobind` 的
+  Python SDK，`PyModule` 桥接让 Python 类直接实现 `Module`，支持 NumPy/DLPack 零拷贝
+  （`Message.from_array()` 的 `TensorPayload` 路径，该入口只接受 CPU 数组，非 CPU 数组抛
+  `ValueError`）、`Metrics` 与 `LogSink`，以及
+  `@nf.module` schema 注册（`list_modules_schema()`）；提供 `cmake --install`
+  （Python 包文件与二进制模块）与 `scikit-build-core` 两条安装路径。
+- 新增可选扩展 `extensions/web`：依赖上述 Python SDK 的 FastAPI + WebSocket JSON 图编排
+  后端（校验、创建、启停、注入、快照与遥测推送）与零构建交互式 DAG Web Editor。
 
 ## [2.0.0] - 2026-12-19
 
