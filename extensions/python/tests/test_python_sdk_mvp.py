@@ -189,6 +189,108 @@ def test_python_exception_propagates_to_on_error_and_snapshot():
     assert "boom" in snap.msg
 
 
+def test_on_error_hook_exception_is_contained():
+    hook_calls = []
+    err_event = threading.Event()
+
+    class RaisingOnErrorNode(nf.Module):
+        def process(self, msg: nf.Message) -> None:
+            raise ValueError("py process boom for on_error")
+
+        def on_error(self, error: nf.ModuleError) -> None:
+            hook_calls.append(error.message)
+            err_event.set()
+            # A raising hook must not escape into the worker loop: Module::NotifyError()
+            # contains it, so the run keeps its own control flow.
+            raise RuntimeError("intentional on_error boom")
+
+    src = PassiveSource("src")
+    boom = RaisingOnErrorNode("boom")
+
+    builder = nf.PipelineBuilder()
+    builder.add_module(src).add_module(boom).connect(src, boom)
+    pipe = builder.build(edge_queue_capacity=4)
+
+    assert pipe.init() == nf.ErrorCode.SUCCESS
+    assert pipe.start() == nf.ErrorCode.SUCCESS
+    assert pipe.push("src", nf.Message({"k": 1})) == nf.PushResult.OK
+    assert err_event.wait(timeout=5.0), "on_error was never invoked"
+    # The hook raised above; Stop() must still report success instead of surfacing it.
+    assert pipe.stop() == nf.ErrorCode.SUCCESS
+
+    # Snapshot stays readable and the process failure is still the recorded result.
+    snap = pipe.get_snapshot()
+    assert snap.code == nf.ErrorCode.FAILURE
+    assert "boom" in snap.msg
+    snap_dict = snap.to_dict()
+    assert len(snap_dict["modules"]) == 2
+    assert len(snap_dict["edges"]) == 1
+    boom_snapshot = [m for m in snap_dict["modules"] if m["name"] == "boom"][0]
+    assert boom_snapshot["failedTotal"] >= 1
+
+    assert pipe.deinit() == nf.ErrorCode.SUCCESS
+    assert len(hook_calls) >= 1
+    assert "py process boom for on_error" in hook_calls[0]
+
+
+def test_on_dropped_hook_exception_is_contained():
+    hook_calls = []
+    drop_event = threading.Event()
+    gate = threading.Event()
+
+    class DropReportingSource(nf.Module):
+        def __init__(self, name: str, total: int):
+            super().__init__(name)
+            self.total = total
+            self.sent = 0
+
+        def has_drop_events(self) -> bool:
+            return True
+
+        def on_dropped(self, info: nf.DropInfo) -> None:
+            hook_calls.append((info.from_module, info.reason, info.count))
+            drop_event.set()
+            raise RuntimeError("intentional on_dropped boom")
+
+        def process(self, msg: nf.Message) -> None:
+            if self.sent >= self.total:
+                return
+            self.sent += 1
+            self.broadcast(nf.Message({"i": self.sent}, source=self.name))
+
+    class GatedSink(nf.Module):
+        def process(self, msg: nf.Message) -> None:
+            # Holds the only in-flight slot until the test has seen a drop notice.
+            # With edgeQueueCapacity=1 the source's remaining sends must be refused,
+            # so the drop is produced by the queue being full, not by a race.
+            gate.wait(timeout=10.0)
+
+    src = DropReportingSource("src", total=8)
+    sink = GatedSink("sink")
+    builder = nf.PipelineBuilder()
+    builder.add_module(src).add_module(sink).connect(src, sink)
+    pipe = builder.build(edge_queue_capacity=1)
+    # Read by Start(): a full edge refuses instead of blocking, which is what
+    # raises the drop notice the sink cannot drain yet.
+    pipe.context.with_queue_full_policy(nf.QueueFullPolicy.DROP_CURRENT)
+
+    with pipe:
+        assert drop_event.wait(timeout=10.0), "on_dropped was never invoked"
+        gate.set()
+
+    snap = pipe.get_snapshot()
+    assert snap.code == nf.ErrorCode.SUCCESS
+    snap_dict = snap.to_dict()
+    assert len(snap_dict["modules"]) == 2
+    assert len(snap_dict["edges"]) == 1
+    assert snap_dict["edges"][0]["droppedTotal"] >= 1
+    assert len(hook_calls) >= 1
+    # The notice came from the owner of the refused send, and the reason is the
+    # full edge (not a closed queue: the source never sends during stop()).
+    assert hook_calls[0][0] == "src"
+    assert hook_calls[0][1] == nf.DropReason.QUEUE_FULL
+
+
 def test_thread_pool_rejected_for_python_module():
     src = PassiveSource("src")
     sink = CollectorSink("sink")
@@ -203,6 +305,102 @@ def test_thread_pool_rejected_for_python_module():
         pipe.start()
 
     assert pipe.deinit() == nf.ErrorCode.SUCCESS
+
+
+def test_python_module_init_failure_aborts_pipeline_init():
+    deinit_calls = []
+
+    class InitOkSource(nf.Module):
+        def is_passive_source(self) -> bool:
+            return True
+
+        def init(self) -> nf.ErrorCode:
+            return nf.ErrorCode.SUCCESS
+
+        def deinit(self) -> nf.ErrorCode:
+            deinit_calls.append(self.name)
+            return nf.ErrorCode.SUCCESS
+
+        def process(self, msg: nf.Message) -> None:
+            pass
+
+    class InitFailingSink(nf.Module):
+        def init(self) -> nf.ErrorCode:
+            # A distinguishable code: Pipeline::Init() must forward it verbatim
+            # instead of collapsing it into a generic FAILURE.
+            return nf.ErrorCode.FAILED_TO_OPEN_FILE
+
+        def deinit(self) -> nf.ErrorCode:
+            # Must never be reached: a module whose Init() failed is not rolled back.
+            deinit_calls.append(self.name)
+            return nf.ErrorCode.SUCCESS
+
+        def process(self, msg: nf.Message) -> None:
+            pass
+
+    src = InitOkSource("src")
+    sink = InitFailingSink("sink")
+    builder = nf.PipelineBuilder()
+    builder.add_module(src).add_module(sink).connect(src, sink)
+    pipe = builder.build(edge_queue_capacity=4)
+
+    # Pipeline::Init() forwards the module's own error code, not a generic FAILURE.
+    assert pipe.init() == nf.ErrorCode.FAILED_TO_OPEN_FILE
+    # Modules initialized before the failure are rolled back; the failing one is
+    # not, so only "src" is deinitialized here.
+    assert deinit_calls == ["src"]
+    # A pipeline whose Init() failed is not initialized, so Start() is refused.
+    assert pipe.start() == nf.ErrorCode.UNINITIALIZED_ERROR
+    # DeInit() on a pipeline that never completed Init() is a no-op.
+    assert pipe.deinit() == nf.ErrorCode.SUCCESS
+
+
+def test_python_configure_failure_aborts_pipeline_build():
+    configured = []
+
+    @nf.module(name="PyTestConfigureRefusing", category="source", is_passive_source=True)
+    class RefusingSource(nf.Module):
+        def is_passive_source(self) -> bool:
+            return True
+
+        def configure(self, config: dict) -> nf.ErrorCode:
+            configured.append(dict(config))
+            # A distinguishable code: ModuleFactory::CreateModule() must forward it
+            # verbatim instead of collapsing it into a generic FAILURE.
+            return nf.ErrorCode.FAILED_STRICT_MODE_UNSUPPORTED
+
+        def process(self, msg: nf.Message) -> None:
+            pass
+
+    @nf.module(name="PyTestConfigureSink", category="sink")
+    class ConfigureSink(nf.Module):
+        def process(self, msg: nf.Message) -> None:
+            pass
+
+    graph_doc = {
+        "graph": {
+            "name": "json_configure_refusal",
+            "messageQueueCapacity": 4,
+            "modules": [
+                {"name": "src", "class": "PyTestConfigureRefusing", "config": {"probe": 1}},
+                {"name": "sink", "class": "PyTestConfigureSink", "config": {}},
+            ],
+            "connections": [{"from": "src", "to": "sink"}],
+        }
+    }
+
+    try:
+        # Configure() runs at module creation, i.e. while the pipeline is being
+        # built, so the refusal surfaces as a build failure carrying the module's
+        # own code -- there is no pipeline handle left to call init()/start() on.
+        with pytest.raises(RuntimeError, match="FAILED_STRICT_MODE_UNSUPPORTED"):
+            nf.Pipeline.create_from_string(json.dumps(graph_doc), source_label="<pytest-configure-refusal>")
+    finally:
+        nf.unregister_module("PyTestConfigureRefusing")
+        nf.unregister_module("PyTestConfigureSink")
+
+    # Called exactly once, with the config the graph declared for that module.
+    assert configured == [{"probe": 1}]
 
 
 def test_backpressure_and_repeated_start_stop_no_deadlock():
