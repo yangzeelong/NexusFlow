@@ -1,15 +1,17 @@
 """NexusFlow Python SDK (nanobind extension)."""
 
+from typing import TYPE_CHECKING
+
 from ._nexusflow import (
     CounterSnapshot,
-    CppTensorScaleModule,
+    CppTensorScaleModule as _CppTensorScaleModule,
     DropInfo,
     DropReason,
     EdgeSnapshot,
     ErrorCode,
     Message,
     Metrics,
-    Module,
+    Module as _Module,
     ModuleError,
     ModuleSnapshot,
     Pipeline,
@@ -36,6 +38,33 @@ from .lifecycle import (
     track_registered_module_class,
     untrack_registered_module_class,
 )
+
+if TYPE_CHECKING:
+    # The generated stub only knows the C++ binding surface, so the duck-typed
+    # hooks a Python module implements are invisible to type checkers. Declare
+    # them here: this block never runs, so `Module` stays the nanobind class at
+    # runtime while type checkers see the subclass below. `process` is the only
+    # required hook; the rest are optional and default to the documented values.
+    class Module(_Module):
+        def process(self, msg: Message) -> None: ...
+        def configure(self, config: dict[str, object]) -> ErrorCode | None: ...
+        def init(self) -> ErrorCode | None: ...
+        def deinit(self) -> ErrorCode | None: ...
+        def is_passive_source(self) -> bool: ...
+        def has_drop_events(self) -> bool: ...
+        def on_error(self, error: ModuleError) -> None: ...
+        def on_dropped(self, info: DropInfo) -> None: ...
+
+    # The generated stub flattens this to the private `_CppModule` base, which
+    # would make it unrelated to `Module`; restore the real hierarchy so it can
+    # be passed wherever a `Module` is expected.
+    class CppTensorScaleModule(Module):
+        def __init__(self, name: str, factor: float = 2.0) -> None: ...
+        @property
+        def name(self) -> str: ...
+else:
+    Module = _Module
+    CppTensorScaleModule = _CppTensorScaleModule
 
 # Wrap direct factory registration so all Python-registered classes are cleaned
 # up before Py_Finalize().
