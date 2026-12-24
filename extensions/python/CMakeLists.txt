@@ -56,9 +56,47 @@ add_custom_command(TARGET _nexusflow POST_BUILD
   COMMENT "Staging nexusflow Python package into ${_py_stage_dir}"
 )
 
+# PEP 561 stub for the compiled module.
+#
+# The stub is generated into the build tree, never into the source tree
+# (`python/nexusflow/`): `wheel.packages` already ships that directory, so a
+# checked-in `_nexusflow.pyi` would reach the wheel twice (once from
+# `wheel.packages`, once from the `nexusflow_python` install component) and trip
+# the duplicate-entry check in ci.yml. Generating it here also keeps the stub in
+# lockstep with the bindings instead of asking contributors to regenerate it.
+#
+# `-P` (include private members) is required: `Module` and
+# `CppTensorScaleModule` derive from the private `_CppModule` base, and without
+# private members the stub would name an undefined base class.
+#
+# This is a POST_BUILD step of `_nexusflow` rather than `nanobind_add_stub`:
+# that helper creates its own ALL target whose custom command DEPENDS on
+# `_nexusflow`, so making `_nexusflow` depend on it back would form a
+# target-level cycle. A POST_BUILD step additionally guarantees the stub is
+# refreshed whenever the module is relinked, which is what `cmake --install`
+# (and the build commands in README.md) rely on.
+add_custom_command(TARGET _nexusflow POST_BUILD
+  COMMAND "${Python_EXECUTABLE}" -m nanobind.stubgen
+          -m _nexusflow
+          -o "${_py_stage_dir}/_nexusflow.pyi"
+          -i "${_py_stage_dir}"
+          -P
+          -q
+  COMMENT "Generating type stub ${_py_stage_dir}/_nexusflow.pyi"
+  VERBATIM
+)
+
 install(TARGETS _nexusflow
   LIBRARY DESTINATION nexusflow COMPONENT nexusflow_python
   RUNTIME DESTINATION nexusflow COMPONENT nexusflow_python
+)
+
+# The stub ships with the compiled module (same component), so a wheel or an
+# install of `nexusflow_python` is type-checkable on its own. `py.typed` comes
+# from the source directory via `wheel.packages` / the directory rule below.
+install(FILES "${_py_stage_dir}/_nexusflow.pyi"
+  DESTINATION nexusflow
+  COMPONENT nexusflow_python
 )
 
 # The binary module above is not enough to `import nexusflow`: the pure-Python
@@ -82,3 +120,17 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/python/nexusflow/"
   PATTERN ".pytest_cache" EXCLUDE
   PATTERN "*.pyc" EXCLUDE
 )
+
+# Native baseline for benchmarks/bench_python_sdk.py: same topology, edge
+# capacity and push protocol, with semantically equivalent but differently
+# represented payloads, so the two results differ by the binding layer plus the
+# payload representation. Gated on WITH_BENCHMARK because it is a measurement
+# tool, not part of the SDK.
+if(WITH_BENCHMARK)
+  add_executable(nexusflow_python_native_baseline benchmarks/bench_native_baseline.cpp)
+  target_link_libraries(nexusflow_python_native_baseline PRIVATE nexusflow)
+  if(MSVC)
+    # The core headers carry non-ASCII comments; without this MSVC warns C4819.
+    target_compile_options(nexusflow_python_native_baseline PRIVATE /utf-8)
+  endif()
+endif()
