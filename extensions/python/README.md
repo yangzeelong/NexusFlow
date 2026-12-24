@@ -54,10 +54,17 @@ checked in, so it cannot drift from the C++ surface.
 
 The stub covers the C++ binding surface: `Message`, `Pipeline`,
 `PipelineBuilder`, `PipelineContext`, the snapshot types, `Metrics` and the
-enums. It does **not** cover the Python-side `Module` hooks (`process`,
-`configure`, `init`, ...): those are duck-typed and invisible to the stub
-generator, so a `Module` subclass still needs the hook signatures from
-`## Module Hooks` below.
+enums. The Python-side `Module` hooks (`process`, `configure`, `init`, ...) are
+duck-typed and invisible to the stub generator, so `nexusflow/__init__.py`
+declares them in a `if TYPE_CHECKING:` block: at runtime that block is skipped
+and `Module` stays the nanobind class, while type checkers see a subclass that
+carries every hook with the signature documented in `## Module Hooks` below.
+Overriding a hook with the wrong parameter or return type is therefore a type
+error, and `CppTensorScaleModule` is recognised as a `Module` subtype.
+
+`process` is the only hook a subclass must implement, but it is not declared
+abstract: `Module` is instantiable at runtime, and marking it abstract would
+reject the direct construction that the C++ side allows.
 
 Type checking needs `numpy` installed, because the stub imports
 `numpy.typing.NDArray` for the `Message.as_numpy()` return type while numpy is an

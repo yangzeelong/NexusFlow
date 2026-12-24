@@ -288,6 +288,10 @@ jobs:
             python -m mypy --strict extensions/python/python/nexusflow/__init__.py \
               extensions/python/python/nexusflow/lifecycle.py \
               extensions/python/python/nexusflow/decorators.py
+          # The Module hooks are declared in a TYPE_CHECKING block, so only a
+          # real subclass proves they are visible and correctly typed.
+          PYTHONPATH="$PWD/build/extensions/python/python" \
+            python -m mypy --strict extensions/python/tests/typecheck/module_hooks.py
 
       - name: Install smoke test
         # Guards the `cmake --install` path: the .py package lives in its own
