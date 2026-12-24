@@ -8,7 +8,7 @@ powered by NexusFlow's Python SDK (`extensions/python`).
 1. Build the Python SDK extension first (see `extensions/python/README.md`).
 2. Install web dependencies:
    ```powershell
-   python -m pip install fastapi "uvicorn[standard]" httpx
+   python -m pip install -r extensions/web/requirements.txt
    ```
 3. Start the server:
    ```powershell

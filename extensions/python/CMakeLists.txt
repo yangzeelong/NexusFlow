@@ -60,3 +60,25 @@ install(TARGETS _nexusflow
   LIBRARY DESTINATION nexusflow COMPONENT nexusflow_python
   RUNTIME DESTINATION nexusflow COMPONENT nexusflow_python
 )
+
+# The binary module above is not enough to `import nexusflow`: the pure-Python
+# package files (__init__.py, decorators.py, lifecycle.py) must land in the same
+# `nexusflow` directory too.
+#
+# The component here is deliberately *not* `nexusflow_python`: pyproject.toml
+# lists `install.components = ["nexusflow_python"]`, and wheels get the .py files
+# from `wheel.packages = ["python/nexusflow"]`. Reusing `nexusflow_python` would
+# put the same files at the same wheel paths twice, so the .py directory install
+# gets its own component. A plain `cmake --install` (no --component) installs
+# both components. Keep the names distinct unless the overlap is resolved.
+#
+# No FILES_MATCHING "*.py" filter: the whole directory is copied, so that this
+# rule and `wheel.packages` install the same file set, including any non-.py data
+# file (py.typed, ...) added later.
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/python/nexusflow/"
+  DESTINATION nexusflow
+  COMPONENT nexusflow_python_files
+  PATTERN "__pycache__" EXCLUDE
+  PATTERN ".pytest_cache" EXCLUDE
+  PATTERN "*.pyc" EXCLUDE
+)

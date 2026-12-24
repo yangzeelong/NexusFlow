@@ -181,6 +181,86 @@ jobs:
           cmake --build _consumer/build --parallel 2
           ./_consumer/build/consumer
 
+  python-extensions:
+    name: Linux / Python + Web Extensions
+    # The framework jobs above never compile the opt-in bindings, so a change to
+    # extensions/python or extensions/web could rot unnoticed. This job builds
+    # only the nanobind module and runs the two pytest suites against it.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        # Pinned to the interpreter the extension was validated against
+        # (3.12, nanobind 3.x); extensions/python/CMakeLists.txt asks for >=3.10.
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        # `python -m pip` and not a bare `pip`: extensions/python/CMakeLists.txt
+        # locates nanobind with `${Python_EXECUTABLE} -m nanobind --cmake_dir`,
+        # so nanobind must be installed into the interpreter that setup-python
+        # put first on PATH (the one find_package(Python) resolves to).
+        # The web/backend/test dependencies come from extensions/web/requirements.txt
+        # (numpy, pytest, httpx, fastapi, uvicorn) instead of a third copy here.
+        run: |
+          set -euo pipefail
+          python -m pip install "nanobind>=2.0" -r extensions/web/requirements.txt
+
+      - name: Configure
+        # Only the bindings target is built here, so the test/example/benchmark
+        # tree is switched off. CMake 4 (once the image moves there) rejects
+        # dependencies that declare cmake_minimum_required below 3.5; yaml-cpp
+        # 0.8.0 still declares 3.4, hence the same flag as the jobs above.
+        # Python_EXECUTABLE is pinned so find_package(Python) cannot pick the
+        # system python3 (e.g. 3.12 from the image) over the setup-python one,
+        # which would look for nanobind in the wrong environment.
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWITH_TESTING=OFF -DWITH_BENCHMARK=OFF -DWITH_EXAMPLES=OFF -DNEXUSFLOW_EXTENSIONS=python -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DPython_EXECUTABLE="$(python -c 'import sys;print(sys.executable)')"
+
+      - name: Build _nexusflow
+        # The target's POST_BUILD step stages the pure-Python package into
+        # build/extensions/python/python/nexusflow next to the compiled module,
+        # which is exactly what PYTHONPATH points at below.
+        run: cmake --build build --target _nexusflow --parallel 16
+
+      - name: Pytest
+        # extensions/web goes on PYTHONPATH so the FastAPI tests can import
+        # `backend`; the Python SDK tests import `numpy`/`nexusflow`.
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$PWD/build/extensions/python/python:$PWD/extensions/web" \
+            pytest extensions/python/tests extensions/web/tests -v
+
+      - name: Install smoke test
+        # Guards the `cmake --install` path: the .py package lives in its own
+        # component (nexusflow_python_files) while the binary module stays in
+        # nexusflow_python. Both are installed separately because --component
+        # takes a single value, so this fails if either component rule is dropped.
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          cmake --install build --prefix "$PWD/_pyinstall" --component nexusflow_python
+          cmake --install build --prefix "$PWD/_pyinstall" --component nexusflow_python_files
+          PYTHONPATH="$PWD/_pyinstall" python -c "import nexusflow; print(nexusflow.__version__)"
+
+      - name: Wheel smoke test
+        # Neither pytest nor the cmake install path exercises scikit-build-core,
+        # so a wheel missing the .py files or the compiled module would only
+        # surface for `pip install` users. Build one and check what is inside.
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          python -m pip wheel extensions/python -w /tmp/wheels --no-deps
+          wheel=$(ls /tmp/wheels/nexusflow-*.whl | head -n 1)
+          python -m zipfile -l "$wheel" > /tmp/wheel-listing.txt
+          grep -q 'nexusflow/__init__.py' /tmp/wheel-listing.txt
+          grep -q 'nexusflow/_nexusflow' /tmp/wheel-listing.txt
+          # install.components and wheel.packages must not both contribute the
+          # same path; a zip allows duplicate entries, so assert uniqueness.
+          python -c "import collections,glob,sys,zipfile; n=zipfile.ZipFile(glob.glob('/tmp/wheels/nexusflow-*.whl')[0]).namelist(); d=[k for k,v in collections.Counter(n).items() if v>1]; sys.exit('duplicate wheel entries: %s' % d if d else 0)"
+
   docs:
     name: Documentation
     runs-on: ubuntu-24.04
