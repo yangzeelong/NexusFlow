@@ -31,6 +31,11 @@ Config PyDictToConfig(nb::handle obj);
 /// Returns true if any PyModule has initialized under the given PipelineContext.
 bool ContextHasPyModule(const PipelineContext* ctx);
 
+/// Returns how many PyModules are currently registered under the given
+/// PipelineContext (0 when none). Read-only; exposed to Python as
+/// `_debug_py_context_refcount` so tests can observe the registration guard.
+int PyContextRefCount(const PipelineContext* ctx);
+
 /**
  * @brief Public-protected accessor shim so Python subclasses can call
  *        Module::Broadcast / SendTo / ReportBlockedWaitEnded.

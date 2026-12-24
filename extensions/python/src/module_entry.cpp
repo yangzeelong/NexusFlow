@@ -251,6 +251,20 @@ const char* LogLevelName(log::Level level) {
     return "INFO";
 }
 
+/// Maps the DLPack device_type values a Python array can plausibly carry to their
+/// kD* names, so the from_array() error names the device instead of only printing
+/// the enum number. Unknown values return nullptr and the caller prints the number.
+const char* DLPackDeviceTypeName(int deviceType) {
+    switch (deviceType) {
+        case 1: return "kdlcpu";
+        case 2: return "kdlcuda";
+        case 3: return "kdlcuda_host";
+        case 8: return "kdlmetal";
+        case 10: return "kdlrocm";
+        default: return nullptr;
+    }
+}
+
 class PyCallbackLogSink : public log::LogSink {
 public:
     explicit PyCallbackLogSink(nb::object callback) : m_callback(callback.release().ptr()) {}
@@ -361,6 +375,26 @@ NB_MODULE(_nexusflow, m) {
             "from_array",
             [](nb::object obj, std::string source) {
                 auto arr = nb::cast<nb::ndarray<>>(obj);
+                // The CPU-only gate lives here, in the binding layer: TensorPayload keeps
+                // its deviceType/deviceId fields and TensorPayloadFromNdArray keeps
+                // recording them, so the payload stays ready for non-CPU buffers while the
+                // payload-level CPU checks remain a second line of defence for C++ callers.
+                // Deleting this `if` is all it takes to let non-CPU arrays through.
+                // Not covered by tests: building a non-CPU ndarray needs torch/cupy or a
+                // hand-written DLPack capsule, and this repository depends on neither.
+                if (arr.device_type() != nb::device::cpu::value) {
+                    const int deviceType = arr.device_type();
+                    std::string reason =
+                        "Message.from_array() currently supports CPU arrays only (got DLPack device_type=";
+                    reason += std::to_string(deviceType);
+                    if (const char* deviceName = DLPackDeviceTypeName(deviceType)) {
+                        reason += " (";
+                        reason += deviceName;
+                        reason += ")";
+                    }
+                    reason += "); move the array to host memory first (for example .cpu() on a device tensor)";
+                    throw nb::value_error(reason.c_str());
+                }
                 return Message(TensorPayloadFromNdArray(arr, obj), std::move(source));
             },
             nb::arg("array"), nb::arg("source") = "")
@@ -673,4 +707,11 @@ NB_MODULE(_nexusflow, m) {
         nb::arg("class_name"));
 
     m.def("list_registered_modules", []() { return ModuleFactory::GetInstance().ListRegisteredClasses(); });
+
+    // Internal, for tests only: exposes the per-context PyModule registration count
+    // so a test can tell an idempotent Init() from one that leaks a count.
+    m.def(
+        "_debug_py_context_refcount",
+        [](const PipelineContext* context) { return PyContextRefCount(context); },
+        nb::arg("context"), "internal, for tests only");
 }

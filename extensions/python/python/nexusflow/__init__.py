@@ -22,11 +22,14 @@ from ._nexusflow import (
     Summary,
     ThreadPoolMapping,
     ThreadPoolSnapshot,
-    __version__,
     list_registered_modules,
     register_module_class,
     unregister_module_class,
 )
+
+# Kept out of the block above: the generated stub does not declare module-level
+# dunders, so this import is invisible to type checkers.
+from ._nexusflow import __version__  # type: ignore[attr-defined]
 from .decorators import list_modules_schema, module, unregister_module
 from .lifecycle import (
     track_pipeline,
@@ -60,12 +63,12 @@ _orig_create_from_string = Pipeline.create_from_string
 _orig_builder_build = PipelineBuilder.build
 
 
-@staticmethod
+@staticmethod  # type: ignore[misc]  # module-level function, kept static for instance access
 def _tracked_create_from_yaml(config_path: str) -> Pipeline:
     return track_pipeline(_orig_create_from_yaml(config_path))
 
 
-@staticmethod
+@staticmethod  # type: ignore[misc]  # module-level function, kept static for instance access
 def _tracked_create_from_string(content: str, source_label: str = "<memory>") -> Pipeline:
     return track_pipeline(_orig_create_from_string(content, source_label))
 
@@ -74,9 +77,9 @@ def _tracked_builder_build(self: PipelineBuilder, edge_queue_capacity: int) -> P
     return track_pipeline(_orig_builder_build(self, edge_queue_capacity))
 
 
-Pipeline.create_from_yaml = _tracked_create_from_yaml
-Pipeline.create_from_string = _tracked_create_from_string
-PipelineBuilder.build = _tracked_builder_build
+Pipeline.create_from_yaml = _tracked_create_from_yaml  # type: ignore[method-assign]
+Pipeline.create_from_string = _tracked_create_from_string  # type: ignore[method-assign]
+PipelineBuilder.build = _tracked_builder_build  # type: ignore[method-assign]
 
 __all__ = [
     "__version__",
