@@ -9,5 +9,6 @@ httpx>=0.27
 pytest>=8.0
 
 # backend/builtin_modules.py imports numpy directly; same floor as the SDK's
-# `numpy` extra.
-numpy>=1.24
+# `numpy` extra. 2.1 is the first release that ships wheels for every Python
+# version the SDK declares (3.10 and newer); 1.24 predates 3.12 entirely.
+numpy>=2.1
