@@ -14,14 +14,133 @@ const state = {
   running: false,
   ws: null,
   lastSnapshot: null,
+  lastMetrics: { counters: {}, summaries: {} },
   prevModuleTotals: {},
   prevSnapTsMs: 0,
   moduleRates: {},
   lastLogSeq: 0,
   connectingFrom: null,
+  activeTab: "logs",
+  view: { panX: 0, panY: 0, scale: 1.0 },
 };
 
 const el = (id) => document.getElementById(id);
+
+function applyViewportTransform() {
+  const vp = el("viewport");
+  if (!vp) return;
+  vp.style.transform = `translate(${state.view.panX}px, ${state.view.panY}px) scale(${state.view.scale})`;
+  const badge = el("zoomBadge");
+  if (badge) badge.textContent = `${Math.round(state.view.scale * 100)}%`;
+}
+
+function resetView() {
+  state.view = { panX: 0, panY: 0, scale: 1.0 };
+  applyViewportTransform();
+}
+
+function switchDrawerTab(tab) {
+  state.activeTab = tab;
+  el("tabLogs").classList.toggle("active", tab === "logs");
+  el("tabMetrics").classList.toggle("active", tab === "metrics");
+  el("eventLog").classList.toggle("hidden", tab !== "logs");
+  el("metricsPanel").classList.toggle("hidden", tab !== "metrics");
+  if (tab === "metrics") renderMetrics();
+}
+
+function renderMetrics() {
+  const panel = el("metricsPanel");
+  if (!panel) return;
+  panel.innerHTML = "";
+  const counters = state.lastMetrics?.counters || {};
+  const summaries = state.lastMetrics?.summaries || {};
+  const counterEntries = Object.entries(counters);
+  const summaryEntries = Object.entries(summaries);
+
+  const leftCol = document.createElement("div");
+  const cTitle = document.createElement("div");
+  cTitle.className = "palette-cat";
+  cTitle.textContent = "Counters";
+  leftCol.appendChild(cTitle);
+  if (counterEntries.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "metrics-empty";
+    empty.textContent = "No counters yet.";
+    leftCol.appendChild(empty);
+  } else {
+    const tbl = document.createElement("table");
+    tbl.className = "metrics-table";
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    for (const h of ["Name", "Total"]) {
+      const th = document.createElement("th");
+      th.textContent = h;
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+    tbl.appendChild(thead);
+    const tbody = document.createElement("tbody");
+    for (const [k, v] of counterEntries) {
+      const tr = document.createElement("tr");
+      const td1 = document.createElement("td");
+      td1.textContent = k;
+      const td2 = document.createElement("td");
+      td2.textContent = String(v);
+      tr.appendChild(td1);
+      tr.appendChild(td2);
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
+    leftCol.appendChild(tbl);
+  }
+
+  const rightCol = document.createElement("div");
+  const sTitle = document.createElement("div");
+  sTitle.className = "palette-cat";
+  sTitle.textContent = "Sample Summaries";
+  rightCol.appendChild(sTitle);
+  if (summaryEntries.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "metrics-empty";
+    empty.textContent = "No sample summaries yet.";
+    rightCol.appendChild(empty);
+  } else {
+    const tbl = document.createElement("table");
+    tbl.className = "metrics-table";
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    for (const h of ["Name", "Items", "Avg", "P95", "P99", "Max"]) {
+      const th = document.createElement("th");
+      th.textContent = h;
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+    tbl.appendChild(thead);
+    const tbody = document.createElement("tbody");
+    for (const [k, s] of summaryEntries) {
+      const tr = document.createElement("tr");
+      const cells = [
+        k,
+        String(s.itemsTotal ?? 0),
+        Number(s.average ?? 0).toFixed(3),
+        Number(s.p95 ?? 0).toFixed(3),
+        Number(s.p99 ?? 0).toFixed(3),
+        Number(s.max ?? 0).toFixed(3),
+      ];
+      for (const c of cells) {
+        const td = document.createElement("td");
+        td.textContent = c;
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
+    rightCol.appendChild(tbl);
+  }
+
+  panel.appendChild(leftCol);
+  panel.appendChild(rightCol);
+}
 
 function appendLog(level, message) {
   const log = el("eventLog");
@@ -93,8 +212,11 @@ function loadDemoGraph() {
   };
   state.selectedNodeName = null;
   state.lastSnapshot = null;
+  state.lastMetrics = { counters: {}, summaries: {} };
+  state.moduleRates = {};
   showError(null);
   renderAll();
+  if (state.activeTab === "metrics") renderMetrics();
   appendLog("INFO", "Loaded demo 4-stage pipeline.");
 }
 
@@ -232,8 +354,9 @@ function renderNodes() {
       const origX = mod.ui.x;
       const origY = mod.ui.y;
       const onMove = (mEv) => {
-        mod.ui.x = Math.max(10, origX + (mEv.clientX - startX));
-        mod.ui.y = Math.max(10, origY + (mEv.clientY - startY));
+        const invScale = 1.0 / (state.view.scale || 1.0);
+        mod.ui.x = Math.max(10, origX + (mEv.clientX - startX) * invScale);
+        mod.ui.y = Math.max(10, origY + (mEv.clientY - startY) * invScale);
         node.style.left = `${mod.ui.x}px`;
         node.style.top = `${mod.ui.y}px`;
         renderEdges();
@@ -299,7 +422,9 @@ function renderEdges() {
       else if (ratio >= 0.5) path.classList.add("warn");
     }
 
-    path.addEventListener("click", () => {
+    path.addEventListener("mousedown", (ev) => ev.stopPropagation());
+    path.addEventListener("click", (ev) => {
+      ev.stopPropagation();
       if (state.running) return;
       state.graph.connections = state.graph.connections.filter(
         (c) => !(c.from === conn.from && c.to === conn.to)
@@ -494,6 +619,10 @@ function connectTelemetry(pipelineId) {
       (msg.snapshot.modules || []).map((m) => [m.name, m.processTotal])
     );
     state.lastSnapshot = msg.snapshot;
+    if (msg.metrics) {
+      state.lastMetrics = msg.metrics;
+      if (state.activeTab === "metrics") renderMetrics();
+    }
 
     for (const rec of msg.logs || []) {
       if (rec.seq > state.lastLogSeq) {
@@ -528,7 +657,9 @@ async function handleStart() {
     state.prevModuleTotals = {};
     state.prevSnapTsMs = 0;
     state.moduleRates = {};
+    state.lastMetrics = { counters: {}, summaries: {} };
     state.lastLogSeq = 0;
+    if (state.activeTab === "metrics") renderMetrics();
     await apiJson(`/api/pipelines/${createdId}/start`, { method: "POST" });
     state.running = true;
     setRunState("RUNNING", "running");
@@ -596,16 +727,56 @@ async function bootstrap() {
   renderPalette();
   loadDemoGraph();
 
-  el("canvasWrap").addEventListener("mousedown", () => {
+  el("canvasWrap").addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0) return;
+    if (ev.target.closest("#errorBanner") || ev.target.classList.contains("edge-path")) return;
     state.selectedNodeName = null;
     state.connectingFrom = null;
     renderAll();
+
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const origPanX = state.view.panX;
+    const origPanY = state.view.panY;
+    const onMove = (mEv) => {
+      state.view.panX = origPanX + (mEv.clientX - startX);
+      state.view.panY = origPanY + (mEv.clientY - startY);
+      applyViewportTransform();
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
   });
 
+  el("canvasWrap").addEventListener(
+    "wheel",
+    (ev) => {
+      ev.preventDefault();
+      const rect = el("canvasWrap").getBoundingClientRect();
+      const mx = ev.clientX - rect.left;
+      const my = ev.clientY - rect.top;
+      const oldScale = state.view.scale;
+      const factor = ev.deltaY < 0 ? 1.1 : 1 / 1.1;
+      const nextScale = Math.min(2.5, Math.max(0.35, oldScale * factor));
+      state.view.panX = mx - ((mx - state.view.panX) / oldScale) * nextScale;
+      state.view.panY = my - ((my - state.view.panY) / oldScale) * nextScale;
+      state.view.scale = nextScale;
+      applyViewportTransform();
+    },
+    { passive: false }
+  );
+
   el("btnDemo").onclick = loadDemoGraph;
+  el("btnResetView").onclick = resetView;
+  el("tabLogs").onclick = () => switchDrawerTab("logs");
+  el("tabMetrics").onclick = () => switchDrawerTab("metrics");
   el("btnStart").onclick = handleStart;
   el("btnStop").onclick = handleStop;
   el("btnPush").onclick = handlePush;
+  applyViewportTransform();
 
   el("btnValidate").onclick = async () => {
     showError(null);
@@ -656,8 +827,12 @@ async function bootstrap() {
       doc.graph.connections = Array.isArray(doc.graph.connections) ? doc.graph.connections : [];
       state.graph = doc.graph;
       state.selectedNodeName = null;
+      state.lastSnapshot = null;
+      state.lastMetrics = { counters: {}, summaries: {} };
+      state.moduleRates = {};
       showError(null);
       renderAll();
+      if (state.activeTab === "metrics") renderMetrics();
       appendLog("INFO", `Imported graph '${doc.graph.name}'.`);
     } catch (err) {
       showError(err.message);

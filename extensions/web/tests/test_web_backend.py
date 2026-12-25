@@ -93,11 +93,18 @@ def test_pipeline_lifecycle_push_and_websocket_telemetry():
         assert pushed.json()["result"] == "OK"
 
         with client.websocket_connect(f"/api/pipelines/{pid}/telemetry?intervalMs=200") as ws:
-            msg = ws.receive_json()
+            msg = None
+            for _ in range(15):
+                frame = ws.receive_json()
+                if frame["metrics"]["counters"].get("sink.received", 0) >= 1:
+                    msg = frame
+                    break
+            assert msg is not None
             assert msg["type"] == "snapshot"
             assert msg["pipelineId"] == pid
             assert msg["snapshot"]["code"] == "SUCCESS"
-            assert "metrics" in msg
+            assert msg["metrics"]["counters"]["scale.processed"] >= 1
+            assert "scale.process_ms" in msg["metrics"]["summaries"]
             assert "logs" in msg
             assert len(msg["snapshot"]["modules"]) == 3
             assert len(msg["snapshot"]["edges"]) == 2
@@ -143,3 +150,59 @@ def test_fault_injector_reports_error_in_snapshot():
             assert "fault" in snap["msg"]
 
         assert client.delete(f"/api/pipelines/{pid}").status_code == 200
+
+
+def test_cors_default_allows_localhost_and_blocks_external_origin():
+    with TestClient(app) as client:
+        for origin in ("http://localhost:3000", "http://127.0.0.1:8080"):
+            ok_res = client.options(
+                "/api/health",
+                headers={"Origin": origin, "Access-Control-Request-Method": "GET"},
+            )
+            assert ok_res.headers.get("access-control-allow-origin") == origin
+
+        for blocked in ("https://evil.example.com", "http://localhost.evil.com"):
+            blocked_res = client.options(
+                "/api/health",
+                headers={"Origin": blocked, "Access-Control-Request-Method": "GET"},
+            )
+            assert blocked_res.headers.get("access-control-allow-origin") is None
+
+
+def test_push_payload_size_limit_returns_413(monkeypatch):
+    monkeypatch.setenv("NEXUSFLOW_WEB_MAX_PUSH_BYTES", "1024")
+    with TestClient(app) as client:
+        pid = client.post("/api/pipelines", json=DEMO_GRAPH).json()["pipelineId"]
+        try:
+            assert client.post(f"/api/pipelines/{pid}/start").status_code == 200
+            oversized = "x" * 2048
+            res = client.post(f"/api/pipelines/{pid}/push", json={"sourceName": "src", "payload": oversized})
+            assert res.status_code == 413
+            assert res.json()["detail"]["error"]["code"] == "PAYLOAD_TOO_LARGE"
+
+            # Oversized non-JSON body must still return 413 before JSON parsing (not 422).
+            raw_res = client.post(
+                f"/api/pipelines/{pid}/push",
+                content=b"not-json-" + b"y" * 2048,
+                headers={"Content-Type": "application/json"},
+            )
+            assert raw_res.status_code == 413
+            assert raw_res.json()["detail"]["error"]["code"] == "PAYLOAD_TOO_LARGE"
+
+            # Non-positive env value falls back to default (1 MiB), accepting small push.
+            monkeypatch.setenv("NEXUSFLOW_WEB_MAX_PUSH_BYTES", "-5")
+            ok_res = client.post(f"/api/pipelines/{pid}/push", json={"sourceName": "src", "payload": 1})
+            assert ok_res.status_code == 200
+            assert ok_res.json()["result"] == "OK"
+        finally:
+            client.delete(f"/api/pipelines/{pid}")
+
+
+def test_frontend_index_and_static_assets_served():
+    with TestClient(app) as client:
+        idx = client.get("/")
+        assert idx.status_code == 200
+        assert "NexusFlow Web Editor" in idx.text
+        js = client.get("/static/app.js")
+        assert js.status_code == 200
+        assert "renderMetrics" in js.text
