@@ -15,6 +15,10 @@ install/
 output/
 __pycache__/
 
+# Python packaging output (`pip wheel -w dist`, `cmake --install --prefix _pyinstall`).
+dist/
+_pyinstall/
+
 # Local test media.
 data/
 

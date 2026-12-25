@@ -339,11 +339,12 @@ jobs:
         # wheel -- then check what is inside and keep it as an artifact.
         #
         # The artifact is tagged for this runner (linux_x86_64), not manylinux:
-        # it installs on a matching platform but is not PyPI-distributable. The
-        # manylinux build belongs to the release job.
+        # it installs on a matching platform but is not PyPI-distributable.
+        # manylinux packaging is out of scope for this job.
         timeout-minutes: 15
         run: |
           set -euo pipefail
+          rm -rf dist
           python -m pip wheel extensions/python -w dist --no-deps
           wheel=$(ls dist/nexusflow-*.whl | head -n 1)
           echo "wheel: $wheel"
