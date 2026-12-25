@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-import json
 import os
 from pathlib import Path
 from typing import Any, Dict, List
@@ -32,7 +31,7 @@ async def lifespan(_app: FastAPI):
     manager.shutdown_all()
 
 
-DEFAULT_CORS_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+DEFAULT_CORS_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$"
 DEFAULT_MAX_PUSH_BYTES = 1024 * 1024  # 1 MiB
 
 
@@ -40,7 +39,7 @@ def _configured_cors_origins() -> List[str]:
     raw = os.environ.get("NEXUSFLOW_WEB_CORS_ORIGINS", "").strip()
     if not raw:
         return []
-    return [o.strip() for o in raw.split(",") if o.strip()]
+    return [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
 
 
 def _get_max_push_bytes() -> int:
@@ -168,10 +167,10 @@ async def push_message(pipeline_id: str, request: Request) -> Dict[str, Any]:
     try:
         req = PushRequest.model_validate_json(raw_body)
     except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=exc.errors())
+        raise HTTPException(status_code=422, detail=exc.errors(include_input=False))
 
     try:
-        return manager.push(pipeline_id, req.sourceName, req.payload)
+        return await asyncio.to_thread(manager.push, pipeline_id, req.sourceName, req.payload)
     except KeyError:
         raise HTTPException(status_code=404, detail={"error": {"code": "NOT_FOUND", "message": "Pipeline not found"}})
 

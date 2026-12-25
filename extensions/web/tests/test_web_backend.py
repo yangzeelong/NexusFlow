@@ -189,6 +189,28 @@ def test_push_payload_size_limit_returns_413(monkeypatch):
             assert raw_res.status_code == 413
             assert raw_res.json()["detail"]["error"]["code"] == "PAYLOAD_TOO_LARGE"
 
+            # Chunked streaming body without Content-Length must also return 413.
+            def _chunked_oversized():
+                for _ in range(4):
+                    yield b"z" * 400
+
+            chunked_res = client.post(
+                f"/api/pipelines/{pid}/push",
+                content=_chunked_oversized(),
+                headers={"Content-Type": "application/json"},
+            )
+            assert chunked_res.status_code == 413
+            assert chunked_res.json()["detail"]["error"]["code"] == "PAYLOAD_TOO_LARGE"
+
+            # Malformed JSON and invalid UTF-8 under the size limit must return 422 (not 500).
+            for bad_body in (b"{invalid", b"", b"\xff\xfe"):
+                bad_res = client.post(
+                    f"/api/pipelines/{pid}/push",
+                    content=bad_body,
+                    headers={"Content-Type": "application/json"},
+                )
+                assert bad_res.status_code == 422
+
             # Non-positive env value falls back to default (1 MiB), accepting small push.
             monkeypatch.setenv("NEXUSFLOW_WEB_MAX_PUSH_BYTES", "-5")
             ok_res = client.post(f"/api/pipelines/{pid}/push", json={"sourceName": "src", "payload": 1})
