@@ -66,6 +66,7 @@ def register_builtin_modules() -> None:
                 self.delay_ms = max(0, int(config["delayMs"]))
 
         def process(self, msg: nf.Message) -> None:
+            t0 = time.perf_counter()
             if self.delay_ms > 0:
                 time.sleep(self.delay_ms / 1000.0)
             payload = msg.payload
@@ -80,6 +81,10 @@ def register_builtin_modules() -> None:
                 out["value"] = float(payload["value"]) * self.factor
             else:
                 out = payload
+            ctx = self.get_context()
+            if ctx is not None:
+                ctx.metrics.increment_counter(f"{self.name}.processed")
+                ctx.metrics.add_sample(f"{self.name}.process_ms", (time.perf_counter() - t0) * 1000.0)
             self.broadcast(nf.Message(out, source=self.name))
 
     @nf.module(
@@ -187,3 +192,6 @@ def register_builtin_modules() -> None:
                 self.history.append(val)
                 if len(self.history) > self.max_history:
                     self.history.pop(0)
+            ctx = self.get_context()
+            if ctx is not None:
+                ctx.metrics.increment_counter(f"{self.name}.received")

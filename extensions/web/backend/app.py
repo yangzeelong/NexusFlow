@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 import nexusflow as nf
 
@@ -30,14 +31,47 @@ async def lifespan(_app: FastAPI):
     manager.shutdown_all()
 
 
+DEFAULT_CORS_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$"
+DEFAULT_MAX_PUSH_BYTES = 1024 * 1024  # 1 MiB
+
+
+def _configured_cors_origins() -> List[str]:
+    raw = os.environ.get("NEXUSFLOW_WEB_CORS_ORIGINS", "").strip()
+    if not raw:
+        return []
+    return [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+
+
+def _get_max_push_bytes() -> int:
+    raw = os.environ.get("NEXUSFLOW_WEB_MAX_PUSH_BYTES", "")
+    if not raw:
+        return DEFAULT_MAX_PUSH_BYTES
+    try:
+        parsed = int(raw)
+        if parsed <= 0:
+            return DEFAULT_MAX_PUSH_BYTES
+        return max(1024, parsed)
+    except ValueError:
+        return DEFAULT_MAX_PUSH_BYTES
+
+
 app = FastAPI(title="NexusFlow Web Backend", version=nf.__version__, lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+_cors_origins = _configured_cors_origins()
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+    )
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=DEFAULT_CORS_ORIGIN_REGEX,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+    )
 
 
 class PushRequest(BaseModel):
@@ -105,9 +139,38 @@ def stop_pipeline(pipeline_id: str) -> Dict[str, Any]:
 
 
 @app.post("/api/pipelines/{pipeline_id}/push")
-def push_message(pipeline_id: str, req: PushRequest) -> Dict[str, Any]:
+async def push_message(pipeline_id: str, request: Request) -> Dict[str, Any]:
+    max_bytes = _get_max_push_bytes()
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail={"error": {"code": "PAYLOAD_TOO_LARGE", "message": f"Push body exceeds {max_bytes} bytes."}},
+                )
+        except ValueError:
+            pass
+
+    chunks: List[bytes] = []
+    total_bytes = 0
+    async for chunk in request.stream():
+        total_bytes += len(chunk)
+        if total_bytes > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail={"error": {"code": "PAYLOAD_TOO_LARGE", "message": f"Push body exceeds {max_bytes} bytes."}},
+            )
+        chunks.append(chunk)
+
+    raw_body = b"".join(chunks)
     try:
-        return manager.push(pipeline_id, req.sourceName, req.payload)
+        req = PushRequest.model_validate_json(raw_body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors(include_input=False))
+
+    try:
+        return await asyncio.to_thread(manager.push, pipeline_id, req.sourceName, req.payload)
     except KeyError:
         raise HTTPException(status_code=404, detail={"error": {"code": "NOT_FOUND", "message": "Pipeline not found"}})
 

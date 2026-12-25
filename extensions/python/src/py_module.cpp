@@ -2,6 +2,8 @@
 
 #include <nanobind/stl/string.h>
 
+#include <nexusflow/Logging.hpp>
+
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -47,6 +49,13 @@ bool ContextHasPyModule(const PipelineContext* ctx) {
     std::lock_guard<std::mutex> lock(g_pyContextMutex);
     auto it = g_pyContextRefCounts.find(ctx);
     return it != g_pyContextRefCounts.end() && it->second > 0;
+}
+
+int PyContextRefCount(const PipelineContext* ctx) {
+    if (!ctx) return 0;
+    std::lock_guard<std::mutex> lock(g_pyContextMutex);
+    auto it = g_pyContextRefCounts.find(ctx);
+    return it == g_pyContextRefCounts.end() ? 0 : it->second;
 }
 
 nb::object AnyToPyObject(const Any& value) {
@@ -162,6 +171,13 @@ ErrorCode PyModuleTrampoline::Configure(const Config& config) {
     try {
         nb::object self = nb::find(static_cast<PyModuleBase*>(this));
         if (!self.is_valid()) {
+            // Defensive branch: it only holds when the C++ side constructed this
+            // trampoline without a live Python instance behind it. A module created
+            // through ModuleFactory (YAML/JSON graph or a registered creator) always
+            // owns its Python object, so that path does not reach here.
+            LOG_WARN("PyModule '{}' has no live Python instance; configure() is skipped and the module "
+                     "will not run any Python callbacks; every Process() call on it will fail",
+                     GetModuleName());
             return ErrorCode::SUCCESS;
         }
         if (nb::hasattr(self, "configure")) {
@@ -181,16 +197,48 @@ ErrorCode PyModuleTrampoline::Init() {
     if (!Py_IsInitialized()) {
         return ErrorCode::FAILURE;
     }
-    auto ctx = GetContext();
-    if (ctx) {
-        m_registeredCtx = ctx.get();
-        TrackPyModuleContext(m_registeredCtx);
-    }
     nb::gil_scoped_acquire gil;
     try {
         nb::object self = nb::find(static_cast<PyModuleBase*>(this));
         if (!self.is_valid()) {
+            // Defensive branch: it only holds when the C++ side constructed this
+            // trampoline without a live Python instance behind it. A module created
+            // through ModuleFactory (YAML/JSON graph or a registered creator) always
+            // owns its Python object, so that path does not reach here.
+            // No context registration happens below, so there is nothing to undo.
+            LOG_WARN("PyModule '{}' has no live Python instance; init() is skipped and the module "
+                     "will not run any Python callbacks; every Process() call on it will fail",
+                     GetModuleName());
             return ErrorCode::SUCCESS;
+        }
+        // Register the context only once a live Python instance is known to exist, so no
+        // ref count is taken for a trampoline that has none: a stray increment keeps
+        // ContextHasPyModule() true for the rest of the pipeline's life, which makes
+        // PyPipeline::Start() reject the run with the ThreadPool-mode error even though
+        // no Python callback can ever execute. Registration still happens before the
+        // Python init() call, so the failure paths below stay symmetric.
+        auto ctx = GetContext();
+        if (ctx && m_registeredCtx != ctx.get()) {
+            // Idempotent registration: Pipeline::Init() has no try/catch, so a module whose
+            // init() throws lets the exception escape with the modules initialized before it
+            // still registered and never DeInit'ed. A retried Init() reaches this trampoline
+            // again, and a second TrackPyModuleContext() would leave a count that no DeInit()
+            // ever balances (the entry then outlives the pipeline).
+            // A module may also be attached to a new pipeline after the previous one was
+            // destroyed (ModuleRuntime supports re-attachment), so a pointer left over from
+            // the old context must release its count before the new one is registered.
+            if (m_registeredCtx) {
+                UntrackPyModuleContext(m_registeredCtx);
+                // Clear before tracking the new context: if the map insertion below throws
+                // bad_alloc, a stale m_registeredCtx would still point at the context that
+                // was just untracked, and the later DeInit()/destructor would decrement a
+                // count this trampoline no longer owns.
+                m_registeredCtx = nullptr;
+            }
+            // Track before publishing the pointer: if the map insertion throws, a stale
+            // m_registeredCtx would later make an untrack remove someone else's count.
+            TrackPyModuleContext(ctx.get());
+            m_registeredCtx = ctx.get();
         }
         ErrorCode result = ErrorCode::SUCCESS;
         if (nb::hasattr(self, "init")) {

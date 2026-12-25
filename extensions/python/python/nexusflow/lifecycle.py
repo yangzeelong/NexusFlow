@@ -5,7 +5,7 @@ from __future__ import annotations
 import atexit
 import threading
 import weakref
-from typing import Any, Set
+from typing import Any, Set, TypeVar
 
 from . import _nexusflow as _nf
 
@@ -13,8 +13,10 @@ _ACTIVE_PIPELINES: "weakref.WeakSet[Any]" = weakref.WeakSet()
 _REGISTERED_PY_CLASSES_LOCK = threading.Lock()
 _REGISTERED_PY_CLASSES: Set[str] = set()
 
+_T = TypeVar("_T")
 
-def track_pipeline(pipeline: Any) -> Any:
+
+def track_pipeline(pipeline: _T) -> _T:
     """Register a Pipeline so interpreter shutdown stops/deinits it before Py_Finalize."""
     if pipeline is not None:
         _ACTIVE_PIPELINES.add(pipeline)

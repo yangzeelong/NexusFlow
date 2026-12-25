@@ -1,0 +1,14 @@
+# Third-party dependencies of the NexusFlow Web Editor backend and its tests.
+# `nexusflow` is intentionally absent: it is the locally built Python SDK
+# extension (see extensions/python/README.md), not a published package.
+# Versions match the `web` / `dev` extras in extensions/python/pyproject.toml.
+
+fastapi>=0.115
+uvicorn[standard]>=0.30
+httpx>=0.27
+pytest>=8.0
+
+# backend/builtin_modules.py imports numpy directly; same floor as the SDK's
+# `numpy` extra. 2.1 is the first release that ships wheels for every Python
+# version the SDK declares (3.10 and newer); 1.24 predates 3.12 entirely.
+numpy>=2.1

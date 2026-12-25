@@ -15,6 +15,7 @@
     </div>
     <div class="toolbar">
       <button id="btnDemo" class="btn">Load Demo</button>
+      <button id="btnResetView" class="btn" title="Reset zoom &amp; pan">Reset View</button>
       <button id="btnImport" class="btn">Import JSON</button>
       <button id="btnExport" class="btn">Export JSON</button>
       <button id="btnValidate" class="btn">Validate</button>
@@ -35,14 +36,18 @@
       <div class="hint">
         Click a module to add it.<br />
         Drag from <b>● out</b> to <b>● in</b> to connect.<br />
+        Scroll to zoom; drag background to pan.<br />
         Click an edge to delete it.
       </div>
     </aside>
 
     <section class="canvas-wrap" id="canvasWrap">
       <div id="errorBanner" class="error-banner hidden"></div>
-      <svg id="edgeLayer" class="edge-layer"></svg>
-      <div id="nodeLayer" class="node-layer"></div>
+      <div id="zoomBadge" class="zoom-badge">100%</div>
+      <div id="viewport" class="viewport">
+        <svg id="edgeLayer" class="edge-layer"></svg>
+        <div id="nodeLayer" class="node-layer"></div>
+      </div>
     </section>
 
     <aside class="panel panel-right">
@@ -53,10 +58,14 @@
 
   <footer class="drawer">
     <div class="drawer-header">
-      <span>Events &amp; Telemetry</span>
+      <div class="drawer-tabs">
+        <button id="tabLogs" class="tab-btn active">Events &amp; Logs</button>
+        <button id="tabMetrics" class="tab-btn">Metrics</button>
+      </div>
       <span id="telemetryMeta" class="meta">Disconnected</span>
     </div>
     <div id="eventLog" class="event-log"></div>
+    <div id="metricsPanel" class="metrics-panel hidden"></div>
   </footer>
 
   <input type="file" id="fileInput" accept=".json,application/json" class="hidden" />
