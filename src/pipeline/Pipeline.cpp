@@ -273,6 +273,78 @@ std::unique_ptr<Pipeline> Pipeline::CreateFromYamlString(const std::string& cont
         });
 }
 
+ErrorCode Pipeline::ValidateYamlString(const std::string& content, std::string* outError,
+                                       const std::string& sourceLabel) {
+    const auto fail = [outError](ErrorCode code, const std::string& message) -> ErrorCode {
+        if (outError) {
+            *outError = message;
+        }
+        return code;
+    };
+
+    YAML::Node root;
+    try {
+        root = YAML::Load(content);
+    } catch (const YAML::Exception& e) {
+        return fail(ErrorCode::UNINITIALIZED_ERROR,
+                    std::string("YAML/JSON parse error in '") + sourceLabel + "': " + e.what());
+    } catch (const std::exception& e) {
+        return fail(ErrorCode::UNINITIALIZED_ERROR,
+                    std::string("Failed to parse '") + sourceLabel + "': " + e.what());
+    }
+
+    int queueCapacity = 0;
+    try {
+        const YAML::Node& graphNode = root["graph"];
+        if (!graphNode || !graphNode.IsMap()) {
+            return fail(ErrorCode::FAILURE, "Missing top-level 'graph' object.");
+        }
+        if (graphNode["messageQueueCapacity"]) {
+            const int configured = graphNode["messageQueueCapacity"].as<int>();
+            if (configured > 0) {
+                queueCapacity = configured;
+            } else {
+                return fail(ErrorCode::FAILURE,
+                            "graph.messageQueueCapacity must be positive (got " + std::to_string(configured) + ").");
+            }
+        }
+        if (graphNode["queueFullPolicy"]) {
+            const std::string name = graphNode["queueFullPolicy"].as<std::string>();
+            if (name != "block" && name != "drop" && name != "dropOldest") {
+                return fail(ErrorCode::FAILURE,
+                            "graph.queueFullPolicy '" + name + "' must be one of block, drop, dropOldest.");
+            }
+        }
+    } catch (const std::exception& e) {
+        return fail(ErrorCode::FAILURE, std::string("Invalid graph header options: ") + e.what());
+    }
+
+    if (queueCapacity <= 0) {
+        return fail(ErrorCode::FAILURE, "Missing or non-positive graph.messageQueueCapacity.");
+    }
+
+    auto graph = graphutils::CreateGraphFromYaml(root, sourceLabel);
+    if (!graph) {
+        return fail(ErrorCode::UNINITIALIZED_ERROR,
+                    "C++ graph validation failed for '" + sourceLabel + "' (check module classes, configs, and DAG edges).");
+    }
+
+    auto& moduleFactory = ModuleFactory::GetInstance();
+    for (const auto& entry : graph->getNodeMap()) {
+        if (auto* nodIns = dynamic_cast<NodeWithModuleClassName*>(entry.second.get())) {
+            ErrorCode createCode = ErrorCode::SUCCESS;
+            auto module = moduleFactory.CreateModule(nodIns->moduleClassName, nodIns->name, nodIns->config, &createCode);
+            if (!module) {
+                return fail(createCode != ErrorCode::SUCCESS ? createCode : ErrorCode::FAILURE,
+                            "Module '" + nodIns->name + "' (" + nodIns->moduleClassName +
+                                ") failed factory creation or Configure().");
+            }
+        }
+    }
+
+    return ErrorCode::SUCCESS;
+}
+
 ErrorCode Pipeline::Init() {
     if (!m_pImpl) {
         return ErrorCode::UNINITIALIZED_ERROR;

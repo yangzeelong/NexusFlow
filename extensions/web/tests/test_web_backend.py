@@ -228,3 +228,93 @@ def test_frontend_index_and_static_assets_served():
         js = client.get("/static/app.js")
         assert js.status_code == 200
         assert "renderMetrics" in js.text
+
+
+def test_cpp_authoritative_validation_catches_configure_failure():
+    import nexusflow as nf
+
+    @nf.module(name="WebTestRefusingCfgModule", category="source")
+    class _RefusingCfgSource(nf.Module):
+        def is_passive_source(self) -> bool:
+            return True
+
+        def configure(self, cfg):
+            return nf.ErrorCode.FAILURE
+
+        def process(self, msg):
+            pass
+
+    try:
+        # Auto-inferred isPassiveSource without passing is_passive_source=True.
+        schemas = {m["type"]: m for m in nf.list_modules_schema()}
+        assert schemas["WebTestRefusingCfgModule"]["isPassiveSource"] is True
+
+        doc = {
+            "graph": {
+                "name": "cpp-val-check",
+                "messageQueueCapacity": 8,
+                "modules": [
+                    {"name": "src", "class": "WebTestRefusingCfgModule"},
+                    {"name": "sink", "class": "SinkNode"},
+                ],
+                "connections": [{"from": "src", "to": "sink"}],
+            }
+        }
+        with TestClient(app) as client:
+            res = client.post("/api/pipelines/validate", json=doc)
+            assert res.status_code == 200
+            body = res.json()
+            assert body["valid"] is False
+            assert body["error"]["code"] == "CPP_VALIDATION_FAILED"
+    finally:
+        nf.unregister_module("WebTestRefusingCfgModule")
+
+
+def test_cpp_module_schema_registry_exposed_via_api_modules():
+    import nexusflow as nf
+    from nexusflow import _nexusflow as _nf
+
+    _nf._register_cpp_module_schema_for_test(
+        "CppGpuMockStage", "gpu", "Mock C++ GPU stage from ModuleSchemaRegistry", False
+    )
+    try:
+        with TestClient(app) as client:
+            res = client.get("/api/modules")
+            assert res.status_code == 200
+            by_type = {m["type"]: m for m in res.json()["modules"]}
+            assert "CppGpuMockStage" in by_type
+            assert by_type["CppGpuMockStage"]["category"] == "gpu"
+            assert "ModuleSchemaRegistry" in by_type["CppGpuMockStage"]["description"]
+    finally:
+        _nf._unregister_cpp_module_schema_for_test("CppGpuMockStage")
+
+
+def test_snapshot_does_not_block_behind_lifecycle_lock():
+    from backend.app import manager
+
+    doc = {
+        "graph": {
+            "name": "nonblocking-snap",
+            "messageQueueCapacity": 8,
+            "modules": [
+                {"name": "src", "class": "PassiveSource"},
+                {"name": "sink", "class": "SinkNode"},
+            ],
+            "connections": [{"from": "src", "to": "sink"}],
+        }
+    }
+    with TestClient(app) as client:
+        created = client.post("/api/pipelines", json=doc)
+        assert created.status_code == 200
+        pid = created.json()["pipelineId"]
+        try:
+            managed = manager.get(pid)
+            assert managed is not None
+            # Holding managed.lock (lifecycle lock) must not block snapshot().
+            with managed.lock:
+                snap = manager.snapshot(pid)
+                assert snap["pipelineId"] == pid
+                assert snap["type"] == "snapshot"
+        finally:
+            client.delete(f"/api/pipelines/{pid}")
+

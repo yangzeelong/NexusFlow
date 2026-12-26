@@ -8,6 +8,8 @@
 #include <nexusflow/Module.hpp>
 #include <nexusflow/PipelineContext.hpp>
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -73,6 +75,7 @@ public:
 
 private:
     const PipelineContext* m_registeredCtx = nullptr;
+    mutable std::atomic<std::int8_t> m_hasDropEventsCache{-1};
 };
 
 /**
