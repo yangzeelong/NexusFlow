@@ -7,6 +7,7 @@
 #include <nexusflow/ModuleTypes.hpp>
 #include <nexusflow/common/Timer.hpp>
 
+#include <chrono>
 #include <map>
 #include <memory>
 #include <string>
@@ -85,6 +86,39 @@ public:
      * throws a contract error; the staged output is never committed.
      */
     virtual void Process(Message& inputMessage) = 0;
+
+    /**
+     * @brief Queries the next idle timeout deadline for this module.
+     * @param outDeadline Populated with the steady_clock deadline when returning true.
+     * @return true if this module wants OnIdleTimeout() invoked when no input
+     *         arrives before @p outDeadline; false (default) disables idle timeouts.
+     * @details Boundary contract:
+     * - Only non-source modules (modules with at least one input queue) invoke
+     *   GetNextIdleDeadline() / OnIdleTimeout(); source modules use their own
+     *   `sourceIdleMs` pacing loop.
+     * - When returning true with an already-expired deadline, OnIdleTimeout()
+     *   runs immediately; implementations must clear or advance the deadline
+     *   inside OnIdleTimeout() to avoid spinning.
+     * - In ThreadPool mode (`RunStep()`), idle timeouts are checked only when
+     *   `OutputRoom() > 0` (downstream backpressure pauses new emissions).
+     * - Exceptions thrown here are caught, recorded as a failed invocation
+     *   (`processTotal` and `failedTotal` both increment to preserve
+     *   `failedTotal <= processTotal`), and reported via OnError().
+     */
+    virtual bool GetNextIdleDeadline(std::chrono::steady_clock::time_point& outDeadline) const {
+        (void)outDeadline;
+        return false;
+    }
+
+    /**
+     * @brief Called on the module's worker thread when GetNextIdleDeadline()
+     *        expires with no input arriving.
+     * @details May emit at most one logical output via Broadcast()/SendTo(),
+     *          subject to the same single-output contract as Process(). Counts
+     *          as one module invocation (`processTotal` increments; on throw,
+     *          `failedTotal` also increments).
+     */
+    virtual void OnIdleTimeout() {}
 
     // --- Getter and Setter ---
     const std::string& GetModuleName() const;
@@ -177,6 +211,12 @@ private:
      * @return true if the invocation emitted an output message.
      */
     bool InvokeProcess(Message& inputMessage);
+
+    /**
+     * @brief Framework-internal entry that runs one OnIdleTimeout() invocation.
+     * @return true if the invocation emitted an output message.
+     */
+    bool InvokeIdleTimeout();
 
     /// Invokes OnError(), swallowing an exception thrown by the hook itself.
     void NotifyError(ErrorCode code, const std::string& message);

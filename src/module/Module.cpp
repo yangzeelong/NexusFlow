@@ -106,6 +106,38 @@ bool Module::InvokeProcess(Message& inputMessage) {
     return produced;
 }
 
+bool Module::InvokeIdleTimeout() {
+    if (m_hasStagedOutput || m_contractViolated) {
+        ClearStagedOutput();
+    }
+
+    m_inProcess = true;
+    try {
+        OnIdleTimeout();
+    } catch (...) {
+        m_inProcess = false;
+        ClearStagedOutput();
+        throw;
+    }
+
+    m_inProcess = false;
+
+    if (m_contractViolated) {
+        ClearStagedOutput();
+        throw std::logic_error("Module '" + m_moduleName +
+                               "' emitted more than one output in a single OnIdleTimeout(); "
+                               "one invocation yields at most one logical output.");
+    }
+
+    const bool produced = m_hasStagedOutput;
+    if (m_hasStagedOutput) {
+        CommitStagedOutput(m_stagedOutput, false);
+        ClearStagedOutput();
+    }
+    EmitPendingDropNotice();
+    return produced;
+}
+
 void Module::CommitStagedOutput(StagedOutput& output, bool captureTiming) {
     // Move, do not copy: the staged message is reset right after this call, and
     // a copy would pay one shared_ptr refcount round trip per hop.

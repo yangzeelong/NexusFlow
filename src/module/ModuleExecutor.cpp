@@ -76,6 +76,57 @@ ModuleExecutor::InvocationResult ModuleExecutor::InvokeOnce(Message& message, Mo
     return InvocationResult{false, false};
 }
 
+bool ModuleExecutor::QueryIdleDeadline(std::chrono::steady_clock::time_point& outDeadline) {
+    Module& module = *m_runtime.m_module;
+    try {
+        return module.GetNextIdleDeadline(outDeadline);
+    } catch (const std::exception& e) {
+        LOG_ERROR("Module '{}' threw in GetNextIdleDeadline: {}", module.GetModuleName(), e.what());
+        // Preserve Stats.hpp invariant: failedTotal is a subset of processTotal
+        // so SucceededTotal() never sees failedTotal > processTotal on quiesce.
+        m_runtime.m_counters.AddProcessCall();
+        m_runtime.m_counters.AddFailed();
+        m_runtime.m_moduleMetrics.RecordFailed();
+        RecordExecutionError(e.what());
+        module.NotifyError(ErrorCode::FAILURE, e.what());
+    } catch (...) {
+        LOG_ERROR("Module '{}' threw an unknown exception in GetNextIdleDeadline.", module.GetModuleName());
+        m_runtime.m_counters.AddProcessCall();
+        m_runtime.m_counters.AddFailed();
+        m_runtime.m_moduleMetrics.RecordFailed();
+        RecordExecutionError("unknown exception");
+        module.NotifyError(ErrorCode::FAILURE, "unknown exception");
+    }
+    m_runtime.m_counters.PublishCounters();
+    return false;
+}
+
+ModuleExecutor::InvocationResult ModuleExecutor::InvokeIdleTimeoutOnce() {
+    Module& module = *m_runtime.m_module;
+    try {
+        const bool produced = module.InvokeIdleTimeout();
+        m_runtime.m_counters.AddProcessCall();
+        m_runtime.m_counters.PublishCounters();
+        return InvocationResult{true, produced};
+    } catch (const std::exception& e) {
+        LOG_ERROR("Module '{}' threw in OnIdleTimeout: {}", module.GetModuleName(), e.what());
+        m_runtime.m_counters.AddProcessCall();
+        m_runtime.m_counters.AddFailed();
+        m_runtime.m_moduleMetrics.RecordFailed();
+        RecordExecutionError(e.what());
+        module.NotifyError(ErrorCode::FAILURE, e.what());
+    } catch (...) {
+        LOG_ERROR("Module '{}' threw an unknown exception in OnIdleTimeout.", module.GetModuleName());
+        m_runtime.m_counters.AddProcessCall();
+        m_runtime.m_counters.AddFailed();
+        m_runtime.m_moduleMetrics.RecordFailed();
+        RecordExecutionError("unknown exception");
+        module.NotifyError(ErrorCode::FAILURE, "unknown exception");
+    }
+    m_runtime.m_counters.PublishCounters();
+    return InvocationResult{false, false};
+}
+
 void ModuleExecutor::RunLoop() {
     ModuleRuntime& runtime = m_runtime;
     Module& module = *runtime.m_module;
@@ -126,15 +177,24 @@ void ModuleExecutor::RunLoop() {
                 } else {
                     // Sink or Filter/Transformer Module Loop: one input message,
                     // one invocation.
+                    std::chrono::steady_clock::time_point idleDeadline;
+                    const bool hasIdleDeadline = QueryIdleDeadline(idleDeadline);
                     bool hasMessage = false;
                     {
                         ModuleMetrics::WaitScope waitScope =
                             runtime.m_moduleMetrics.BeginWait(__FILE__, __LINE__);
-                        hasMessage = PullMessage(inputMessage, runtime.m_options.inputWait);
+                        if (!hasIdleDeadline) {
+                            hasMessage = PullMessage(inputMessage, runtime.m_options.inputWait);
+                        } else {
+                            hasMessage = PullMessageUntil(inputMessage, idleDeadline);
+                        }
                     }
                     if (!hasMessage) {
                         if (StopObserved()) {
                             break;
+                        }
+                        if (hasIdleDeadline) {
+                            InvokeIdleTimeoutOnce();
                         }
                         continue;
                     }
@@ -286,6 +346,14 @@ void ModuleExecutor::RunJoin() {
             module.NotifyDropped(info);
         }
 
+        if (!stopDuringPass && !StopObserved()) {
+            std::chrono::steady_clock::time_point idleDeadline;
+            if (QueryIdleDeadline(idleDeadline) &&
+                std::chrono::steady_clock::now() >= idleDeadline) {
+                InvokeIdleTimeoutOnce();
+            }
+        }
+
         // One iteration is one snapshot boundary.
         runtime.m_counters.PublishCounters();
         if (stopDuringPass) {
@@ -384,6 +452,17 @@ PoolStepResult ModuleExecutor::RunStep() {
         }
         Message inputMessage;
         if (!TryPullMessage(inputMessage)) {
+            if (!StopObserved()) {
+                std::chrono::steady_clock::time_point idleDeadline;
+                if (QueryIdleDeadline(idleDeadline) &&
+                    std::chrono::steady_clock::now() >= idleDeadline) {
+                    const InvocationResult invocation = InvokeIdleTimeoutOnce();
+                    if (invocation.produced) {
+                        --room;
+                        didWork = true;
+                    }
+                }
+            }
             break;
         }
         if (DropPulledMessageIfStopping()) {
@@ -448,6 +527,46 @@ bool ModuleExecutor::TryPullMessage(Message& out) {
         }
     }
     m_pullCursor = (m_pullCursor + 1) % n;
+    return false;
+}
+
+bool ModuleExecutor::PullMessageUntil(Message& out, const std::chrono::steady_clock::time_point& deadline) {
+    if (TryPullMessage(out)) {
+        return true;
+    }
+    ModuleRuntime& runtime = m_runtime;
+    const std::size_t n = runtime.m_inputQueuesFlat.size();
+    if (n == 0) {
+        return false;
+    }
+    if (n == 1) {
+        return runtime.m_inputQueuesFlat[0]->PopUntil(out, deadline);
+    }
+    while (!StopObserved()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return false;
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            if (StopObserved()) {
+                return false;
+            }
+            const auto sliceNow = std::chrono::steady_clock::now();
+            if (sliceNow >= deadline) {
+                return false;
+            }
+            const auto oneMsLater = sliceNow + std::chrono::milliseconds(1);
+            const auto sliceDeadline = deadline < oneMsLater ? deadline : oneMsLater;
+            const std::size_t index = (m_pullCursor + i) % n;
+            Message message;
+            if (runtime.m_inputQueuesFlat[index]->PopUntil(message, sliceDeadline)) {
+                out = std::move(message);
+                m_pullCursor = (index + 1) % n;
+                return true;
+            }
+        }
+        m_pullCursor = (m_pullCursor + 1) % n;
+    }
     return false;
 }
 

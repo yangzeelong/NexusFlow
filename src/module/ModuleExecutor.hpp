@@ -49,9 +49,12 @@ private:
     void RunJoin();
     InvocationResult InvokeOnce(Message& message, ModuleMetrics::ProcessScope* processScope = nullptr,
                                 bool joined = false);
+    bool QueryIdleDeadline(std::chrono::steady_clock::time_point& outDeadline);
+    InvocationResult InvokeIdleTimeoutOnce();
     bool DropPulledMessageIfStopping();
     bool TryPullMessage(Message& out);
     bool PullMessage(Message& out, std::chrono::milliseconds timeout);
+    bool PullMessageUntil(Message& out, const std::chrono::steady_clock::time_point& deadline);
     bool StopObserved() const;
     bool AllInputsShutdown() const;
     bool AllOutputsShutdown() const;

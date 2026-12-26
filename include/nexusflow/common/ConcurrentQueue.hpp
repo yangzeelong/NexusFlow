@@ -245,6 +245,26 @@ public:
     }
 
     /**
+     * @brief Tries to pop an item, waiting until @p deadline.
+     * @param itemRef Reference to store the popped item.
+     * @param deadline The steady_clock time point to wait until.
+     * @return true if popped, false if @p deadline expired or queue is shut down.
+     */
+    bool PopUntil(T& itemRef, const std::chrono::steady_clock::time_point& deadline) {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        if (!m_condNotEmpty.wait_until(lock, deadline, [this] { return m_shutdown || !m_queue.empty(); })) {
+            return false;
+        }
+        // Shutdown rejects new consumption even when a backlog remains; the
+        // backlog stays for the owner to clear() after workers have exited.
+        if (m_shutdown) {
+            return false;
+        }
+        itemRef = PopLocked();
+        return true;
+    }
+
+    /**
      * @brief Waits for and pops an item from the queue (blocking).
      * If the queue is empty, this call will block until an item becomes available
      * or the queue is shut down.
