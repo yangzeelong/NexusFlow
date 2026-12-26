@@ -353,8 +353,9 @@ void PyModuleTrampoline::OnDropped(const DropInfo& info) {
 }
 
 bool PyModuleTrampoline::HasDropEvents() const {
-    if (m_hasDropEventsCached) {
-        return m_hasDropEventsValue;
+    const std::int8_t cached = m_hasDropEventsCache.load(std::memory_order_acquire);
+    if (cached >= 0) {
+        return cached != 0;
     }
     if (!Py_IsInitialized()) {
         return false;
@@ -362,12 +363,14 @@ bool PyModuleTrampoline::HasDropEvents() const {
     nb::gil_scoped_acquire gil;
     try {
         nb::object self = nb::find(const_cast<PyModuleBase*>(static_cast<const PyModuleBase*>(this)));
+        if (!self.is_valid()) {
+            return false;
+        }
         bool result = false;
-        if (self.is_valid() && nb::hasattr(self, "has_drop_events")) {
+        if (nb::hasattr(self, "has_drop_events")) {
             result = nb::cast<bool>(self.attr("has_drop_events")());
         }
-        m_hasDropEventsValue = result;
-        m_hasDropEventsCached = true;
+        m_hasDropEventsCache.store(result ? 1 : 0, std::memory_order_release);
         return result;
     } catch (const nb::python_error& err) {
         throw std::runtime_error(FormatPythonErrorLocked(err));

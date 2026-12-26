@@ -249,19 +249,28 @@ class PipelineManager:
             if not managed.initialized:
                 code = managed.pipeline.init()
                 if code != nf.ErrorCode.SUCCESS:
-                    managed.state = "failed"
-                    managed.add_event("ERROR", f"Init failed: {code}")
+                    with managed._state_lock:
+                        managed.state = "failed"
+                        managed.events.append(
+                            {"tsMs": int(time.time() * 1000), "level": "ERROR", "message": f"Init failed: {code}"}
+                        )
                     raise RuntimeError(f"Pipeline.init() failed: {code}")
                 managed.initialized = True
             code = managed.pipeline.start()
             if code != nf.ErrorCode.SUCCESS:
-                managed.state = "failed"
-                managed.add_event("ERROR", f"Start failed: {code}")
+                with managed._state_lock:
+                    managed.state = "failed"
+                    managed.events.append(
+                        {"tsMs": int(time.time() * 1000), "level": "ERROR", "message": f"Start failed: {code}"}
+                    )
                 raise RuntimeError(f"Pipeline.start() failed: {code}")
-            managed.state = "running"
-            managed._last_recorded_error = ""
-            managed.add_event("INFO", "Pipeline started.")
-            return {"pipelineId": pipeline_id, "state": managed.state}
+            with managed._state_lock:
+                managed.state = "running"
+                managed._last_recorded_error = ""
+                managed.events.append(
+                    {"tsMs": int(time.time() * 1000), "level": "INFO", "message": "Pipeline started."}
+                )
+            return {"pipelineId": pipeline_id, "state": "running"}
 
     def stop(self, pipeline_id: str) -> Dict[str, Any]:
         managed = self.get(pipeline_id)
@@ -269,10 +278,18 @@ class PipelineManager:
             raise KeyError(pipeline_id)
         with managed.lock:
             code = managed.pipeline.stop()
-            managed.state = "stopped" if code == nf.ErrorCode.SUCCESS else "failed"
+            new_state = "stopped" if code == nf.ErrorCode.SUCCESS else "failed"
             snap = managed.pipeline.get_snapshot().to_dict()
-            managed.add_event("INFO", f"Pipeline stopped in {snap['stopPipelineMs']} ms (result={snap['code']}).")
-            return {"pipelineId": pipeline_id, "state": managed.state, "snapshot": snap}
+            with managed._state_lock:
+                managed.state = new_state
+                managed.events.append(
+                    {
+                        "tsMs": int(time.time() * 1000),
+                        "level": "INFO",
+                        "message": f"Pipeline stopped in {snap['stopPipelineMs']} ms (result={snap['code']}).",
+                    }
+                )
+            return {"pipelineId": pipeline_id, "state": new_state, "snapshot": snap}
 
     def push(self, pipeline_id: str, source_name: str, payload: Any) -> Dict[str, Any]:
         managed = self.get(pipeline_id)
