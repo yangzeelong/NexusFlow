@@ -82,12 +82,16 @@ bool ModuleExecutor::QueryIdleDeadline(std::chrono::steady_clock::time_point& ou
         return module.GetNextIdleDeadline(outDeadline);
     } catch (const std::exception& e) {
         LOG_ERROR("Module '{}' threw in GetNextIdleDeadline: {}", module.GetModuleName(), e.what());
+        // Preserve Stats.hpp invariant: failedTotal is a subset of processTotal
+        // so SucceededTotal() never sees failedTotal > processTotal on quiesce.
+        m_runtime.m_counters.AddProcessCall();
         m_runtime.m_counters.AddFailed();
         m_runtime.m_moduleMetrics.RecordFailed();
         RecordExecutionError(e.what());
         module.NotifyError(ErrorCode::FAILURE, e.what());
     } catch (...) {
         LOG_ERROR("Module '{}' threw an unknown exception in GetNextIdleDeadline.", module.GetModuleName());
+        m_runtime.m_counters.AddProcessCall();
         m_runtime.m_counters.AddFailed();
         m_runtime.m_moduleMetrics.RecordFailed();
         RecordExecutionError("unknown exception");
@@ -101,16 +105,19 @@ ModuleExecutor::InvocationResult ModuleExecutor::InvokeIdleTimeoutOnce() {
     Module& module = *m_runtime.m_module;
     try {
         const bool produced = module.InvokeIdleTimeout();
+        m_runtime.m_counters.AddProcessCall();
         m_runtime.m_counters.PublishCounters();
         return InvocationResult{true, produced};
     } catch (const std::exception& e) {
         LOG_ERROR("Module '{}' threw in OnIdleTimeout: {}", module.GetModuleName(), e.what());
+        m_runtime.m_counters.AddProcessCall();
         m_runtime.m_counters.AddFailed();
         m_runtime.m_moduleMetrics.RecordFailed();
         RecordExecutionError(e.what());
         module.NotifyError(ErrorCode::FAILURE, e.what());
     } catch (...) {
         LOG_ERROR("Module '{}' threw an unknown exception in OnIdleTimeout.", module.GetModuleName());
+        m_runtime.m_counters.AddProcessCall();
         m_runtime.m_counters.AddFailed();
         m_runtime.m_moduleMetrics.RecordFailed();
         RecordExecutionError("unknown exception");

@@ -556,6 +556,13 @@ TEST(ModuleIdleTimeoutTest, ExceptionInGetNextIdleDeadlineIsIsolatedAndReported)
     EXPECT_NE(faulty->LastError().find("deadline boom"), std::string::npos);
     EXPECT_TRUE(sink->Values().empty());
     EXPECT_EQ(snap.code, ErrorCode::FAILURE);
+    for (const auto& m : snap.modules) {
+        if (m.name == "faulty") {
+            EXPECT_GE(m.processTotal, m.failedTotal);
+            EXPECT_EQ(m.failedTotal, 1u);
+            EXPECT_EQ(m.SucceededTotal(), m.processTotal - m.failedTotal);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -92,6 +92,18 @@ public:
      * @param outDeadline Populated with the steady_clock deadline when returning true.
      * @return true if this module wants OnIdleTimeout() invoked when no input
      *         arrives before @p outDeadline; false (default) disables idle timeouts.
+     * @details Boundary contract:
+     * - Only non-source modules (modules with at least one input queue) invoke
+     *   GetNextIdleDeadline() / OnIdleTimeout(); source modules use their own
+     *   `sourceIdleMs` pacing loop.
+     * - When returning true with an already-expired deadline, OnIdleTimeout()
+     *   runs immediately; implementations must clear or advance the deadline
+     *   inside OnIdleTimeout() to avoid spinning.
+     * - In ThreadPool mode (`RunStep()`), idle timeouts are checked only when
+     *   `OutputRoom() > 0` (downstream backpressure pauses new emissions).
+     * - Exceptions thrown here are caught, recorded as a failed invocation
+     *   (`processTotal` and `failedTotal` both increment to preserve
+     *   `failedTotal <= processTotal`), and reported via OnError().
      */
     virtual bool GetNextIdleDeadline(std::chrono::steady_clock::time_point& outDeadline) const {
         (void)outDeadline;
@@ -102,7 +114,9 @@ public:
      * @brief Called on the module's worker thread when GetNextIdleDeadline()
      *        expires with no input arriving.
      * @details May emit at most one logical output via Broadcast()/SendTo(),
-     *          subject to the same single-output contract as Process().
+     *          subject to the same single-output contract as Process(). Counts
+     *          as one module invocation (`processTotal` increments; on throw,
+     *          `failedTotal` also increments).
      */
     virtual void OnIdleTimeout() {}
 
