@@ -76,6 +76,27 @@ ModuleExecutor::InvocationResult ModuleExecutor::InvokeOnce(Message& message, Mo
     return InvocationResult{false, false};
 }
 
+bool ModuleExecutor::QueryIdleDeadline(std::chrono::steady_clock::time_point& outDeadline) {
+    Module& module = *m_runtime.m_module;
+    try {
+        return module.GetNextIdleDeadline(outDeadline);
+    } catch (const std::exception& e) {
+        LOG_ERROR("Module '{}' threw in GetNextIdleDeadline: {}", module.GetModuleName(), e.what());
+        m_runtime.m_counters.AddFailed();
+        m_runtime.m_moduleMetrics.RecordFailed();
+        RecordExecutionError(e.what());
+        module.NotifyError(ErrorCode::FAILURE, e.what());
+    } catch (...) {
+        LOG_ERROR("Module '{}' threw an unknown exception in GetNextIdleDeadline.", module.GetModuleName());
+        m_runtime.m_counters.AddFailed();
+        m_runtime.m_moduleMetrics.RecordFailed();
+        RecordExecutionError("unknown exception");
+        module.NotifyError(ErrorCode::FAILURE, "unknown exception");
+    }
+    m_runtime.m_counters.PublishCounters();
+    return false;
+}
+
 ModuleExecutor::InvocationResult ModuleExecutor::InvokeIdleTimeoutOnce() {
     Module& module = *m_runtime.m_module;
     try {
@@ -150,7 +171,7 @@ void ModuleExecutor::RunLoop() {
                     // Sink or Filter/Transformer Module Loop: one input message,
                     // one invocation.
                     std::chrono::steady_clock::time_point idleDeadline;
-                    const bool hasIdleDeadline = module.GetNextIdleDeadline(idleDeadline);
+                    const bool hasIdleDeadline = QueryIdleDeadline(idleDeadline);
                     bool hasMessage = false;
                     {
                         ModuleMetrics::WaitScope waitScope =
@@ -320,7 +341,7 @@ void ModuleExecutor::RunJoin() {
 
         if (!stopDuringPass && !StopObserved()) {
             std::chrono::steady_clock::time_point idleDeadline;
-            if (module.GetNextIdleDeadline(idleDeadline) &&
+            if (QueryIdleDeadline(idleDeadline) &&
                 std::chrono::steady_clock::now() >= idleDeadline) {
                 InvokeIdleTimeoutOnce();
             }
@@ -426,7 +447,7 @@ PoolStepResult ModuleExecutor::RunStep() {
         if (!TryPullMessage(inputMessage)) {
             if (!StopObserved()) {
                 std::chrono::steady_clock::time_point idleDeadline;
-                if (runtime.m_module->GetNextIdleDeadline(idleDeadline) &&
+                if (QueryIdleDeadline(idleDeadline) &&
                     std::chrono::steady_clock::now() >= idleDeadline) {
                     const InvocationResult invocation = InvokeIdleTimeoutOnce();
                     if (invocation.produced) {

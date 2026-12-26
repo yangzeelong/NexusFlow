@@ -214,10 +214,10 @@ private:
     mutable bool m_enteredWait = false;
 };
 
-/// Module that violates ADR-0004 or throws inside OnIdleTimeout().
+/// Module that violates ADR-0004 or throws inside OnIdleTimeout() / GetNextIdleDeadline().
 class FaultyIdleModule : public Module {
 public:
-    enum class Mode { kDoubleBroadcast, kThrowAfterBroadcast };
+    enum class Mode { kDoubleBroadcast, kThrowAfterBroadcast, kThrowInGetNextIdleDeadline };
 
     FaultyIdleModule(const std::string& name, Mode mode, std::chrono::milliseconds delay)
         : Module(name), m_mode(mode), m_delay(delay) {}
@@ -225,6 +225,12 @@ public:
     void Process(Message&) override {}
 
     bool GetNextIdleDeadline(std::chrono::steady_clock::time_point& outDeadline) const override {
+        if (m_mode == Mode::kThrowInGetNextIdleDeadline) {
+            if (!m_fired.exchange(true, std::memory_order_acq_rel)) {
+                throw std::runtime_error("deadline boom");
+            }
+            return false;
+        }
         if (m_fired.load(std::memory_order_acquire)) {
             return false;
         }
@@ -273,7 +279,7 @@ private:
     std::chrono::milliseconds m_delay;
     mutable bool m_armed = false;
     mutable std::chrono::steady_clock::time_point m_deadline;
-    std::atomic<bool> m_fired{false};
+    mutable std::atomic<bool> m_fired{false};
     mutable std::mutex m_errorMutex;
     std::condition_variable m_errorCv;
     std::string m_lastError;
@@ -522,6 +528,32 @@ TEST(ModuleIdleTimeoutTest, ExceptionInOnIdleTimeoutDiscardsStagedOutput) {
 
     EXPECT_EQ(faulty->errorCalls.load(), 1);
     EXPECT_NE(faulty->LastError().find("idle boom"), std::string::npos);
+    EXPECT_TRUE(sink->Values().empty());
+    EXPECT_EQ(snap.code, ErrorCode::FAILURE);
+}
+
+TEST(ModuleIdleTimeoutTest, ExceptionInGetNextIdleDeadlineIsIsolatedAndReported) {
+    auto src = std::make_shared<PassiveTestSource>("src");
+    auto faulty = std::make_shared<FaultyIdleModule>(
+        "faulty", FaultyIdleModule::Mode::kThrowInGetNextIdleDeadline, std::chrono::milliseconds(20));
+    auto sink = std::make_shared<IntCollectorSink>("sink");
+
+    PipelineBuilder builder;
+    builder.AddModule(src).AddModule(faulty).AddModule(sink);
+    builder.Connect("src", "faulty").Connect("faulty", "sink");
+    auto pipeline = builder.Build(8);
+    ASSERT_NE(pipeline, nullptr);
+    ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
+    ASSERT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
+
+    ASSERT_TRUE(faulty->WaitForError(std::chrono::milliseconds(1000)));
+    ASSERT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
+
+    const PipelineSnapshot snap = pipeline->GetSnapshot();
+    ASSERT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
+
+    EXPECT_EQ(faulty->errorCalls.load(), 1);
+    EXPECT_NE(faulty->LastError().find("deadline boom"), std::string::npos);
     EXPECT_TRUE(sink->Values().empty());
     EXPECT_EQ(snap.code, ErrorCode::FAILURE);
 }

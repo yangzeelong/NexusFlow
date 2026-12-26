@@ -49,6 +49,7 @@ private:
     void RunJoin();
     InvocationResult InvokeOnce(Message& message, ModuleMetrics::ProcessScope* processScope = nullptr,
                                 bool joined = false);
+    bool QueryIdleDeadline(std::chrono::steady_clock::time_point& outDeadline);
     InvocationResult InvokeIdleTimeoutOnce();
     bool DropPulledMessageIfStopping();
     bool TryPullMessage(Message& out);
