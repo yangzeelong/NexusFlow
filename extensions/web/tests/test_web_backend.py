@@ -318,3 +318,31 @@ def test_snapshot_does_not_block_behind_lifecycle_lock():
         finally:
             client.delete(f"/api/pipelines/{pid}")
 
+
+def test_infer_is_passive_source_strict_const_bool_and_warns_on_branch():
+    import warnings
+    import nexusflow as nf
+    from nexusflow.decorators import _infer_is_passive_source
+
+    class _PassiveNotFalse(nf.Module):
+        def is_passive_source(self):
+            return not False
+
+    class _ActiveExplicitFalse(nf.Module):
+        def is_passive_source(self):
+            return False
+
+    class _DynamicBranch(nf.Module):
+        def is_passive_source(self):
+            if True:
+                return True
+            return False
+
+    assert _infer_is_passive_source(_PassiveNotFalse) is True
+    assert _infer_is_passive_source(_ActiveExplicitFalse) is False
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert _infer_is_passive_source(_DynamicBranch) is False
+        assert any(issubclass(w.category, UserWarning) for w in caught)
+
+

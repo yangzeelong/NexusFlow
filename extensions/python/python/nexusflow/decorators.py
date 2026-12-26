@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import inspect
 import textwrap
+import warnings
 from typing import Any, Callable, Dict, List, Optional, Type
 
 from . import _nexusflow as _nf
@@ -11,14 +12,33 @@ from .lifecycle import track_registered_module_class, untrack_registered_module_
 _SCHEMA_REGISTRY: Dict[str, Dict[str, Any]] = {}
 
 
+def _eval_const_bool_expr(node: ast.AST) -> Optional[bool]:
+    """Evaluate a pure constant boolean AST expression (True/False/not/and/or)."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        inner = _eval_const_bool_expr(node.operand)
+        return (not inner) if inner is not None else None
+    if isinstance(node, ast.BoolOp):
+        vals = [_eval_const_bool_expr(v) for v in node.values]
+        if any(v is None for v in vals):
+            return None
+        if isinstance(node.op, ast.And):
+            return all(vals)
+        if isinstance(node.op, ast.Or):
+            return any(vals)
+    return None
+
+
 def _infer_is_passive_source(cls: Type[_nf.Module]) -> bool:
     """Derive isPassiveSource from the Module subclass without instantiating it.
 
     Checks class-level `IS_PASSIVE_SOURCE` attribute first, then inspects an
-    overridden `is_passive_source` method's AST for a literal boolean return
-    (`return True` / `return False`). Never instantiates `cls(...)` at
-    decoration time. Pass `is_passive_source=True/False` explicitly to
-    `@nf.module(...)` for dynamic runtime logic.
+    overridden `is_passive_source` method ONLY when its body is a single
+    constant boolean `return` statement (optionally preceded by a docstring).
+    For dynamic or multi-branch implementations, emits a UserWarning and falls
+    back to False — pass `is_passive_source=True/False` explicitly in
+    `@nf.module(...)` or set `IS_PASSIVE_SOURCE = True/False` on the class.
     """
     if hasattr(cls, "IS_PASSIVE_SOURCE"):
         return bool(getattr(cls, "IS_PASSIVE_SOURCE"))
@@ -30,11 +50,28 @@ def _infer_is_passive_source(cls: Type[_nf.Module]) -> bool:
             try:
                 src = textwrap.dedent(inspect.getsource(fn))
                 tree = ast.parse(src)
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.Return) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, bool):
-                        return node.value.value
+                if len(tree.body) == 1 and isinstance(tree.body[0], ast.FunctionDef):
+                    stmts = tree.body[0].body
+                    # Skip optional leading docstring.
+                    if (
+                        stmts
+                        and isinstance(stmts[0], ast.Expr)
+                        and isinstance(stmts[0].value, ast.Constant)
+                        and isinstance(stmts[0].value.value, str)
+                    ):
+                        stmts = stmts[1:]
+                    if len(stmts) == 1 and isinstance(stmts[0], ast.Return) and stmts[0].value is not None:
+                        val = _eval_const_bool_expr(stmts[0].value)
+                        if val is not None:
+                            return val
             except (OSError, TypeError, SyntaxError):
                 pass
+            warnings.warn(
+                f"{cls.__name__}.is_passive_source() is non-trivial; pass "
+                f"is_passive_source=True/False to @nf.module(...) or set IS_PASSIVE_SOURCE.",
+                UserWarning,
+                stacklevel=3,
+            )
             return False
     return False
 
