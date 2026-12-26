@@ -75,6 +75,8 @@ public:
 
     const std::string& getName() const { return m_name; }
 
+    const std::unordered_map<std::string, std::shared_ptr<Node>>& getNodeMap() const { return m_nodeMap; }
+
 private:
     // Checks if the graph has a cycle and converts the graph to a list of edges using BFS.
     std::pair<bool, std::vector<Edge>> checkCycleAndConvertToEdgeList(const std::shared_ptr<Node>& inputNodePtr) const;

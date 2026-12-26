@@ -8,13 +8,25 @@ from .lifecycle import track_registered_module_class, untrack_registered_module_
 _SCHEMA_REGISTRY: Dict[str, Dict[str, Any]] = {}
 
 
+def _infer_is_passive_source(cls: Type[_nf.Module]) -> bool:
+    """Derive isPassiveSource from the Module subclass when not explicitly passed."""
+    method = getattr(cls, "is_passive_source", None)
+    if method is None:
+        return False
+    try:
+        probe = cls("__schema_probe__")
+        return bool(probe.is_passive_source())
+    except Exception:
+        return False
+
+
 def module(
     name: Optional[str] = None,
     *,
     category: str = "transform",
     description: str = "",
     params: Optional[List[Dict[str, Any]]] = None,
-    is_passive_source: bool = False,
+    is_passive_source: Optional[bool] = None,
 ) -> Callable[[Type[_nf.Module]], Type[_nf.Module]]:
     """Register a Python Module subclass into NexusFlow's ModuleFactory and schema registry."""
 
@@ -22,11 +34,16 @@ def module(
         class_name = name or cls.__name__
         _nf.register_module_class(class_name, cls)
         track_registered_module_class(class_name)
+        resolved_passive = (
+            bool(is_passive_source)
+            if is_passive_source is not None
+            else _infer_is_passive_source(cls)
+        )
         _SCHEMA_REGISTRY[class_name] = {
             "type": class_name,
             "category": category,
             "description": description or (cls.__doc__ or "").strip(),
-            "isPassiveSource": is_passive_source,
+            "isPassiveSource": resolved_passive,
             "params": list(params) if params else [],
         }
         return cls
@@ -42,10 +59,19 @@ def unregister_module(class_name: str) -> bool:
 
 
 def list_modules_schema() -> List[Dict[str, Any]]:
-    """Return metadata schemas for all registered modules (Python + C++)."""
+    """Return metadata schemas for all registered modules (C++ ModuleSchemaRegistry + Python)."""
+    cpp_schemas: Dict[str, Dict[str, Any]] = {}
+    if hasattr(_nf, "list_cpp_module_schemas"):
+        for item in _nf.list_cpp_module_schemas():
+            cpp_schemas[item["type"]] = dict(item)
+
     result: List[Dict[str, Any]] = []
+    seen = set()
     for class_name in _nf.list_registered_modules():
-        if class_name in _SCHEMA_REGISTRY:
+        seen.add(class_name)
+        if class_name in cpp_schemas:
+            result.append(cpp_schemas[class_name])
+        elif class_name in _SCHEMA_REGISTRY:
             result.append(dict(_SCHEMA_REGISTRY[class_name]))
         else:
             result.append(
@@ -57,4 +83,9 @@ def list_modules_schema() -> List[Dict[str, Any]]:
                     "params": [],
                 }
             )
+    # Include C++ schemas registered in ModuleSchemaRegistry even if their
+    # factory lives in an external C++ extension (read-only discovery).
+    for type_name, schema in cpp_schemas.items():
+        if type_name not in seen:
+            result.append(schema)
     return result

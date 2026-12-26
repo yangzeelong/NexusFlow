@@ -73,6 +73,8 @@ public:
 
 private:
     const PipelineContext* m_registeredCtx = nullptr;
+    mutable bool m_hasDropEventsCached = false;
+    mutable bool m_hasDropEventsValue = false;
 };
 
 /**

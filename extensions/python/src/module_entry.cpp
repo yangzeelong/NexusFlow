@@ -17,6 +17,7 @@
 #include <nexusflow/Metrics.hpp>
 #include <nexusflow/Module.hpp>
 #include <nexusflow/ModuleFactory.hpp>
+#include <nexusflow/ModuleSchema.hpp>
 #include <nexusflow/ModuleTypes.hpp>
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
@@ -595,6 +596,21 @@ NB_MODULE(_nexusflow, m) {
                 return std::make_unique<PyPipeline>(std::move(p));
             },
             nb::arg("content"), nb::arg("source_label") = "<memory>")
+        .def_static(
+            "validate_config_string",
+            [](const std::string& content, const std::string& sourceLabel) -> nb::tuple {
+                std::string errMsg;
+                ErrorCode code = ErrorCode::SUCCESS;
+                {
+                    nb::gil_scoped_release release;
+                    code = Pipeline::ValidateYamlString(content, &errMsg, sourceLabel);
+                }
+                if (code == ErrorCode::SUCCESS) {
+                    return nb::make_tuple(true, nb::none());
+                }
+                return nb::make_tuple(false, nb::str(errMsg.c_str(), errMsg.size()));
+            },
+            nb::arg("content"), nb::arg("source_label") = "<memory>")
         .def("init", &PyPipeline::Init)
         .def("start", &PyPipeline::Start)
         .def("stop", &PyPipeline::Stop)
@@ -707,6 +723,72 @@ NB_MODULE(_nexusflow, m) {
         nb::arg("class_name"));
 
     m.def("list_registered_modules", []() { return ModuleFactory::GetInstance().ListRegisteredClasses(); });
+
+    auto schemaToPyDict = [](const ModuleSchema& schema) -> nb::dict {
+        nb::dict d;
+        d["type"] = nb::str(schema.typeName.c_str(), schema.typeName.size());
+        d["category"] = nb::str(schema.category.c_str(), schema.category.size());
+        d["description"] = nb::str(schema.description.c_str(), schema.description.size());
+        d["isPassiveSource"] = nb::bool_(schema.isPassiveSource);
+        nb::list paramsList;
+        for (const auto& p : schema.params) {
+            nb::dict pd;
+            pd["name"] = nb::str(p.name.c_str(), p.name.size());
+            const char* typeStr = "string";
+            switch (p.type) {
+                case ParamType::kInt: typeStr = "int"; break;
+                case ParamType::kFloat: typeStr = "float"; break;
+                case ParamType::kBool: typeStr = "bool"; break;
+                case ParamType::kString: typeStr = "string"; break;
+            }
+            pd["type"] = nb::str(typeStr);
+            pd["default"] = nb::str(p.defaultValue.c_str(), p.defaultValue.size());
+            pd["description"] = nb::str(p.description.c_str(), p.description.size());
+            pd["required"] = nb::bool_(p.required);
+            paramsList.append(std::move(pd));
+        }
+        d["params"] = std::move(paramsList);
+        return d;
+    };
+
+    m.def("list_cpp_module_schemas", [schemaToPyDict]() {
+        const auto schemas = ModuleSchemaRegistry::GetInstance().ListAll();
+        nb::list out;
+        for (const auto& s : schemas) {
+            out.append(schemaToPyDict(s));
+        }
+        return out;
+    });
+
+    m.def(
+        "get_cpp_module_schema",
+        [schemaToPyDict](const std::string& typeName) -> nb::object {
+            ModuleSchema s;
+            if (!ModuleSchemaRegistry::GetInstance().Find(typeName, s)) {
+                return nb::none();
+            }
+            return schemaToPyDict(s);
+        },
+        nb::arg("type_name"));
+
+    m.def(
+        "_register_cpp_module_schema_for_test",
+        [](const std::string& typeName, const std::string& category, const std::string& description,
+           bool isPassiveSource) {
+            ModuleSchema s;
+            s.typeName = typeName;
+            s.category = category;
+            s.description = description;
+            s.isPassiveSource = isPassiveSource;
+            ModuleSchemaRegistry::GetInstance().Register(std::move(s));
+        },
+        nb::arg("type_name"), nb::arg("category") = "cpp", nb::arg("description") = "",
+        nb::arg("is_passive_source") = false);
+
+    m.def(
+        "_unregister_cpp_module_schema_for_test",
+        [](const std::string& typeName) { return ModuleSchemaRegistry::GetInstance().Unregister(typeName); },
+        nb::arg("type_name"));
 
     // Internal, for tests only: exposes the per-context PyModule registration count
     // so a test can tell an idempotent Init() from one that leaks a count.

@@ -26,9 +26,9 @@ manager = PipelineManager()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    register_builtin_modules()
+    await asyncio.to_thread(register_builtin_modules)
     yield
-    manager.shutdown_all()
+    await asyncio.to_thread(manager.shutdown_all)
 
 
 DEFAULT_CORS_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$"
@@ -195,14 +195,14 @@ def delete_pipeline(pipeline_id: str) -> Dict[str, Any]:
 @app.websocket("/api/pipelines/{pipeline_id}/telemetry")
 async def telemetry_ws(websocket: WebSocket, pipeline_id: str, intervalMs: int = Query(default=500, ge=200, le=5000)):
     await websocket.accept()
-    if manager.get(pipeline_id) is None:
+    if await asyncio.to_thread(manager.get, pipeline_id) is None:
         await websocket.send_json({"type": "error", "message": "Pipeline not found"})
         await websocket.close(code=1008)
         return
     try:
         while True:
             try:
-                payload = manager.snapshot(pipeline_id)
+                payload = await asyncio.to_thread(manager.snapshot, pipeline_id)
             except KeyError:
                 await websocket.send_json({"type": "closed", "message": "Pipeline deleted"})
                 break

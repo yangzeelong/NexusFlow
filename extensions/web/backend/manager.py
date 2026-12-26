@@ -135,6 +135,18 @@ def validate_graph_document(doc: Dict[str, Any]) -> Tuple[bool, Optional[Dict[st
     if visited != len(seen_names):
         return False, {"code": "CYCLE_DETECTED", "message": "Graph contains a cycle (must be a DAG)."}
 
+    # Authoritative C++ validation: ensures Python HTTP guardrails and C++
+    # YAML/JSON loader + module Configure() rules never drift apart.
+    if hasattr(nf.Pipeline, "validate_config_string"):
+        ok_cpp, cpp_err = nf.Pipeline.validate_config_string(
+            json.dumps(doc), source_label=f"<web:{name}>"
+        )
+        if not ok_cpp:
+            return False, {
+                "code": "CPP_VALIDATION_FAILED",
+                "message": cpp_err or "C++ graph validation failed.",
+            }
+
     return True, None
 
 
@@ -150,12 +162,14 @@ class ManagedPipeline:
     events: Deque[Dict[str, Any]] = field(default_factory=lambda: deque(maxlen=200))
     logs: Deque[Dict[str, Any]] = field(default_factory=lambda: deque(maxlen=200))
     lock: threading.Lock = field(default_factory=threading.Lock)
+    _state_lock: threading.Lock = field(default_factory=threading.Lock)
     _log_lock: threading.Lock = field(default_factory=threading.Lock)
     _log_seq: int = 0
     _last_recorded_error: str = ""
 
     def add_event(self, level: str, message: str) -> None:
-        self.events.append({"tsMs": int(time.time() * 1000), "level": level, "message": message})
+        with self._state_lock:
+            self.events.append({"tsMs": int(time.time() * 1000), "level": level, "message": message})
 
     def append_cpp_log(self, record: Dict[str, Any]) -> None:
         level = record.get("level", "INFO")
@@ -210,16 +224,17 @@ class PipelineManager:
             items = list(self._pipelines.values())
         result = []
         for m in items:
-            with m.lock:
-                result.append(
-                    {
-                        "pipelineId": m.pipeline_id,
-                        "name": m.name,
-                        "state": m.state,
-                        "createdAtMs": m.created_at_ms,
-                        "edgeCapacity": m.pipeline.edge_capacity,
-                    }
-                )
+            with m._state_lock:
+                state = m.state
+            result.append(
+                {
+                    "pipelineId": m.pipeline_id,
+                    "name": m.name,
+                    "state": state,
+                    "createdAtMs": m.created_at_ms,
+                    "edgeCapacity": m.pipeline.edge_capacity,
+                }
+            )
         return result
 
     def get(self, pipeline_id: str) -> Optional[ManagedPipeline]:
@@ -264,25 +279,29 @@ class PipelineManager:
         if managed is None:
             raise KeyError(pipeline_id)
         res = managed.pipeline.push(source_name, nf.Message(payload, source="web_push"))
-        with managed.lock:
-            managed.add_event("INFO", f"Pushed to '{source_name}' -> {res.name}")
+        managed.add_event("INFO", f"Pushed to '{source_name}' -> {res.name}")
         return {"pipelineId": pipeline_id, "sourceName": source_name, "result": res.name}
 
     def snapshot(self, pipeline_id: str) -> Dict[str, Any]:
         managed = self.get(pipeline_id)
         if managed is None:
             raise KeyError(pipeline_id)
-        with managed.lock:
-            snap = managed.pipeline.get_snapshot().to_dict()
-            ctx = managed.pipeline.context
-            metrics = ctx.metrics.to_dict() if ctx is not None else {"counters": {}, "summaries": {}}
-            if managed.state == "running" and snap["code"] != "SUCCESS":
+        # Pipeline.get_snapshot() and Metrics.to_dict() are thread-safe in C++
+        # (wait-free snapshot view + atomic counters), so snapshot() only holds
+        # the short _state_lock and never blocks behind slow start()/stop() calls.
+        snap = managed.pipeline.get_snapshot().to_dict()
+        ctx = managed.pipeline.context
+        metrics = ctx.metrics.to_dict() if ctx is not None else {"counters": {}, "summaries": {}}
+        with managed._state_lock:
+            state = managed.state
+            if state == "running" and snap["code"] != "SUCCESS":
                 err_msg = snap.get("msg") or snap["code"]
                 if err_msg != managed._last_recorded_error:
                     managed._last_recorded_error = err_msg
-                    managed.add_event("ERROR", f"Run error: {err_msg}")
+                    managed.events.append(
+                        {"tsMs": int(time.time() * 1000), "level": "ERROR", "message": f"Run error: {err_msg}"}
+                    )
             events = list(managed.events)[-20:]
-            state = managed.state
         return {
             "type": "snapshot",
             "tsMs": int(time.time() * 1000),

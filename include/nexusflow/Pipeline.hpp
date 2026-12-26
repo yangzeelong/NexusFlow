@@ -84,6 +84,18 @@ public:
     static std::unique_ptr<Pipeline> CreateFromYamlString(const std::string& content, ErrorCode* outCode = nullptr,
                                                           const std::string& sourceLabel = "<memory>");
 
+    /**
+     * @brief Validates a YAML or JSON pipeline configuration string using the
+     *        same C++ parser, policy checks, and Graph construction as
+     *        CreateFromYamlString(), without allocating runtime queues or threads.
+     * @param content YAML or JSON document text.
+     * @param outError Optional human-readable error message populated on failure.
+     * @param sourceLabel Optional label used in log messages (default "<memory>").
+     * @return ErrorCode::SUCCESS if valid; otherwise the refusal error code.
+     */
+    static ErrorCode ValidateYamlString(const std::string& content, std::string* outError = nullptr,
+                                        const std::string& sourceLabel = "<memory>");
+
     ErrorCode Init();
 
     /**
