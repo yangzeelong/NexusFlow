@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import ast
+import inspect
+import textwrap
 from typing import Any, Callable, Dict, List, Optional, Type
 
 from . import _nexusflow as _nf
@@ -11,11 +14,11 @@ _SCHEMA_REGISTRY: Dict[str, Dict[str, Any]] = {}
 def _infer_is_passive_source(cls: Type[_nf.Module]) -> bool:
     """Derive isPassiveSource from the Module subclass without instantiating it.
 
-    Checks class-level `IS_PASSIVE_SOURCE` attribute first, then inspects MRO
-    to see whether the Python subclass overrides `is_passive_source`. Never
-    instantiates `cls(...)` at decoration time (avoiding constructor side
-    effects or swallowed exceptions). Pass `is_passive_source=True/False`
-    explicitly to `@nf.module(...)` for dynamic runtime logic.
+    Checks class-level `IS_PASSIVE_SOURCE` attribute first, then inspects an
+    overridden `is_passive_source` method's AST for a literal boolean return
+    (`return True` / `return False`). Never instantiates `cls(...)` at
+    decoration time. Pass `is_passive_source=True/False` explicitly to
+    `@nf.module(...)` for dynamic runtime logic.
     """
     if hasattr(cls, "IS_PASSIVE_SOURCE"):
         return bool(getattr(cls, "IS_PASSIVE_SOURCE"))
@@ -23,7 +26,16 @@ def _infer_is_passive_source(cls: Type[_nf.Module]) -> bool:
         if base is _nf.Module or base is object:
             break
         if "is_passive_source" in base.__dict__:
-            return True
+            fn = base.__dict__["is_passive_source"]
+            try:
+                src = textwrap.dedent(inspect.getsource(fn))
+                tree = ast.parse(src)
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Return) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, bool):
+                        return node.value.value
+            except (OSError, TypeError, SyntaxError):
+                pass
+            return False
     return False
 
 
