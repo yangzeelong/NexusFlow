@@ -7,6 +7,7 @@
 #include <nexusflow/ModuleTypes.hpp>
 #include <nexusflow/common/Timer.hpp>
 
+#include <chrono>
 #include <map>
 #include <memory>
 #include <string>
@@ -85,6 +86,25 @@ public:
      * throws a contract error; the staged output is never committed.
      */
     virtual void Process(Message& inputMessage) = 0;
+
+    /**
+     * @brief Queries the next idle timeout deadline for this module.
+     * @param outDeadline Populated with the steady_clock deadline when returning true.
+     * @return true if this module wants OnIdleTimeout() invoked when no input
+     *         arrives before @p outDeadline; false (default) disables idle timeouts.
+     */
+    virtual bool GetNextIdleDeadline(std::chrono::steady_clock::time_point& outDeadline) const {
+        (void)outDeadline;
+        return false;
+    }
+
+    /**
+     * @brief Called on the module's worker thread when GetNextIdleDeadline()
+     *        expires with no input arriving.
+     * @details May emit at most one logical output via Broadcast()/SendTo(),
+     *          subject to the same single-output contract as Process().
+     */
+    virtual void OnIdleTimeout() {}
 
     // --- Getter and Setter ---
     const std::string& GetModuleName() const;
@@ -177,6 +197,12 @@ private:
      * @return true if the invocation emitted an output message.
      */
     bool InvokeProcess(Message& inputMessage);
+
+    /**
+     * @brief Framework-internal entry that runs one OnIdleTimeout() invocation.
+     * @return true if the invocation emitted an output message.
+     */
+    bool InvokeIdleTimeout();
 
     /// Invokes OnError(), swallowing an exception thrown by the hook itself.
     void NotifyError(ErrorCode code, const std::string& message);

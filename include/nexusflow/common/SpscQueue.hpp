@@ -581,6 +581,69 @@ public:
     }
 
     /**
+     * @brief Waits for and pops an item until @p deadline.
+     * @return false when @p deadline expires or once the queue is shut down.
+     */
+    bool PopUntil(T& itemRef, const std::chrono::steady_clock::time_point& deadline) {
+        if (m_fallback) {
+            return m_fallback->PopUntil(itemRef, deadline);
+        }
+        if (m_shutdown.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (PopIfAvailable(itemRef)) {
+            WakeProducer();
+            return true;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return false;
+        }
+        // Skip spinning when the remaining budget is shorter than the adaptive
+        // spin budget, so a near-term deadline is never stretched.
+        const int spun = (deadline - now) < std::chrono::microseconds(m_consumerSpinBudgetMicros)
+                             ? 0
+                             : SpinAttempt(
+                                   [this, &itemRef](int) {
+                                       return !m_shutdown.load(std::memory_order_acquire) && PopIfAvailable(itemRef);
+                                   },
+                                   [this]() { return m_tail.load(std::memory_order_acquire); },
+                                   m_consumerSpinBudgetMicros);
+        if (spun > 0) {
+            WakeProducer();
+            return true;
+        }
+        if (spun < 0) {
+            return false;
+        }
+        std::unique_lock<std::mutex> lock(m_waitMutex);
+        m_consumerWaiting.store(true, std::memory_order_seq_cst);
+        for (;;) {
+            if (m_shutdown.load(std::memory_order_acquire)) {
+                m_consumerWaiting.store(false, std::memory_order_relaxed);
+                return false;
+            }
+            if (PopIfAvailable(itemRef)) {
+                m_consumerWaiting.store(false, std::memory_order_relaxed);
+                m_condNotFull.notify_one();
+                return true;
+            }
+            if (m_condNotEmpty.wait_until(lock, deadline) == std::cv_status::timeout) {
+                if (m_shutdown.load(std::memory_order_acquire)) {
+                    m_consumerWaiting.store(false, std::memory_order_relaxed);
+                    return false;
+                }
+                const bool popped = PopIfAvailable(itemRef);
+                m_consumerWaiting.store(false, std::memory_order_relaxed);
+                if (popped) {
+                    m_condNotFull.notify_one();
+                }
+                return popped;
+            }
+        }
+    }
+
+    /**
      * @brief Tries to pop an item without blocking.
      * @return An Optional holding the item, or nullOpt when the queue is empty
      *         or has been shut down.
