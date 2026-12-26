@@ -9,15 +9,22 @@ _SCHEMA_REGISTRY: Dict[str, Dict[str, Any]] = {}
 
 
 def _infer_is_passive_source(cls: Type[_nf.Module]) -> bool:
-    """Derive isPassiveSource from the Module subclass when not explicitly passed."""
-    method = getattr(cls, "is_passive_source", None)
-    if method is None:
-        return False
-    try:
-        probe = cls("__schema_probe__")
-        return bool(probe.is_passive_source())
-    except Exception:
-        return False
+    """Derive isPassiveSource from the Module subclass without instantiating it.
+
+    Checks class-level `IS_PASSIVE_SOURCE` attribute first, then inspects MRO
+    to see whether the Python subclass overrides `is_passive_source`. Never
+    instantiates `cls(...)` at decoration time (avoiding constructor side
+    effects or swallowed exceptions). Pass `is_passive_source=True/False`
+    explicitly to `@nf.module(...)` for dynamic runtime logic.
+    """
+    if hasattr(cls, "IS_PASSIVE_SOURCE"):
+        return bool(getattr(cls, "IS_PASSIVE_SOURCE"))
+    for base in cls.__mro__:
+        if base is _nf.Module or base is object:
+            break
+        if "is_passive_source" in base.__dict__:
+            return True
+    return False
 
 
 def module(
