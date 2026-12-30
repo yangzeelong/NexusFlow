@@ -5,29 +5,8 @@
 namespace nexusflow {
 
 ModuleRunOptions ModuleRunOptions::Load(const Config& config, const std::string& moduleName) {
+    (void)moduleName;
     ModuleRunOptions options;
-    const auto& configMap = config.GetConfigMap();
-
-    // The framework no longer collects batches: one message per Process call.
-    // The old batch knobs must not be silently ignored by a pipeline that still
-    // configures them, so Start() refuses the run with a migration hint.
-    if (configMap.find("maxBatchSize") != configMap.end() || configMap.find("batchTimeoutMs") != configMap.end()) {
-        options.configError = "Module '" + moduleName +
-                              "' still configures maxBatchSize/batchTimeoutMs, which this version no longer supports: "
-                              "one message is processed per Process() call. Express a business batch as a payload "
-                              "message instead.";
-    }
-
-    // Aggregate module metrics switched from profileTimers to moduleMetrics;
-    // fail fast instead of silently leaving them disabled.
-    if (configMap.find("profileTimers") != configMap.end() && options.configError.empty()) {
-        options.configError = "Module '" + moduleName +
-                              "' uses the removed key 'profileTimers'; use 'moduleMetrics' instead.";
-    }
-    if (configMap.find("moduleProfiler") != configMap.end() && options.configError.empty()) {
-        options.configError = "Module '" + moduleName +
-                              "' uses the removed key 'moduleProfiler'; use 'moduleMetrics' instead.";
-    }
 
     int joinTimeoutMs = config.GetValueOrDefault<int>("joinTimeoutMs", -1);
     if (joinTimeoutMs < 0) {

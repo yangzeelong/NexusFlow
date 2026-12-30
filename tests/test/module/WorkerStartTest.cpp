@@ -74,16 +74,15 @@ TEST(WorkerStartTest, StartWhileAlreadyRunningReturnsPreviousRunActive) {
     EXPECT_EQ(runtime.Stop(), ErrorCode::SUCCESS);
 }
 
-TEST(WorkerStartTest, InvalidConfigDoesNotLeaveAnActorMarkedRunning) {
-    auto module = std::make_shared<CountingStartStopModule>("invalid_config");
+TEST(WorkerStartTest, ModuleOwnedConfigKeysStartAndStopCleanly) {
+    auto module = std::make_shared<CountingStartStopModule>("module_owned_config");
     Config config;
     config.Add("maxBatchSize", 1);
+    config.Add("profileTimers", true);
+    config.Add("moduleProfiler", false);
     ModuleRuntime runtime(module, config);
-    EXPECT_EQ(runtime.Start(), ErrorCode::FAILURE);
-    // No thread was created: retry must still report the configuration error,
-    // not FAILED_PREVIOUS_RUN_ACTIVE from a prematurely published running state.
-    EXPECT_EQ(runtime.Start(), ErrorCode::FAILURE);
-    EXPECT_EQ(module->calls.load(), 0);
+    EXPECT_EQ(runtime.Start(), ErrorCode::SUCCESS);
+    EXPECT_EQ(runtime.Stop(), ErrorCode::SUCCESS);
 }
 
 TEST(WorkerStartTest, RestartRunsTheLoopAgain) {
