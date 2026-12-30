@@ -33,13 +33,15 @@ target_link_libraries(nexusflow PUBLIC
     yaml-cpp::yaml-cpp
 )
 
-install(TARGETS nexusflow nexusflow_common
+install(TARGETS nexusflow nexusflow_common nexusflow_bb_core
     EXPORT nexusflowTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/nexusflow"
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(DIRECTORY "${NEXUSFLOW_ROOT_DIR}/vendor/bb-core/include/bbcore"
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(FILES "${PROJECT_BINARY_DIR}/include/nexusflow/Version.hpp"
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/nexusflow)
@@ -71,3 +73,5 @@ install(FILES "${NEXUSFLOW_ROOT_DIR}/vendor/spdlog/LICENSE"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/Nexusflow/licenses/spdlog")
 install(FILES "${NEXUSFLOW_ROOT_DIR}/vendor/yaml-cpp/LICENSE"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/Nexusflow/licenses/yaml-cpp")
+install(FILES "${NEXUSFLOW_ROOT_DIR}/vendor/bb-core/LICENSE"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/Nexusflow/licenses/bb-core")

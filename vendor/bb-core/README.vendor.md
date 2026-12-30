@@ -22,7 +22,8 @@ the two snapshots is `bbcore/config/detail/IniConfig.hpp`.
   backend has no third-party dependency and is always available
   (`ConfigType::Ini`, registered as `"ini"`).
 
-Header-only; exposed as the `BB::Core::cli` INTERFACE target by
+Header-only; exposed as the exported `Nexusflow::bb_core` INTERFACE target
+(with the `BB::Core::cli` alias for benchmarks) by
 `cmake/3rdparty/bb-core.cmake`.
 
 ## Included files
