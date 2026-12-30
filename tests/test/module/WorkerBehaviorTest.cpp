@@ -197,17 +197,19 @@ protected:
 
 } // namespace
 
-// The framework no longer collects batches. A pipeline that still configures the
-// removed knobs must fail to start instead of silently ignoring them.
-TEST(WorkerBehaviorTest, RemovedBatchConfigurationIsRejected) {
-    auto module = std::make_shared<ProcessCountingModule>("batch_recorder");
-    Config config;
-    config.Add<int>("maxBatchSize", 2);
+// Module-owned config keys such as maxBatchSize/batchTimeoutMs/profileTimers/moduleProfiler
+// are passed through to modules without blocking framework startup.
+TEST(WorkerBehaviorTest, ModuleOwnedBatchAndLegacyKeysDoNotBlockStart) {
+    for (const std::string key : {"maxBatchSize", "batchTimeoutMs", "profileTimers", "moduleProfiler"}) {
+        SCOPED_TRACE(key);
+        auto module = std::make_shared<ProcessCountingModule>("module_key_passthrough");
+        Config config;
+        config.Add<int>(key, 2);
 
-    ModuleRuntime worker(module, config);
-    EXPECT_NE(worker.Start(), ErrorCode::SUCCESS)
-        << "maxBatchSize is no longer a framework option and must not be ignored";
-    worker.Stop();
+        ModuleRuntime worker(module, config);
+        EXPECT_EQ(worker.Start(), ErrorCode::SUCCESS);
+        EXPECT_EQ(worker.Stop(), ErrorCode::SUCCESS);
+    }
 }
 
 TEST(WorkerBehaviorTest, PullRotatesAcrossInputsSoAColdInputIsNotStarved) {

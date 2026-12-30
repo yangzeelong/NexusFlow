@@ -114,8 +114,8 @@ TEST(PipelineErrorTest, BuilderRejectsEmptyConfigurations) {
     EXPECT_EQ(PipelineBuilder().AddModule(source).AddModule(sink).Build(8), nullptr);
 }
 
-TEST(PipelineErrorTest, InvalidDownstreamBatchConfigLeavesPipelineNotRunning) {
-    for (const std::string key : {"maxBatchSize", "batchTimeoutMs"}) {
+TEST(PipelineErrorTest, DownstreamModuleOwnedKeysStartAndStopCleanly) {
+    for (const std::string key : {"maxBatchSize", "batchTimeoutMs", "profileTimers", "moduleProfiler"}) {
         SCOPED_TRACE(key);
         auto source = std::make_shared<NoOpSourceModule>("source");
         auto sink = std::make_shared<NoOpSinkModule>("sink");
@@ -125,14 +125,8 @@ TEST(PipelineErrorTest, InvalidDownstreamBatchConfigLeavesPipelineNotRunning) {
                             .SetModuleConfig("sink", config).Connect("source", "sink").Build(1);
         ASSERT_NE(pipeline, nullptr);
         ASSERT_EQ(pipeline->Init(), ErrorCode::SUCCESS);
-
-        // Preflight failure must leave no workers running and the Push gate
-        // closed; Stop() is an idempotent no-op SUCCESS and a retry reports the
-        // same validation error.
-        EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
+        EXPECT_EQ(pipeline->Start(), ErrorCode::SUCCESS);
         EXPECT_EQ(pipeline->Stop(), ErrorCode::SUCCESS);
-        EXPECT_EQ(pipeline->TryPush("source", MakeMessage(1)), PushResult::kNotRunning);
-        EXPECT_EQ(pipeline->Start(), ErrorCode::FAILURE);
         EXPECT_EQ(pipeline->DeInit(), ErrorCode::SUCCESS);
     }
 }
