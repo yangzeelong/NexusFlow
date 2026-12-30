@@ -105,7 +105,7 @@ for the full tables.
 | [`AGENTS.md`](AGENTS.md) | Rules for anyone (human or agent) changing this repo: build, tests, counter conventions, hard rules. |
 | [`TODO.md`](TODO.md) | Roadmap, open items, non-goals, and known pitfalls. |
 | [`CHANGELOG.md`](CHANGELOG.md) | What each release changed. v1.0.0 is the first stable release. |
-| [`docs/releases/`](docs/releases/README.md) | Per-release notes for users; latest: [2.0.0](docs/releases/2.0.0.md); `CHANGELOG.md` stays the full record. |
+| [`docs/releases/`](docs/releases/README.md) | Per-release notes for users; latest: [2.2.0](docs/releases/2.2.0.md); `CHANGELOG.md` stays the full record. |
 | [`docs/guide/`](docs/guide/quick-start.md) | User guide: quick start, runtime tuning, stop/feed semantics, message, custom modules. |
 | [`benchmarks/README.md`](benchmarks/README.md) | Benchmark numbers, measurement protocol, and the machine they were taken on. |
 | [`extensions/README.md`](extensions/README.md) | Extension layout and how to add a new one. |
