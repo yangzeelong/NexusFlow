@@ -5,6 +5,26 @@
 [Semantic Versioning](https://semver.org/)。v1.0.0 起，公开头文件
 (`include/nexusflow/`) 中的 API 按 semver 承诺。
 
+## [2.2.0] - 2026-12-30
+
+### Added
+
+- 正式导出并安装内置的 header-only `bb-core` 目标 `Nexusflow::bb_core`（保留 `BB::Core::cli` 别名兼容基准程序）：`cmake/3rdparty/bb-core.cmake` 不再受限于 `WITH_BENCHMARK=ON`，`cmake --install` 同步安装 `include/bbcore/**` 与 `licenses/bb-core/LICENSE`，扩展工程及下游 `find_package(Nexusflow CONFIG)` 可直接链接使用（PR #104）。
+
+### Changed
+
+- 移除 `ModuleRunOptions` 中的旧版保留配置键黑名单，不再误拦扩展模块自定义配置键（PR #103）。
+
+## [2.1.0] - 2026-12-26
+
+### Added
+
+- 新增模块空闲超时钩子 `Module::GetNextIdleDeadline()` 与 `Module::OnIdleTimeout()`（ADR-001），使需要定时/事件驱动轮询的模块在无新输入到达时也能按期唤醒（PR #102）。
+
+### Fixed
+
+- 通过 `QueryIdleDeadline` 隔离 `GetNextIdleDeadline()` 异常，并在空闲钩子路径中保持 `processTotal >= failedTotal` 计数不变量（PR #102）。
+
 ## [2.0.0] - 2026-12-19
 
 Pipeline 生命周期收敛为单一同步、立即停止语义（ADR-0012）：删除 `Cancel()`、Graceful
@@ -578,6 +598,8 @@ Payload，独立副本只能通过显式 `Clone()` 取得。
   见 `benchmarks/PERFORMANCE.zh-CN.md` 第二部分 §7。
 - 三维以上（深度、扇出、容量、batch、payload）的完整矩阵与 soak 测试尚未进入 CI。
 
+[2.2.0]: https://github.com/yangzeelong/Nexusflow/compare/v2.1.0...v2.2.0
+[2.1.0]: https://github.com/yangzeelong/Nexusflow/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/yangzeelong/Nexusflow/compare/v2.0.0-preview.1...v2.0.0
 [2.0.0-preview.1]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.2...v2.0.0-preview.1
 [1.0.2]: https://github.com/yangzeelong/Nexusflow/compare/v1.0.1...v1.0.2
