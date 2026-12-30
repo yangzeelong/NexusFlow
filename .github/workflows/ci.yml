@@ -163,7 +163,9 @@ jobs:
           test -f _install/lib/cmake/Nexusflow/NexusflowConfig.cmake
           test -f _install/lib/cmake/Nexusflow/nexusflowTargets.cmake
           test -f _install/include/nexusflow/Version.hpp
+          test -f _install/include/bbcore/cli/CommandParser.hpp
           test -f _install/share/doc/Nexusflow/LICENSE
+          test -f _install/share/doc/Nexusflow/licenses/bb-core/LICENSE
           mkdir -p _consumer
           cat > _consumer/CMakeLists.txt <<'EOF'
           cmake_minimum_required(VERSION 3.15)
@@ -171,11 +173,20 @@ jobs:
           set(CMAKE_CXX_STANDARD 14)
           find_package(Nexusflow CONFIG REQUIRED)
           add_executable(consumer main.cpp)
-          target_link_libraries(consumer PRIVATE Nexusflow::nexusflow)
+          target_link_libraries(consumer PRIVATE Nexusflow::nexusflow Nexusflow::bb_core)
           EOF
           cat > _consumer/main.cpp <<'EOF'
+          #include <bbcore/cli/CommandParser.hpp>
+          #include <bbcore/stdx/Result.hpp>
           #include <nexusflow/Nexusflow.hpp>
-          int main() { return nexusflow::ReleaseVersion()[0] == '\0' ? 1 : 0; }
+          int main() {
+              bbcore::CommandParser parser("consumer", "smoke");
+              parser.addFlag("--check");
+              const char* argv[] = {"consumer", "--check"};
+              auto parsed = parser.parseArgs(2, const_cast<char**>(argv));
+              if (parsed.isErr() || !parsed.value().get<bool>("check")) return 1;
+              return nexusflow::ReleaseVersion()[0] == '\0' ? 1 : 0;
+          }
           EOF
           cmake -S _consumer -B _consumer/build -DCMAKE_PREFIX_PATH="$PWD/_install"
           cmake --build _consumer/build --parallel 2
