@@ -13,10 +13,10 @@ InputModule::~InputModule() { LOG_TRACE("InputModule destructor, name={}", GetMo
 
 nexusflow::ErrorCode InputModule::Configure(const nexusflow::Config& config) {
     LOG_INFO("Configure init, module={}", GetModuleName());
-    m_sendIntervalMs = config.GetValueOrDefault("send_interval_ms", 1000);
+    m_sendIntervalMs = config.GetOr("send_interval_ms", 1000);
     LOG_INFO("Configure done, m_sendIntervalMs={}", m_sendIntervalMs);
-    for (auto& pair : config.GetConfigMap()) {
-        LOG_INFO("param key={}, type={}", pair.first, pair.second.getType().name());
+    for (const auto& key : config.Keys()) {
+        LOG_INFO("param key={}, type={}", key, nexusflow::ConfigValueTypeName(config.Section(key).Type()));
     }
 
     return nexusflow::ErrorCode::SUCCESS;

@@ -156,7 +156,7 @@ TEST(WorkerBehaviorTest, IdleSourceBacksOffInsteadOfSpinning) {
     auto source = std::make_shared<IdleSourceModule>("idle_source");
     auto sink = std::make_shared<CountingSinkModule>("idle_sink");
     nexusflow::Config idleConfig;
-    idleConfig.Add<int>("sourceIdleMs", 5);
+    idleConfig.Set("sourceIdleMs", 5);
     auto pipeline = PipelineBuilder()
                         .AddModule(source)
                         .AddModule(sink)
@@ -204,7 +204,7 @@ TEST(WorkerBehaviorTest, ModuleOwnedBatchAndLegacyKeysDoNotBlockStart) {
         SCOPED_TRACE(key);
         auto module = std::make_shared<ProcessCountingModule>("module_key_passthrough");
         Config config;
-        config.Add<int>(key, 2);
+        config.Set(key, 2);
 
         ModuleRuntime worker(module, config);
         EXPECT_EQ(worker.Start(), ErrorCode::SUCCESS);
@@ -263,7 +263,7 @@ TEST(WorkerBehaviorTest, RunStepReportsAWorkSignalOnlyWhenItAdvances) {
 TEST(WorkerBehaviorTest, RunStepRefusesJoinModules) {
     auto module = std::make_shared<ProcessCountingModule>("join_run_step");
     Config config;
-    config.Add<bool>("syncInputs", true);
+    config.Set("syncInputs", true);
     MessageQueue left(8);
     MessageQueue right(8);
     ModuleRuntime worker(module, config);
@@ -385,7 +385,7 @@ TEST(WorkerBehaviorTest, JoinProcessFailuresCountInBothTotals) {
     const ScopedLogSilencer silenceExpectedError(nexusflow::log::Level::OFF);
 
     Config config;
-    config.Add<bool>("syncInputs", true);
+    config.Set("syncInputs", true);
     auto module = std::make_shared<ThrowingSourceModule>("throwing_join");
     MessageQueue left(8);
     MessageQueue right(8);
@@ -482,9 +482,9 @@ TEST(WorkerBehaviorTest, JoinStopDropsCachedMessagesWithoutExpiringThem) {
     auto sink = std::make_shared<JoinDrainSink>("join_sink");
 
     Config sinkConfig;
-    sinkConfig.Add<bool>("syncInputs", true);
+    sinkConfig.Set("syncInputs", true);
     // Long timeout so the incomplete group is flushed by the drain, not a timeout.
-    sinkConfig.Add<int>("joinTimeoutMs", 60000);
+    sinkConfig.Set("joinTimeoutMs", 60000);
 
     auto pipeline = PipelineBuilder()
                         .AddModule(srcA)
@@ -550,8 +550,8 @@ TEST(WorkerBehaviorTest, JoinTimeoutStillCountsThePartialGroup) {
     auto sink = std::make_shared<JoinDrainSink>("join_to_sink");
 
     Config sinkConfig;
-    sinkConfig.Add<bool>("syncInputs", true);
-    sinkConfig.Add<int>("joinTimeoutMs", 50);
+    sinkConfig.Set("syncInputs", true);
+    sinkConfig.Set("joinTimeoutMs", 50);
 
     auto pipeline = PipelineBuilder()
                         .AddModule(srcA)

@@ -77,9 +77,9 @@ TEST(WorkerStartTest, StartWhileAlreadyRunningReturnsPreviousRunActive) {
 TEST(WorkerStartTest, ModuleOwnedConfigKeysStartAndStopCleanly) {
     auto module = std::make_shared<CountingStartStopModule>("module_owned_config");
     Config config;
-    config.Add("maxBatchSize", 1);
-    config.Add("profileTimers", true);
-    config.Add("moduleProfiler", false);
+    config.Set("maxBatchSize", 1);
+    config.Set("profileTimers", true);
+    config.Set("moduleProfiler", false);
     ModuleRuntime runtime(module, config);
     EXPECT_EQ(runtime.Start(), ErrorCode::SUCCESS);
     EXPECT_EQ(runtime.Stop(), ErrorCode::SUCCESS);

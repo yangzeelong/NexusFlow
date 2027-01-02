@@ -33,8 +33,8 @@ HeadDetectorModule::HeadDetectorModule(const std::string& name) : Module(name) {
 HeadDetectorModule::~HeadDetectorModule() { LOG_TRACE("HeadDetectorModule destructor, name={}", GetModuleName()); }
 
 nexusflow::ErrorCode HeadDetectorModule::Configure(const nexusflow::Config& config) {
-    m_modelPath = config.GetValueOrDefault("modelPath", std::string(""));
-    m_dropEvery = config.GetValueOrDefault("dropEvery", 0);
+    m_modelPath = config.GetOr("modelPath", "");
+    m_dropEvery = config.GetOr("dropEvery", 0);
     LOG_INFO("HeadDetectorModule::Configure, name={}, modelPath={}, dropEvery={}", GetModuleName(), m_modelPath,
              m_dropEvery);
     return nexusflow::ErrorCode::SUCCESS;

@@ -76,7 +76,7 @@ protected:
 TEST(WorkerMetricsTest, MetricsRecordTheSourceProcessTimer) {
     auto module = std::make_shared<MetricsSourceModule>("profiled_source");
     Config config;
-    config.Add<bool>("moduleMetrics", true);
+    config.Set("moduleMetrics", true);
     ModuleRuntime worker(module, config);
 
     ASSERT_EQ(worker.Start(), ErrorCode::SUCCESS);
@@ -96,7 +96,7 @@ TEST(WorkerMetricsTest, MetricsRecordTheSourceProcessTimer) {
 TEST(WorkerMetricsTest, MetricsRecordWaitAndBatchProcessTimers) {
     auto module = std::make_shared<MetricsSinkModule>("profiled_sink");
     Config config;
-    config.Add<bool>("moduleMetrics", true);
+    config.Set("moduleMetrics", true);
     ModuleRuntime worker(module, config);
 
     MessageQueue queue(64);
@@ -137,7 +137,7 @@ TEST(WorkerMetricsTest, MetricsRecordDroppedAndFailedCounters) {
 
     auto sink = std::make_shared<MetricsSinkModule>("profiled_dropped");
     Config config;
-    config.Add<bool>("moduleMetrics", true);
+    config.Set("moduleMetrics", true);
     ModuleRuntime worker(sink, config);
     worker.RecordDropped(3);
 
@@ -194,7 +194,7 @@ TEST(WorkerMetricsTest, InitRejectsMetricsModulesWhoseLabelsCollide) {
     auto source = std::make_shared<MetricsIdleModule>("detect.v1");
     auto sink = std::make_shared<MetricsIdleModule>("detect_v1");
     Config profileConfig;
-    profileConfig.Add<bool>("moduleMetrics", true);
+    profileConfig.Set("moduleMetrics", true);
     auto pipeline = PipelineBuilder()
                         .AddModule(source)
                         .AddModule(sink)
@@ -212,7 +212,7 @@ TEST(WorkerMetricsTest, InitIgnoresModuleNamesWhenMetricsIsOff) {
     auto source = std::make_shared<MetricsIdleModule>("detect.v2");
     auto sink = std::make_shared<MetricsIdleModule>("detect_v2");
     Config profileConfig;
-    profileConfig.Add<bool>("moduleMetrics", true);
+    profileConfig.Set("moduleMetrics", true);
     auto pipeline = PipelineBuilder()
                         .AddModule(source)
                         .AddModule(sink)
@@ -231,7 +231,7 @@ TEST(WorkerMetricsTest, InitAcceptsMultibyteModuleNamesThatDifferFromUnderscoreR
     auto source = std::make_shared<MetricsIdleModule>("\xE6\xA3\x80");
     auto sink = std::make_shared<MetricsIdleModule>("___");
     Config profileConfig;
-    profileConfig.Add<bool>("moduleMetrics", true);
+    profileConfig.Set("moduleMetrics", true);
     auto pipeline = PipelineBuilder()
                         .AddModule(source)
                         .AddModule(sink)

@@ -13,7 +13,7 @@ AlarmPusherModule::AlarmPusherModule(const std::string& name) : Module(name) {
 AlarmPusherModule::~AlarmPusherModule() { LOG_TRACE("AlarmPusherModule destructor, name={}", GetModuleName()); }
 
 nexusflow::ErrorCode AlarmPusherModule::Configure(const nexusflow::Config& config) {
-    m_savePath = config.GetValueOrDefault("savePath", std::string("default-result.txt"));
+    m_savePath = config.GetOr("savePath", "default-result.txt");
     LOG_INFO("AlarmPusherModule::Configure, name={}, savePath={}", GetModuleName(), m_savePath);
     return nexusflow::ErrorCode::SUCCESS;
 }
