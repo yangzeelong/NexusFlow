@@ -1,14 +1,16 @@
 #include "GraphUtils.hpp"
 #include "base/Define.hpp"
 #include "base/Graph.hpp"
-#include <nexusflow/common/Any.hpp>
 #include "nexusflow/Config.hpp"
 #include "nexusflow/Logging.hpp"
 #include "yaml-cpp/yaml.h"
 
 #include <cctype>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
 #include <memory>
-#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -28,12 +30,51 @@ inline bool isInteger(const std::string& str) {
     return true;
 }
 
-// 判断字符串是否是浮点数
-inline bool isFloat(const std::string& str) {
-    std::istringstream iss(str);
-    float f;
-    char c;
-    return (iss >> f) && !(iss >> c);
+// Plain decimal float syntax only: optional sign, digits with an optional
+// decimal point, optional exponent. This keeps C99 hex floats (0x10, 0x1p4),
+// inf and nan out of the number path so they stay strings.
+inline bool isDecimalNumber(const std::string& str) {
+    if (str.empty()) return false;
+    std::size_t i = (str[0] == '+' || str[0] == '-') ? 1 : 0;
+    bool digitsBefore = false;
+    while (i < str.size() && std::isdigit(static_cast<unsigned char>(str[i]))) {
+        digitsBefore = true;
+        ++i;
+    }
+    bool digitsAfter = false;
+    if (i < str.size() && str[i] == '.') {
+        ++i;
+        while (i < str.size() && std::isdigit(static_cast<unsigned char>(str[i]))) {
+            digitsAfter = true;
+            ++i;
+        }
+    }
+    if (!digitsBefore && !digitsAfter) return false;
+    if (i < str.size() && (str[i] == 'e' || str[i] == 'E')) {
+        ++i;
+        if (i < str.size() && (str[i] == '+' || str[i] == '-')) ++i;
+        bool expDigits = false;
+        while (i < str.size() && std::isdigit(static_cast<unsigned char>(str[i]))) {
+            expDigits = true;
+            ++i;
+        }
+        if (!expDigits) return false;
+    }
+    return i == str.size();
+}
+
+// Parses a finite decimal floating-point scalar. Rejects NaN/infinity, hex
+// floats and values that overflow or underflow double, so they stay strings
+// instead of becoming junk numbers.
+inline bool parseDouble(const std::string& str, double& out) {
+    if (!isDecimalNumber(str)) return false;
+    errno = 0;
+    char* end = nullptr;
+    const double value = std::strtod(str.c_str(), &end);
+    if (end == str.c_str() || *end != '\0' || errno == ERANGE) return false;
+    if (!std::isfinite(value)) return false;
+    out = value;
+    return true;
 }
 
 // 判断是否是 bool
@@ -51,50 +92,67 @@ inline bool isBool(const std::string& str, bool& out) {
 
 } // namespace detail
 
-// TODO: 待优化
-nexusflow::Any convertYamlNodeToAny(const YAML::Node& node) {
-    using nexusflow::Any;
+// YAML node -> typed Config tree. Scalars keep their YAML type: quoted scalars
+// are always strings, integers up to 64-bit signed/unsigned stay exact, and
+// decimals are stored as double (never narrowed to float).
+nexusflow::Config convertYamlNodeToConfig(const YAML::Node& node) {
+    using nexusflow::Config;
     switch (node.Type()) {
-        case YAML::NodeType::Null: return Any();
+        case YAML::NodeType::Null:
+            return Config();
 
         case YAML::NodeType::Scalar: {
-            std::string val = node.Scalar();
-            bool b;
-            if (detail::isBool(val, b)) return Any(b);
+            const std::string val = node.Scalar();
+            // yaml-cpp tags quoted/block scalars with the non-specific "!" tag.
+            if (node.Tag() == "!") {
+                return Config(val);
+            }
+            bool b = false;
+            if (detail::isBool(val, b)) {
+                return Config(b);
+            }
             if (detail::isInteger(val)) {
-                try {
-                    return Any(std::stoi(val));
-                } catch (...) {
+                errno = 0;
+                char* end = nullptr;
+                const long long signedValue = std::strtoll(val.c_str(), &end, 10);
+                if (errno != ERANGE && end != val.c_str() && *end == '\0') {
+                    return Config(signedValue);
                 }
-            }
-            if (detail::isFloat(val)) {
-                try {
-                    // Module configs conventionally read numeric parameters
-                    // as float. Keep YAML decimals compatible with that API
-                    // instead of storing them as double and silently falling
-                    // back to defaults in GetValueOrDefault<float>().
-                    return Any(static_cast<float>(std::stod(val)));
-                } catch (...) {
+                if (val[0] != '-') {
+                    errno = 0;
+                    end = nullptr;
+                    const unsigned long long unsignedValue = std::strtoull(val.c_str(), &end, 10);
+                    if (errno != ERANGE && end != val.c_str() && *end == '\0') {
+                        return Config(unsignedValue);
+                    }
                 }
+                return Config(val); // beyond 64-bit range: keep the raw text
             }
-            return Any(val); // fallback: string
+            double number = 0.0;
+            if (detail::parseDouble(val, number)) {
+                return Config(number);
+            }
+            return Config(val); // fallback: string
         }
 
         case YAML::NodeType::Sequence: {
-            std::vector<Any> vec;
+            Config::Array array;
+            array.reserve(node.size());
             for (const auto& item : node) {
-                vec.push_back(convertYamlNodeToAny(item));
+                array.push_back(convertYamlNodeToConfig(item));
             }
-            return Any(std::move(vec));
+            return Config(std::move(array));
         }
 
         case YAML::NodeType::Map: {
-            std::map<std::string, Any> map;
+            Config::Map map;
             for (const auto& kv : node) {
-                std::string key = kv.first.as<std::string>();
-                map[key] = convertYamlNodeToAny(kv.second);
+                if (!kv.first.IsScalar()) {
+                    throw std::runtime_error("YAML map keys must be scalars.");
+                }
+                map[kv.first.as<std::string>()] = convertYamlNodeToConfig(kv.second);
             }
-            return Any(std::move(map));
+            return Config(std::move(map));
         }
 
         case YAML::NodeType::Undefined:
@@ -142,10 +200,7 @@ std::unique_ptr<Graph> CreateGraphFromYaml(const YAML::Node& root, const std::st
             nexusflow::Config config;
             const YAML::Node& configsNode = module_item["config"];
             if (configsNode && configsNode.IsMap()) {
-                for (const auto& kv : configsNode) {
-                    std::string key = kv.first.as<std::string>();
-                    config.Add(key, convertYamlNodeToAny(kv.second));
-                }
+                config = convertYamlNodeToConfig(configsNode);
             }
 
             auto node = std::make_shared<NodeWithModuleClassName>(nodeName, moduleClassName, std::move(config));
@@ -219,9 +274,9 @@ std::unique_ptr<Graph> CreateGraphFromYaml(const YAML::Node& root, const std::st
         LOG_ERROR("Failed to process YAML file '{}' due to a parsing error: {}", configPath, e.what());
         return nullptr;
     } catch (const std::exception& e) {
-        // convertYamlNodeToAny() throws std::runtime_error for unsupported node
-        // types, and value conversion can throw too. A bad config file must not
-        // propagate an exception to the caller.
+        // convertYamlNodeToConfig() throws std::runtime_error for unsupported
+        // node types, and value conversion can throw too. A bad config file
+        // must not propagate an exception to the caller.
         LOG_ERROR("Failed to build a graph from '{}': {}", configPath, e.what());
         return nullptr;
     }

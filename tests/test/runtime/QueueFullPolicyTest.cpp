@@ -308,8 +308,8 @@ TEST(QueueFullPolicyTest, DropCurrentChargesTheEdgeWhileTheJoinCleansUpItsPartia
     auto join = std::make_shared<JoiningSink>("join-policy-join");
 
     Config joinConfig;
-    joinConfig.Add<bool>("syncInputs", true);
-    joinConfig.Add<int>("joinTimeoutMs", 20);
+    joinConfig.Set("syncInputs", true);
+    joinConfig.Set("joinTimeoutMs", 20);
 
     auto pipeline = PipelineBuilder()
                         .AddModule(flooding)

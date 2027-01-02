@@ -14,7 +14,7 @@ FrameDecoderModule::FrameDecoderModule(const std::string& name) : Module(name) {
 FrameDecoderModule::~FrameDecoderModule() { LOG_TRACE("FrameDecoderModule destructor, name={}", GetModuleName()); }
 
 nexusflow::ErrorCode FrameDecoderModule::Configure(const nexusflow::Config& config) {
-    m_skipInterval = config.GetValueOrDefault("skipInterval", 25);
+    m_skipInterval = static_cast<uint32_t>(config.GetOr("skipInterval", 25));
     LOG_INFO("FrameDecoderModule::Configure, name={}, skipInterval={}", GetModuleName(), m_skipInterval);
 
     return nexusflow::ErrorCode::SUCCESS;

@@ -12,7 +12,7 @@ BehaviorAnalyzerModule::BehaviorAnalyzerModule(const std::string& name) : Module
 BehaviorAnalyzerModule::~BehaviorAnalyzerModule() { LOG_TRACE("BehaviorAnalyzerModule destructor, name={}", GetModuleName()); }
 
 nexusflow::ErrorCode BehaviorAnalyzerModule::Configure(const nexusflow::Config& config) {
-    m_modelPath = config.GetValueOrDefault("modelPath", std::string(""));
+    m_modelPath = config.GetOr("modelPath", "");
     LOG_INFO("BehaviorAnalyzerModule::Configure, name={}, modelPath={}", GetModuleName(), m_modelPath);
 
     return nexusflow::ErrorCode::SUCCESS;

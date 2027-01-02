@@ -8,25 +8,21 @@ ModuleRunOptions ModuleRunOptions::Load(const Config& config, const std::string&
     (void)moduleName;
     ModuleRunOptions options;
 
-    int joinTimeoutMs = config.GetValueOrDefault<int>("joinTimeoutMs", -1);
+    const int defaultJoinTimeoutMs = static_cast<int>(options.joinTimeout.count());
+    int joinTimeoutMs = config.GetOr<int>("joinTimeoutMs", defaultJoinTimeoutMs);
     if (joinTimeoutMs < 0) {
-        // v1.0 compatibility: this key was named "fusionTimeoutMs" before the
-        // fusion -> join rename. Keep reading the old spelling for one release.
-        joinTimeoutMs = config.GetValueOrDefault<int>("fusionTimeoutMs", static_cast<int>(options.joinTimeout.count()));
-    }
-    if (joinTimeoutMs < 0) {
-        joinTimeoutMs = 0;
+        joinTimeoutMs = defaultJoinTimeoutMs;
     }
     options.joinTimeout = std::chrono::milliseconds(joinTimeoutMs);
 
-    int sourceIdleMs = config.GetValueOrDefault<int>("sourceIdleMs", options.sourceIdleMs);
+    int sourceIdleMs = config.GetOr<int>("sourceIdleMs", options.sourceIdleMs);
     if (sourceIdleMs < 0) {
         sourceIdleMs = 0;
     }
     options.sourceIdleMs = sourceIdleMs;
 
-    options.syncInputs = config.GetValueOrDefault<bool>("syncInputs", options.syncInputs);
-    options.moduleMetrics = config.GetValueOrDefault<bool>("moduleMetrics", options.moduleMetrics);
+    options.syncInputs = config.GetOr<bool>("syncInputs", options.syncInputs);
+    options.moduleMetrics = config.GetOr<bool>("moduleMetrics", options.moduleMetrics);
     return options;
 }
 

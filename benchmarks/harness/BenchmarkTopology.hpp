@@ -175,7 +175,7 @@ inline BuiltTopology BuildDiamond(const TopologyShape& shape, std::size_t capaci
         // Only the sink may join: a branch has one input, so `syncInputs` there
         // would turn it into a join worker waiting for inputs that never come.
         nexusflow::Config sinkConfig;
-        sinkConfig.Add<bool>("syncInputs", true);
+        sinkConfig.Set("syncInputs", true);
         builder.SetModuleConfig("sink", sinkConfig);
     }
 

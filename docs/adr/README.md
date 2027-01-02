@@ -56,3 +56,4 @@ PR 描述会过期，ADR 不会——它跟着代码走。
 | [0012](0012-single-synchronous-stop-contract.md) | 单一同步立即停止契约：删除 Cancel、Drain 与停止 token | 已接受 |
 | [0013](0013-start-boundary-freeze-for-source-and-queue-policy.md) | Start() 冻结每轮运行策略与源判定 | 已接受 |
 | [0014](0014-sendto-sync-port-check-deferred-queue-result.md) | Process() 内 SendTo 同步校验端口，队列结果提交期报告 | 已接受 |
+| [0015](0015-typed-config-tree.md) | 类型化 Config 树替代 Any map | 已接受 |

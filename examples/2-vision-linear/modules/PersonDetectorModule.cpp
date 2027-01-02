@@ -33,7 +33,7 @@ PersonDetectorModule::PersonDetectorModule(const std::string& name) : Module(nam
 PersonDetectorModule::~PersonDetectorModule() { LOG_TRACE("PersonDetectorModule destructor, name={}", GetModuleName()); }
 
 nexusflow::ErrorCode PersonDetectorModule::Configure(const nexusflow::Config& config) {
-    m_modelPath = config.GetValueOrDefault("modelPath", std::string(""));
+    m_modelPath = config.GetOr("modelPath", "");
     LOG_INFO("PersonDetectorModule::Configure, name={}, modelPath={}", GetModuleName(), m_modelPath);
 
     return nexusflow::ErrorCode::SUCCESS;

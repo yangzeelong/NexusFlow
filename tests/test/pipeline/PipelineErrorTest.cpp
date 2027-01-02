@@ -120,7 +120,7 @@ TEST(PipelineErrorTest, DownstreamModuleOwnedKeysStartAndStopCleanly) {
         auto source = std::make_shared<NoOpSourceModule>("source");
         auto sink = std::make_shared<NoOpSinkModule>("sink");
         Config config;
-        config.Add(key, 1);
+        config.Set(key, 1);
         auto pipeline = PipelineBuilder().AddModule(source).AddModule(sink)
                             .SetModuleConfig("sink", config).Connect("source", "sink").Build(1);
         ASSERT_NE(pipeline, nullptr);
@@ -221,7 +221,8 @@ public:
     explicit RejectingConfigModule(const std::string& name) : Module(name) {}
 
     ErrorCode Configure(const Config& config) override {
-        if (config.GetValueOrDefault<bool>("reject", false)) {
+        bool reject = false;
+        if (config.Get("reject", reject) && reject) {
             return ErrorCode::UNINITIALIZED_ERROR;
         }
         return ErrorCode::SUCCESS;
@@ -282,7 +283,7 @@ TEST(PipelineErrorTest, FactoriesReportFailureCodesAndLeaveOutCodeUntouchedOnSuc
     EXPECT_EQ(code, ErrorCode::FAILURE);
 
     Config rejectCfg;
-    rejectCfg.Add<bool>("reject", true);
+    rejectCfg.Set("reject", true);
     code = ErrorCode::SUCCESS;
     EXPECT_EQ(factory.CreateModule("RejectingConfigModuleForOutCodeTest", "r", rejectCfg, &code), nullptr);
     EXPECT_EQ(code, ErrorCode::UNINITIALIZED_ERROR) << "Configure() failure code must propagate";

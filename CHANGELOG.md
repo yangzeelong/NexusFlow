@@ -5,6 +5,25 @@
 [Semantic Versioning](https://semver.org/)。v1.0.0 起，公开头文件
 (`include/nexusflow/`) 中的 API 按 semver 承诺。
 
+## [Unreleased]
+
+### Changed
+
+- **breaking**：`nexusflow::Config` 改为类型化配置树（Null / Bool / Int / UInt / Double / String / Array / Map，内部不再使用 `Any` map）。删除 `Reset()`、`Add()`、`GetValueOrDefault()`、`GetConfigMap()`；新增 `Set()`、`Get<T>(path, out)`（读到返回 `true` 并写入 `out`，缺失/类型不符/越界返回 `false` 且 `out` 不变）、`GetOr<T>(path, fallback)`、`Has()`、`IsMap()`、`Section()`、`Keys()`。`Get<T>` 支持标量、`std::vector<T>` 与 serde 结构体。
+- **breaking**：移除 `fusionTimeoutMs` 旧拼写兼容，仅读取 `joinTimeoutMs`。
+- 新增公开头文件 `include/nexusflow/ConfigSerde.hpp`：`NEXUSFLOW_SERDE` / `NEXUSFLOW_SERDE_REQUIRED` 注册结构体字段解析，`FindUnknownKeys<T>()` 检查未知键。字段缺省保留成员默认值；已存在但无法按字段类型读取（或必填字段缺失）时整个 `Get<T>()` 返回 `false`。
+- `GraphUtils` 直接将 YAML 模块配置转换为类型化 `Config`：引号标量保持字符串、整数保真到 64 位、小数存储为 double（不再收窄为 float）；`convertYamlNodeToAny()` 更名为 `convertYamlNodeToConfig()`。
+
+### Migration
+
+- `Config::Reset(map)` / `Config::Add(key, value)` → `Config::Set(path, value)`（点分路径自动创建嵌套 map）或 `Config::Map` 构造。
+- `Config::GetValueOrDefault<T>(key, default)` → `config.GetOr<T>(key, default)`（或先给变量赋默认值再 `config.Get(key, value)`，失败时保持原值）。
+- `Config::GetConfigMap()` → `Config::Keys(path)` / `Config::Section(path)`。点号是路径分隔符，连续/首尾点号会被忽略（`a..b` 等同 `a.b`）：原先扁平插入的带 `.` 键改写为嵌套 `Set`，含 `.` 的字面键不可用路径寻址。
+- `GraphUtils::convertYamlNodeToAny` → `convertYamlNodeToConfig`。
+- `fusionTimeoutMs` → `joinTimeoutMs`。
+- 公开枚举值统一 `k` 前缀：`ConfigValueType::kNull/kBool/kInt/kUInt/kDouble/kString/kArray/kMap`。
+- 结构体解析：包含 `<nexusflow/ConfigSerde.hpp>`，用 `NEXUSFLOW_SERDE(Type, fields...)`（字段默认可选，缺省保留成员默认值）或 `NEXUSFLOW_SERDE_REQUIRED(Type, fields...)`（每个 key 必须存在）注册；单结构体最多 32 个字段；`FindUnknownKeys<T>()` 检查未知直接子键；宏必须在全局作用域展开。
+
 ## [2.2.0] - 2026-12-30
 
 ### Added

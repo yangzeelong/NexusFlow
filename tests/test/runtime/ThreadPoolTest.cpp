@@ -150,7 +150,7 @@ TEST(ThreadPoolTest, JoinModuleKeepsItsOwnThread) {
     auto sink = std::make_shared<PoolJoinedSinkModule>("joined_sink");
 
     Config sinkConfig;
-    sinkConfig.Add<bool>("syncInputs", true);
+    sinkConfig.Set("syncInputs", true);
 
     auto pipeline = PipelineBuilder()
         .AddModule(source)

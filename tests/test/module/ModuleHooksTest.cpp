@@ -394,8 +394,8 @@ TEST(ModuleHooksTest, OnDroppedOfAJoinReportsOneNotificationForSeveralGroups) {
     auto sink = std::make_shared<JoinDropSink>("join-drop-sink");
 
     Config sinkConfig;
-    sinkConfig.Add<bool>("syncInputs", true);
-    sinkConfig.Add<int>("joinTimeoutMs", 20);
+    sinkConfig.Set("syncInputs", true);
+    sinkConfig.Set("joinTimeoutMs", 20);
 
     auto pipeline = PipelineBuilder()
                         .AddModule(srcA)
